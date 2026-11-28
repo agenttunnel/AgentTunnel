@@ -111,7 +111,7 @@ func TestTUIThemeLogLinesColorByKind(t *testing.T) {
 		{AgentID: "lead", Kind: contracts.LogUsage, Text: "in 10 out 2", At: at},
 	}, nil)
 	m.appendStatusLines("lead failed")
-	out := render(m, 60, 14)
+	out := render(m, 80, 14) // wide enough for the speaker row's time stamp
 
 	if !strings.Contains(out, "\x1b[38;2;92;156;255m$ go test") { // secondary for tool rows
 		t.Fatalf("tool row not tinted:\n%q", out)

@@ -120,8 +120,8 @@ func TestTUIToolFoldThroughBacklogAndPrependOlder(t *testing.T) {
 	}
 }
 
-// A zero start time draws no stamp; a real one sits at the right edge while
-// the name and the time fit side by side, and is dropped once they do not.
+// A zero start time draws no stamp; a real one sits at the right edge on panes
+// of tuiStampMinWidth columns or more, and is dropped below that gate.
 func TestTUISpeakerStampFollowsTimeAndWidth(t *testing.T) {
 	stamp := regexp.MustCompile(`\d\d:\d\d`)
 	at := time.Date(2024, 1, 1, 14, 2, 0, 0, time.Local)
@@ -135,12 +135,24 @@ func TestTUISpeakerStampFollowsTimeAndWidth(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimRight(row, " "), "14:02") || len(row) != 80 {
 		t.Fatalf("stamp not right-aligned at 80 columns: %q", row)
 	}
-	// "lead" (4) + gap (2) + "14:02" (5) needs 11 columns.
-	if tight := m.speakerRow(&m.log[0], 11).plain(); !strings.HasSuffix(tight, "14:02") {
-		t.Fatalf("stamp dropped though name and time fit: %q", tight)
+	if atGate := m.speakerRow(&m.log[0], tuiStampMinWidth).plain(); !strings.HasSuffix(atGate, "14:02") {
+		t.Fatalf("stamp dropped at the %d-column gate: %q", tuiStampMinWidth, atGate)
 	}
-	if narrow := m.speakerRow(&m.log[0], 10).plain(); stamp.MatchString(narrow) {
-		t.Fatalf("narrow row drew a stamp: %q", narrow)
+	if narrow := m.speakerRow(&m.log[0], tuiStampMinWidth-1).plain(); stamp.MatchString(narrow) {
+		t.Fatalf("pane below the gate drew a stamp: %q", narrow)
+	}
+}
+
+// A name that fits the pane alone keeps all of its columns: the stamp is
+// dropped when name, gap and time no longer fit side by side.
+func TestTUISpeakerStampNeverPushesALongName(t *testing.T) {
+	stamp := regexp.MustCompile(`\d\d:\d\d`)
+	m := newTuiModel(tuiTestClock())
+	name := strings.Repeat("n", 56) // 56 + gap 2 + "14:02" 5 > 60
+	m.appendLog(contracts.LogEntry{AgentID: contracts.AgentID(name), Kind: contracts.LogText, Text: "hi"})
+	m.log[0].at = time.Date(2024, 1, 1, 14, 2, 0, 0, time.Local)
+	if row := m.speakerRow(&m.log[0], tuiStampMinWidth).plain(); stamp.MatchString(row) || !strings.HasPrefix(row, name) {
+		t.Fatalf("long name was pushed or truncated by the stamp: %q", row)
 	}
 }
 

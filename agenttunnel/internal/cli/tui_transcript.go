@@ -530,10 +530,15 @@ func (m *tuiModel) logRows() int {
 	return n
 }
 
+// tuiStampMinWidth is the transcript pane width below which speaker rows drop
+// the time stamp entirely, so narrow panes keep the whole name.
+const tuiStampMinWidth = 60
+
 // speakerRow names who a block is from: the agent in its harness tint with
 // the harness beside it, or the user. The time the block started sits at the
-// right edge when the name and the time fit side by side; otherwise the name
-// keeps the whole row, so the stamp never pushes or truncates the name.
+// right edge on panes at least tuiStampMinWidth wide, when the name and the
+// time fit side by side; otherwise the name keeps the whole row, so the stamp
+// never pushes or truncates the name.
 func (m *tuiModel) speakerRow(b *tuiBlock, width int) tuiRow {
 	ink := tuiHarnessInk(m.harness[b.agent])
 	if b.agent == tuiSpeakerYou {
@@ -547,7 +552,7 @@ func (m *tuiModel) speakerRow(b *tuiBlock, width int) tuiRow {
 	if h := m.harness[b.agent]; h != "" {
 		row = row.join(tuiText(" · "+h, tuiInk{fg: tuiColFaint}))
 	}
-	if b.at.IsZero() {
+	if b.at.IsZero() || width < tuiStampMinWidth {
 		return row.fit(width)
 	}
 	stamp := tuiText(b.at.Local().Format("15:04"), tuiInk{fg: tuiColFaint})
