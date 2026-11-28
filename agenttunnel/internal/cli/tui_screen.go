@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -676,7 +677,26 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 	if len(m.rows) > 0 && m.sideFits(rows) && cols >= tuiPreviewMinCols {
 		hints = append(hints, tuiHint{"ctrl+b", "preview"})
 	}
-	return append(hints, tuiHint{"?", "keys"}, tuiHint{"ctrl+k", "commands"}, tuiHint{"q", "quit"})
+	hints = append(hints, tuiHint{"?", "keys"}, tuiHint{"ctrl+k", "commands"}, tuiHint{"q", "quit"})
+	// Optional hints drop first, in this order, until the row fits. The footer
+	// is not clipped at the tail, so ? keys, ctrl+k and q quit always survive.
+	cells := func(hs []tuiHint) int {
+		n := 1 // the footer's leading space
+		for i, h := range hs {
+			if i > 0 {
+				n += 2
+			}
+			n += tuiText(h.key, tuiInk{}).width() + tuiText(" "+h.label, tuiInk{}).width()
+		}
+		return n
+	}
+	for _, drop := range []string{"←/→", "/", "ctrl+b"} {
+		if cells(hints) <= cols {
+			break
+		}
+		hints = slices.DeleteFunc(hints, func(h tuiHint) bool { return h.key == drop })
+	}
+	return hints
 }
 
 // renderList draws the thread list the way opencode's session picker looks: a

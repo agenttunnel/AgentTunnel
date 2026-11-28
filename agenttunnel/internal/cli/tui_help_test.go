@@ -460,3 +460,49 @@ func TestTUIKeyRoutingHelpDialogAndQuit(t *testing.T) {
 		r.waitExit(t)
 	})
 }
+
+// The thread list's keys that the table once omitted are rows of their own, in
+// the list group. The thread's ctrl+b row stays as the sidebar toggle.
+func TestTUIKeyTableListRowsArePresent(t *testing.T) {
+	for _, want := range []tuiKeyBinding{
+		{tuiCtxList, "tab / shift+tab / ←/→", "next / previous view"},
+		{tuiCtxList, "s", "new solo thread"},
+		{tuiCtxList, "ctrl+b", "show or hide preview (90+ columns; sidebar on a thread)"},
+		{tuiCtxThread, "ctrl+b", "show or hide sidebar"},
+	} {
+		found := false
+		for _, b := range tuiKeyTable {
+			if b == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("help table has no row %+v", want)
+		}
+	}
+}
+
+// The list footer keeps ? keys, ctrl+k commands and q quit at 80 columns, where
+// the optional hints drop out first. At 120 columns the full set returns,
+// including the ctrl+b preview.
+func TestTUIListFooterKeepsImportantHintsAt80Columns(t *testing.T) {
+	m := newTuiModel(tuiTestClock())
+	m.rows = []psRow{{thread: threadListRow{ID: "th_1", Title: "api work"}}}
+	footer := func(cols int) string {
+		frame := strings.Split(render(m, cols, 24), "\n")
+		return tuiPlain(frame[len(frame)-1])
+	}
+	narrow := footer(80)
+	for _, want := range []string{"? keys", "ctrl+k commands", "q quit"} {
+		if !strings.Contains(narrow, want) {
+			t.Fatalf("80-column list footer lost %q:\n%s", want, narrow)
+		}
+	}
+	wide := footer(120)
+	for _, want := range []string{"ctrl+b preview", "←/→ tabs", "/ filter", "? keys", "ctrl+k commands", "q quit"} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("120-column list footer lost %q:\n%s", want, wide)
+		}
+	}
+}
