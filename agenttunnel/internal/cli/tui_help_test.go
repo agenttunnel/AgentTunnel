@@ -139,24 +139,46 @@ func TestTUIPaletteSectionsGroupAndCollapse(t *testing.T) {
 	tuiTestRegistry(t, notesView())
 	m := newTuiModel(tuiTestClock())
 	m.rows = []psRow{{thread: threadListRow{ID: "th_1", Title: "api work"}}}
-	headings := []string{"Threads", "Actions", "Views", "Open thread"}
 	m.openPalette()
-	grouped := tuiPlainRows(mustPaletteBox(t, m, 80, 40))
-	for _, heading := range headings {
-		if n := countHeadings(grouped, heading); n != 1 {
-			t.Fatalf("unfiltered palette shows the %q heading %d times, want once:\n%s", heading, n, strings.Join(grouped, "\n"))
+	groupedRows := tuiPlainRows(mustPaletteBox(t, m, 80, 40))
+	grouped := tuiPlain(strings.Join(groupedRows, "\n"))
+	for _, heading := range []string{"Threads", "Actions", "Views"} {
+		if !strings.Contains(grouped, heading) {
+			t.Fatalf("unfiltered palette has no %q heading:\n%s", heading, grouped)
+		}
+	}
+	for _, heading := range []string{"Threads", "Actions", "Views", "Open thread"} {
+		if n := countHeadings(groupedRows, heading); n != 1 {
+			t.Fatalf("unfiltered palette shows the %q heading %d times, want once:\n%s", heading, n, grouped)
 		}
 	}
 
 	typeKeys(m, "notes")
-	filtered := tuiPlainRows(mustPaletteBox(t, m, 80, 40))
-	for _, heading := range headings {
-		if n := countHeadings(filtered, heading); n != 0 {
-			t.Fatalf("filtered palette kept the %q heading:\n%s", heading, strings.Join(filtered, "\n"))
+	filteredRows := tuiPlainRows(mustPaletteBox(t, m, 80, 40))
+	filtered := tuiPlain(strings.Join(filteredRows, "\n"))
+	// The "Threads" command "Threads: new solo thread" fuzzy-matches "notes",
+	// so its title would trip the heading substring. Command rows are not
+	// headings, so the substring scan skips them; countHeadings below still
+	// catches a real heading row.
+	var headingText []string
+	for _, r := range filteredRows {
+		if !strings.Contains(r, "Threads: ") {
+			headingText = append(headingText, r)
 		}
 	}
-	if !strings.Contains(strings.Join(filtered, "\n"), "Show Notes") {
-		t.Fatalf("filtered palette lost its match:\n%s", strings.Join(filtered, "\n"))
+	headings := tuiPlain(strings.Join(headingText, "\n"))
+	for _, heading := range []string{"Threads", "Actions", "Views"} {
+		if strings.Contains(headings, heading) {
+			t.Fatalf("filtered palette kept the %q heading:\n%s", heading, filtered)
+		}
+	}
+	if !strings.Contains(filtered, "Show Notes") {
+		t.Fatalf("filtered palette lost its match:\n%s", filtered)
+	}
+	for _, heading := range []string{"Threads", "Actions", "Views", "Open thread"} {
+		if n := countHeadings(filteredRows, heading); n != 0 {
+			t.Fatalf("filtered palette kept the %q heading:\n%s", heading, filtered)
+		}
 	}
 }
 
