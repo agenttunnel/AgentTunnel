@@ -45,6 +45,9 @@ type tuiAction struct {
 	Title string
 	// Hint is the key that does the same thing directly, shown dim.
 	Hint string
+	// Section groups the entry in an unfiltered list under a small heading.
+	// Empty means "Actions".
+	Section string
 	// Show gates the entry on the current screen; nil means always.
 	Show func(m *tuiModel) bool
 	Run  func(m *tuiModel)
@@ -157,13 +160,14 @@ func (m *tuiModel) openPalette() {
 // the thread commands.
 func (m *tuiModel) allActions() []tuiAction {
 	actions := []tuiAction{
-		{Title: "Threads: show list", Run: func(m *tuiModel) {
+		{Title: "Threads: show list", Section: "Threads", Run: func(m *tuiModel) {
 			m.switchView(tuiThreadsViewID)
 			if m.screen == tuiScreenThread {
 				m.closeThread()
 			}
 		}},
-		{Title: "Threads: refresh", Hint: "r", Run: func(m *tuiModel) { m.refresh = true }},
+		{Title: "Threads: refresh", Section: "Threads", Hint: "r", Run: func(m *tuiModel) { m.refresh = true }},
+		{Title: "Help: keyboard shortcuts", Hint: "?", Run: func(m *tuiModel) { m.help = &tuiHelp{} }},
 		{Title: "Quit", Hint: "q", Run: func(m *tuiModel) { m.quit = true }},
 	}
 	for _, id := range tuiViewOrder()[1:] {
@@ -172,8 +176,9 @@ func (m *tuiModel) allActions() []tuiAction {
 			continue
 		}
 		actions = append(actions, tuiAction{
-			Title: "Show " + v.Title,
-			Run:   func(m *tuiModel) { m.switchView(id) },
+			Title:   "Show " + v.Title,
+			Section: "Views",
+			Run:     func(m *tuiModel) { m.switchView(id) },
 		})
 	}
 	for _, id := range tuiViewOrder()[1:] {
@@ -181,7 +186,19 @@ func (m *tuiModel) allActions() []tuiAction {
 			actions = append(actions, v.Actions...)
 		}
 	}
-	actions = append(actions, tuiPaletteActions()...)
+	for _, a := range tuiPaletteActions() {
+		a.Section = "Thread commands"
+		actions = append(actions, a)
+	}
+	for _, t := range m.rows {
+		id := t.thread.ID
+		actions = append(actions, tuiAction{
+			Title:   "Open thread: " + tuiRowName(t),
+			Section: "Threads",
+			Hint:    shortThreadID(id),
+			Run:     func(m *tuiModel) { m.openID = id },
+		})
+	}
 	var shown []tuiAction
 	for _, a := range actions {
 		if a.Show == nil || a.Show(m) {
@@ -192,12 +209,16 @@ func (m *tuiModel) allActions() []tuiAction {
 }
 
 // paletteMatches is the actions the typed query fuzzy-matches, best match
-// first; an empty query lists every action in palette order.
+// first. An empty query lists the recent actions first, then every action in
+// palette order.
 func (m *tuiModel) paletteMatches() []tuiAction {
 	if m.palette == nil {
 		return nil
 	}
 	actions := m.allActions()
+	if len(m.palette.query) == 0 {
+		return withRecentActions(m.recent, actions)
+	}
 	titles := make([]string, len(actions))
 	for i, a := range actions {
 		titles[i] = a.Title + " " + a.Hint
@@ -224,6 +245,7 @@ func tuiPaletteKey(m *tuiModel, k tuiKey) {
 		}
 		run := matches[min(p.cursor, len(matches)-1)]
 		m.palette = nil
+		m.rememberAction(run.Title)
 		run.Run(m)
 	case keyUp:
 		p.cursor = max(p.cursor-1, 0)
@@ -240,8 +262,70 @@ func tuiPaletteKey(m *tuiModel, k tuiKey) {
 	}
 }
 
+// tuiRecentCap is how many run commands the palette remembers for its Recent
+// group.
+const tuiRecentCap = 5
+
+// tuiRecentSection heads the recently run commands at the top of an empty
+// palette query.
+const tuiRecentSection = "Recent"
+
+// tuiRowName is the label a thread list row goes by: its title, else its short id.
+func tuiRowName(r psRow) string {
+	if r.thread.Title != "" {
+		return r.thread.Title
+	}
+	return shortThreadID(r.thread.ID)
+}
+
+// rememberAction records a run palette command by title, newest first, once,
+// capped at tuiRecentCap.
+func (m *tuiModel) rememberAction(title string) {
+	recent := []string{title}
+	for _, t := range m.recent {
+		if t != title && len(recent) < tuiRecentCap {
+			recent = append(recent, t)
+		}
+	}
+	m.recent = recent
+}
+
+// withRecentActions moves the actions named by recent to the front, marked
+// with the Recent section, and drops them from their own place. Titles resolve
+// against the actions on screen now, so a remembered command that does not
+// apply here is skipped.
+func withRecentActions(recent []string, actions []tuiAction) []tuiAction {
+	var front, rest []tuiAction
+	taken := map[string]bool{}
+	for _, title := range recent {
+		for _, a := range actions {
+			if a.Title == title && !taken[title] {
+				a.Section = tuiRecentSection
+				front = append(front, a)
+				taken[title] = true
+			}
+		}
+	}
+	for _, a := range actions {
+		if !taken[a.Title] {
+			rest = append(rest, a)
+		}
+	}
+	return append(front, rest...)
+}
+
+// paletteSection is the heading an action sits under in an unfiltered list.
+func paletteSection(a tuiAction) string {
+	if a.Section == "" {
+		return "Actions"
+	}
+	return a.Section
+}
+
 // paletteBox draws the palette panel for a cols x rows body. It returns nil
-// when the terminal is too narrow to hold one.
+// when the terminal is too narrow to hold one. With an empty query the list is
+// grouped: a heading wherever the section changes. A typed query drops the
+// headings so the matches stay compact.
 func (m *tuiModel) paletteBox(cols, rows int) ([]tuiRow, int) {
 	width := min(60, cols-4)
 	if width < 20 || rows < 4 {
@@ -252,29 +336,39 @@ func (m *tuiModel) paletteBox(cols, rows int) ([]tuiRow, int) {
 	maxItems := rows - 3 // box top and bottom, plus the query line
 	p := m.palette
 	p.cursor = min(p.cursor, max(len(matches)-1, 0))
+	grouped := len(p.query) == 0
 
 	query := tuiText("> ", tuiInk{fg: tuiColAccent, bold: true}).join(tuiText(string(p.query), tuiInk{fg: tuiColText}))
-	inner := []tuiRow{query}
-	start := 0
-	if p.cursor >= maxItems {
-		start = p.cursor - maxItems + 1
-	}
-	for i := start; i < len(matches) && len(inner)-1 < maxItems; i++ {
-		a := matches[i]
-		selected := i == p.cursor
+	// lines is the list as shown; selected is the line holding the cursor.
+	var lines []tuiRow
+	selected := 0
+	section := ""
+	for i, a := range matches {
+		if grouped && paletteSection(a) != section {
+			section = paletteSection(a)
+			lines = append(lines, tuiText(section, tuiInk{fg: tuiColFaint, bold: true}))
+		}
 		marker, ink := "  ", tuiInk{fg: tuiColDim}
-		if selected {
+		if i == p.cursor {
 			marker, ink = "› ", tuiInk{fg: tuiColText, bold: true}
+			selected = len(lines)
 		}
 		left := tuiText(marker, tuiInk{fg: tuiColAccent, bold: true}).join(tuiText(a.Title, ink))
 		hint := tuiText(a.Hint, tuiInk{fg: tuiColFaint})
 		gap := max(contentW-left.width()-hint.width(), 1)
 		row := left.join(tuiText(strings.Repeat(" ", gap), ink), hint).fit(contentW).padTo(contentW, ink)
-		if selected {
+		if i == p.cursor {
 			row = row.selected()
 		}
-		inner = append(inner, row)
+		lines = append(lines, row)
 	}
+	// The window follows the cursor line, so a heading never pushes it off.
+	start := 0
+	if selected >= maxItems {
+		start = selected - maxItems + 1
+	}
+	inner := []tuiRow{query}
+	inner = append(inner, lines[min(start, len(lines)):min(start+maxItems, len(lines))]...)
 	if len(matches) == 0 {
 		inner = append(inner, tuiText("no matching commands", tuiInk{fg: tuiColFaint}))
 	}

@@ -39,6 +39,10 @@ type tuiModel struct {
 	viewState map[string]any
 	// palette is the open command palette, or nil.
 	palette *tuiPalette
+	// help is the open keyboard-shortcut overlay, or nil. recent is the titles
+	// of the palette commands run last, newest first, for the palette's Recent group.
+	help   *tuiHelp
+	recent []string
 	// dialog is the open prompt or picker a thread command asked for, or nil.
 	dialog *tuiDialog
 	// quit, refresh are requests the session loop acts on after a key.
@@ -422,6 +426,10 @@ func render(m *tuiModel, cols, rows int) string {
 		if box, width := m.dialogBox(cols, bodyRows); box != nil {
 			body = tuiPaintModal(body, cols, box, width)
 		}
+	} else if m.help != nil {
+		if box, width := m.helpBox(cols, bodyRows); box != nil {
+			body = tuiPaintModal(body, cols, box, width)
+		}
 	}
 	lines = append(lines, body...)
 	if hasFooter {
@@ -622,7 +630,7 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 	if m.filtering() {
 		return []tuiHint{{"enter", "keep filter"}, {"esc", "clear"}}
 	}
-	return []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"/", "filter"}, {"tab", "views"}, {"r", "refresh"}, {"ctrl+k", "commands"}, {"q", "quit"}}
+	return []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"/", "filter"}, {"tab", "views"}, {"r", "refresh"}, {"ctrl+k", "commands"}, {"?", "keys"}, {"q", "quit"}}
 }
 
 // renderList draws the thread list the way opencode's session picker looks: a

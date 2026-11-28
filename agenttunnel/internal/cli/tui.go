@@ -344,6 +344,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		}
 		m.flash = ""
 		dirty = true
+		if m.help != nil {
+			tuiHelpKey(m, k, rows)
+			return false, nil
+		}
 		if m.dialog != nil {
 			tuiDialogKey(m, k)
 			return false, nil
@@ -360,6 +364,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		onComposer := m.view == tuiThreadsViewID && m.screen == tuiScreenThread && m.pane == nil
 		if k.Kind == keyCtrlK || (k.Kind == keyRune && k.Rune == ':' && !onComposer && !m.filtering()) {
 			m.openPalette()
+			return false, nil
+		}
+		if tuiHelpOpens(m, k) {
+			m.help = &tuiHelp{}
 			return false, nil
 		}
 		if m.view != tuiThreadsViewID {
