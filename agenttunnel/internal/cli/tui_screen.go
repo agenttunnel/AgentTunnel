@@ -114,6 +114,13 @@ type tuiModel struct {
 	roster  map[string]contracts.AgentStatus
 	harness map[string]string
 	started map[string]time.Time
+	// model and usage are each agent's model and spend so far, for the footer.
+	model map[string]string
+	usage map[string]contracts.TokenUsage
+	// turn is the thread's turn count, read at open and bumped on each turn
+	// this client starts. queue holds the steers the daemon has not answered.
+	turn  int
+	queue tuiQueue
 	// parent and role place each agent in the sidebar's tree.
 	parent map[string]string
 	role   map[string]string
@@ -293,6 +300,8 @@ func (m *tuiModel) setRoster(r tuiRoster) {
 	for id, h := range r.harness {
 		m.harness[id] = h
 	}
+	m.model = r.model
+	m.usage = r.usage
 	m.started = map[string]time.Time{}
 	for id, at := range r.started {
 		m.started[id] = at
@@ -630,7 +639,7 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 	if m.filtering() {
 		return []tuiHint{{"enter", "keep filter"}, {"esc", "clear"}}
 	}
-	return []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"/", "filter"}, {"tab", "views"}, {"r", "refresh"}, {"ctrl+k", "commands"}, {"?", "keys"}, {"q", "quit"}}
+	return []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"/", "filter"}, {"tab", "views"}, {"r", "refresh"}, {"?", "keys"}, {"ctrl+k", "commands"}, {"q", "quit"}}
 }
 
 // renderList draws the thread list the way opencode's session picker looks: a
@@ -831,7 +840,7 @@ func (m *tuiModel) homeRows(width, height int, tip string) []tuiRow {
 // and the status at the right edge.
 func (m *tuiModel) threadBar(cols int) tuiRow {
 	bar := tuiInk{bg: tuiColBar}
-	right := m.threadStatus().withBG(tuiColBar).join(tuiText(" ", bar))
+	right := m.threadStatus(cols - tuiBarTitleMin).withBG(tuiColBar).join(tuiText(" ", bar))
 	left := tuiText(" ", bar).join(m.threadTitle().withBG(tuiColBar))
 	if cols <= right.width()+2 {
 		return left.fit(cols).padTo(cols, bar)
@@ -852,11 +861,17 @@ func (m *tuiModel) threadTitle() tuiRow {
 	)
 }
 
-// threadStatus is the bar's right label: the status word and agent count.
-// Once the roster is known it is the source: the list row the thread was
-// opened from is a snapshot, and would keep saying "running" after the turn
-// had ended.
-func (m *tuiModel) threadStatus() tuiRow {
+// tuiBarTitleMin is the room the thread bar keeps for the title before its
+// footer pieces are dropped to make space.
+const tuiBarTitleMin = 16
+
+// threadStatus is the bar's right label: the status word, the agent count, then
+// the lead's harness and model, the turn, and the spend. Once the roster is
+// known it is the source: the list row the thread was opened from is a
+// snapshot, and would keep saying "running" after the turn had ended. Pieces
+// that are zero or unknown are left out, and when maxW is too narrow the
+// pieces at the end go first; the status word always stays.
+func (m *tuiModel) threadStatus(maxW int) tuiRow {
 	row := m.thread
 	if len(m.roster) > 0 {
 		row.Agents, row.RunningAgents = len(m.roster), 0
@@ -867,10 +882,75 @@ func (m *tuiModel) threadStatus() tuiRow {
 		}
 	}
 	status := threadRowStatus(row)
-	return tuiText("● ", tuiStatusInk(status)).join(
-		tuiText(status, tuiStatusInk(status)),
-		tuiText(fmt.Sprintf("  %d/%d agents", row.RunningAgents, row.Agents), tuiInk{fg: tuiColDim}),
-	)
+	dim := tuiInk{fg: tuiColDim}
+	pieces := []tuiRow{
+		tuiText("● ", tuiStatusInk(status)).join(tuiText(status, tuiStatusInk(status))),
+		tuiText(fmt.Sprintf("  %d/%d agents", row.RunningAgents, row.Agents), dim),
+	}
+	if lead := m.leadRuntime(); lead != "" {
+		pieces = append(pieces, tuiText("  "+lead, dim))
+	}
+	if m.turn > 0 {
+		pieces = append(pieces, tuiText(fmt.Sprintf("  turn %d", m.turn), dim))
+	}
+	if spend := m.spendLabel(); spend != "" {
+		pieces = append(pieces, tuiText("  "+spend, dim))
+	}
+	out := pieces[0]
+	for _, p := range pieces[1:] {
+		if out.width()+p.width() > maxW {
+			break
+		}
+		out = out.join(p)
+	}
+	return out
+}
+
+// leadRuntime is the thread lead's harness and model, "claude/opus", or ""
+// when no lead is on the roster. The lead is the orchestrator with no parent;
+// the lowest id wins if there are several, so the label does not flicker.
+func (m *tuiModel) leadRuntime() string {
+	lead := ""
+	for id := range m.roster {
+		if m.role[id] != string(contracts.RoleOrchestrator) || m.parent[id] != "" {
+			continue
+		}
+		if lead == "" || id < lead {
+			lead = id
+		}
+	}
+	if lead == "" {
+		return ""
+	}
+	harness, model := m.harness[lead], m.model[lead]
+	switch {
+	case harness != "" && model != "":
+		return harness + "/" + model
+	case model != "":
+		return model
+	default:
+		return harness
+	}
+}
+
+// spendLabel is the thread's spend so far, "$0.42 · 61.0k tok". A zero cost or
+// token count is left out, and an empty string means there is nothing to show.
+func (m *tuiModel) spendLabel() string {
+	var total contracts.TokenUsage
+	for _, u := range m.usage {
+		total = total.Add(u)
+	}
+	var parts []string
+	switch {
+	case total.CostUSD >= 0.01:
+		parts = append(parts, fmt.Sprintf("$%.2f", total.CostUSD))
+	case total.CostUSD > 0:
+		parts = append(parts, "<$0.01")
+	}
+	if n := total.Total(); n > 0 {
+		parts = append(parts, usageTokenCount(n)+" tok")
+	}
+	return strings.Join(parts, " · ")
 }
 
 // tuiInputMaxRows is how tall the composer's text may grow before it scrolls.
@@ -890,9 +970,19 @@ func (m *tuiModel) inputBox(cols, rows int) []tuiRow {
 	text := tuiInk{fg: tuiColText, bg: tuiColBar}
 	// One cell is kept free at the right edge for the caret past the text.
 	width := max(cols-2-stringCells(prompt)-1, 1)
-	lines, curRow, curCol := m.input.view(width, max(min(tuiInputMaxRows, rows/3), 1))
+	var lines []string
+	var curRow, curCol int
+	if m.input.search != nil {
+		line, col := m.input.searchLine()
+		lines, curCol = []string{line}, col
+	} else {
+		lines, curRow, curCol = m.input.view(width, max(min(tuiInputMaxRows, rows/3), 1))
+	}
 	out := make([]tuiRow, 0, len(lines)+2)
 	if rows >= 8 {
+		// The steers in flight sit just above the box, which the bottom row
+		// budget never squeezes out.
+		out = append(out, m.queueRows(cols)...)
 		out = append(out, tuiText("┃ ", gutterInk).padTo(cols, bar))
 	}
 	for i, line := range lines {

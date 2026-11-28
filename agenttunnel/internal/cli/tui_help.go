@@ -18,8 +18,10 @@ type tuiKeyBinding struct {
 }
 
 // tuiKeyTable is every shortcut the TUI answers to. Keep it in step with the
-// handlers in tui.go, tui_fuzzy.go and tui_bubble.go: a key listed here must
-// do what it says on its screen.
+// handlers: tui.go (screen, tab, palette and help routing), tui_fuzzy.go (the
+// thread list filter), tui_input.go (composer, history and ctrl+r search), and
+// tui_keys.go and tui_bubble.go (key decoding). A key listed here must do what
+// it says on its screen.
 var tuiKeyTable = []tuiKeyBinding{
 	{tuiCtxGlobal, "ctrl+k or :", "command palette"},
 	{tuiCtxGlobal, "?", "this help"},
@@ -37,6 +39,7 @@ var tuiKeyTable = []tuiKeyBinding{
 	{tuiCtxThread, "ctrl+b", "show or hide sidebar"},
 	{tuiCtxThread, "ctrl+o", "expand or collapse tool output"},
 	{tuiCtxThread, "↑", "previous prompt from history"},
+	{tuiCtxThread, "ctrl+r", "search prompt history (ctrl+r again: older)"},
 	{tuiCtxThread, "ctrl+u / ctrl+w", "clear line / delete word"},
 	{tuiCtxThread, "pgup/pgdn", "scroll transcript"},
 	{tuiCtxThread, "end", "jump to newest (empty prompt)"},

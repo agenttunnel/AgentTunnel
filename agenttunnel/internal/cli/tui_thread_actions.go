@@ -233,14 +233,16 @@ func (m *tuiModel) resolveThreadRefs(refs string) ([]string, error) {
 
 // tuiThreadState is the part of thread.get the thread menus read.
 type tuiThreadState struct {
-	Title       string          `json:"title"`
-	Archived    bool            `json:"archived"`
-	AutoMode    bool            `json:"autoMode"`
-	PeerMailbox bool            `json:"peerMailbox"`
-	Leads       int             `json:"leads"`
-	Messages    []tuiMessageRow `json:"messages"`
-	Mailbox     []tuiMailboxRow `json:"mailbox"`
-	Tasks       []tuiTaskRow    `json:"tasks"`
+	Title       string `json:"title"`
+	Archived    bool   `json:"archived"`
+	AutoMode    bool   `json:"autoMode"`
+	PeerMailbox bool   `json:"peerMailbox"`
+	Leads       int    `json:"leads"`
+	// Turn is the turn spend accrues to: how many turns the thread has run.
+	Turn     int             `json:"turn"`
+	Messages []tuiMessageRow `json:"messages"`
+	Mailbox  []tuiMailboxRow `json:"mailbox"`
+	Tasks    []tuiTaskRow    `json:"tasks"`
 }
 
 type tuiMessageRow struct {

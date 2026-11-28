@@ -208,6 +208,9 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 	// racing a second start against a thread that has not recorded its agents.
 	starts := make(chan error, 1)
 	starting := false
+	// startedOn is the thread the outstanding start was sent for, so a failed
+	// start rolls back that thread's turn count and no other.
+	startedOn := ""
 	// results carries folds from background jobs (thread commands, panes);
 	// the loop applies each one, so the model stays single-threaded.
 	results := make(chan func(*tuiModel), 16)
@@ -263,13 +266,24 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				if len(attachments) > 0 {
 					steer["attachments"] = attachments
 				}
-				if err := c.Call(ctx, "thread.steer", steer, nil); err != nil {
-					m.appendLogLines("thread.steer: " + err.Error())
-				}
+				// The steer is queued above the composer until the daemon
+				// answers it; the reply runs as a job so the row can show.
+				id := m.queue.add(m.thread.ID, parsed.text)
+				m.startJob(func(ctx context.Context, sc cliCaller) func(*tuiModel) {
+					err := sc.Call(ctx, "thread.steer", steer, nil)
+					return func(m *tuiModel) {
+						m.queue.done(id)
+						if err != nil {
+							m.notify("thread.steer: " + err.Error())
+						}
+					}
+				})
 				return
 			}
 			starting = true
+			m.turn++
 			threadID, text := m.thread.ID, parsed.text
+			startedOn = threadID
 			caller := c
 			go func() {
 				starts <- caller.Call(ctx, "thread.turn.start", runTurnStartParams{
@@ -354,6 +368,9 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		}
 		if m.palette != nil {
 			tuiPaletteKey(m, k)
+			return false, nil
+		}
+		if tuiSearchKey(m, k) {
 			return false, nil
 		}
 		if v, ok := m.activeView(); ok && v.Key != nil && v.Key(m, tuiWheelAsArrow(k)) {
@@ -525,6 +542,11 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		case err := <-starts:
 			starting = false
 			if err != nil {
+				// The turn count moved when the start went out; a start that
+				// never began a turn gives that bump back.
+				if m.thread.ID == startedOn && m.turn > 0 {
+					m.turn--
+				}
 				// m.notify writes to the transcript on the thread, or to the
 				// flash line once the user has left it.
 				m.notify("thread.turn.start: " + err.Error())
@@ -1045,6 +1067,7 @@ func tuiReopenThread(ctx context.Context, c *Client, m *tuiModel) (*turnTracker,
 type tuiFeed struct {
 	backlog  []contracts.LogEntry
 	messages []tuiMessageRow
+	turn     int
 	roster   tuiRoster
 	// early holds live frames that arrived before the backlog reply.
 	early []Event
@@ -1067,7 +1090,7 @@ func fetchTuiFeed(ctx context.Context, c *Client, threadID string) (tuiFeed, err
 		feed.roster = tuiRoster{statuses: map[string]contracts.AgentStatus{}}
 	}
 	if st, err := fetchTuiThreadState(ctx, c, threadID); err == nil {
-		feed.messages = st.Messages
+		feed.messages, feed.turn = st.Messages, st.Turn
 	}
 	return feed, nil
 }
@@ -1077,6 +1100,7 @@ func fetchTuiFeed(ctx context.Context, c *Client, threadID string) (tuiFeed, err
 func (m *tuiModel) seedThread(feed tuiFeed) *turnTracker {
 	m.setRoster(feed.roster)
 	m.appendBacklog(feed.backlog, feed.messages)
+	m.turn = feed.turn
 	tracker := newTurnTracker(feed.roster.statuses, false)
 	for _, ev := range feed.early {
 		tuiApplyEvent(m, tracker, ev)
@@ -1199,14 +1223,19 @@ type tuiRosterEntry struct {
 		Role      string    `json:"role"`
 		Status    string    `json:"status"`
 		Harness   string    `json:"harness"`
+		Model     string    `json:"model"`
 		StartedAt time.Time `json:"startedAt"`
 	} `json:"agent"`
+	// Usage is the agent's spend so far in this thread, for the footer.
+	Usage contracts.TokenUsage `json:"usage"`
 }
 
 // tuiRoster is a thread's agents as the view keeps them, keyed by agent id.
 type tuiRoster struct {
 	statuses map[string]contracts.AgentStatus
 	harness  map[string]string
+	model    map[string]string
+	usage    map[string]contracts.TokenUsage
 	started  map[string]time.Time
 	parent   map[string]string
 	role     map[string]string
@@ -1222,6 +1251,8 @@ func fetchTuiRoster(ctx context.Context, c cliCaller, threadID string) (tuiRoste
 	r := tuiRoster{
 		statuses: make(map[string]contracts.AgentStatus, len(entries)),
 		harness:  map[string]string{},
+		model:    map[string]string{},
+		usage:    map[string]contracts.TokenUsage{},
 		started:  map[string]time.Time{},
 		parent:   map[string]string{},
 		role:     map[string]string{},
@@ -1229,8 +1260,12 @@ func fetchTuiRoster(ctx context.Context, c cliCaller, threadID string) (tuiRoste
 	for _, entry := range entries {
 		a := entry.Agent
 		r.statuses[a.ID] = contracts.AgentStatus(a.Status)
+		r.usage[a.ID] = entry.Usage
 		if a.Harness != "" {
 			r.harness[a.ID] = a.Harness
+		}
+		if a.Model != "" {
+			r.model[a.ID] = a.Model
 		}
 		if !a.StartedAt.IsZero() {
 			r.started[a.ID] = a.StartedAt
