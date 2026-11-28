@@ -143,6 +143,15 @@ type tuiTerminal interface {
 	Draw(frame string) error
 }
 
+// tuiStartReply is the answer to one background thread.turn.start: the thread
+// it was sent for, the turn count the send bumped to, and the error if the
+// daemon refused the start.
+type tuiStartReply struct {
+	threadID string
+	bumped   int
+	err      error
+}
+
 // tuiSession is the event loop, shaped like attachSession's: typed keys,
 // daemon events, a slow data poll, a fast redraw tick, resizes, and context
 // cancellation race in one select. It returns when the user leaves. redial
@@ -202,15 +211,13 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		}
 	}()
 
-	// starting is an outstanding thread.turn.start. That RPC only replies when
-	// the whole turn has ended, so it goes out in the background and reports
-	// back on starts; a submit while one is in flight steers instead of
-	// racing a second start against a thread that has not recorded its agents.
-	starts := make(chan error, 1)
-	starting := false
-	// startedOn is the thread the outstanding start was sent for, so a failed
-	// start rolls back that thread's turn count and no other.
-	startedOn := ""
+	// starting holds the threads with an outstanding thread.turn.start. That
+	// RPC only replies when the whole turn has ended, so it goes out in the
+	// background and reports back on starts; a submit on a thread whose start
+	// is still in flight steers instead of racing a second start against a
+	// thread that has not recorded its agents. Other threads start normally.
+	starts := make(chan tuiStartReply, 1)
+	starting := map[string]bool{}
 	// results carries folds from background jobs (thread commands, panes);
 	// the loop applies each one, so the model stays single-threaded.
 	results := make(chan func(*tuiModel), 16)
@@ -261,7 +268,7 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		case attachHelp:
 			m.appendLogLines(tuiHelpLines()...)
 		case attachSteer:
-			if tracker != nil && (tracker.anyActive() || starting) {
+			if tracker != nil && (tracker.anyActive() || starting[m.thread.ID]) {
 				steer := map[string]any{"threadId": m.thread.ID, "text": parsed.text}
 				if len(attachments) > 0 {
 					steer["attachments"] = attachments
@@ -280,15 +287,15 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				})
 				return
 			}
-			starting = true
 			m.turn++
-			threadID, text := m.thread.ID, parsed.text
-			startedOn = threadID
+			threadID, text, bumped := m.thread.ID, parsed.text, m.turn
+			starting[threadID] = true
 			caller := c
 			go func() {
-				starts <- caller.Call(ctx, "thread.turn.start", runTurnStartParams{
+				err := caller.Call(ctx, "thread.turn.start", runTurnStartParams{
 					ThreadID: threadID, Text: text, Detach: true, Attachments: attachments,
 				}, nil)
+				starts <- tuiStartReply{threadID: threadID, bumped: bumped, err: err}
 			}()
 		}
 	}
@@ -545,17 +552,19 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				}
 			}
 
-		case err := <-starts:
-			starting = false
-			if err != nil {
+		case res := <-starts:
+			delete(starting, res.threadID)
+			if res.err != nil {
 				// The turn count moved when the start went out; a start that
-				// never began a turn gives that bump back.
-				if m.thread.ID == startedOn && m.turn > 0 {
+				// never began a turn gives that bump back. Only while the same
+				// thread is open and its count still reads the bump: a reopen
+				// reseeds the count from the daemon, and that is not ours to undo.
+				if m.thread.ID == res.threadID && m.turn == res.bumped {
 					m.turn--
 				}
 				// m.notify writes to the transcript on the thread, or to the
 				// flash line once the user has left it.
-				m.notify("thread.turn.start: " + err.Error())
+				m.notify("thread.turn.start: " + res.err.Error())
 				dirty = true
 			}
 
