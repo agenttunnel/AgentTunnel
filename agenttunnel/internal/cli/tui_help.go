@@ -68,6 +68,8 @@ func tuiHelpOpens(m *tuiModel, k tuiKey) bool {
 
 // tuiHelpKey scrolls the overlay or closes it. Esc, '?' and 'q' close; every
 // other key is ignored while it is open, so nothing leaks to the screen under it.
+// The scroll is clamped here, so one key always moves the view, even after a
+// long run of presses past the end.
 func tuiHelpKey(m *tuiModel, k tuiKey, rows int) {
 	h := m.help
 	if h == nil {
@@ -76,6 +78,7 @@ func tuiHelpKey(m *tuiModel, k tuiKey, rows int) {
 	switch {
 	case k.Kind == keyEsc, k.Kind == keyRune && (k.Rune == '?' || k.Rune == 'q'):
 		m.help = nil
+		return
 	case k.Kind == keyUp, k.Kind == keyWheelUp, k.Kind == keyRune && k.Rune == 'k':
 		h.scroll--
 	case k.Kind == keyDown, k.Kind == keyWheelDown, k.Kind == keyRune && k.Rune == 'j':
@@ -85,11 +88,12 @@ func tuiHelpKey(m *tuiModel, k tuiKey, rows int) {
 	case k.Kind == keyPgDn:
 		h.scroll += tuiPage(rows)
 	}
+	h.scroll = min(max(h.scroll, 0), max(tuiHelpLineCount()-(rows-2), 0))
 }
 
 // helpBox draws the overlay for a cols x rows body. It returns nil when the
-// terminal is too small to hold one. Scroll is clamped here, where the number
-// of visible rows is known.
+// terminal is too small to hold one. It only reads the scroll: the window is
+// clamped to the lines shown, and tuiHelpKey keeps the stored scroll in range.
 func (m *tuiModel) helpBox(cols, rows int) ([]tuiRow, int) {
 	width := min(64, cols-4)
 	if width < 20 || rows < 4 || m.help == nil {
@@ -98,16 +102,30 @@ func (m *tuiModel) helpBox(cols, rows int) ([]tuiRow, int) {
 	contentW := width - 4
 	lines := m.helpLines(contentW)
 	visible := min(len(lines), rows-2) // box top and bottom
-	h := m.help
-	h.scroll = min(max(h.scroll, 0), len(lines)-visible)
+	start := min(max(m.help.scroll, 0), len(lines)-visible)
 
 	title := tuiText("Keys", tuiInk{fg: tuiColAccent, bold: true})
 	var tail tuiRow
 	if visible < len(lines) {
 		tail = tuiText("↑/↓ scroll", tuiInk{fg: tuiColFaint})
 	}
-	inner := lines[h.scroll : h.scroll+visible]
+	inner := lines[start : start+visible]
 	return tuiBox(width, visible+2, title, tail, inner), width
+}
+
+// tuiHelpLineCount is how many lines helpLines lays the table out to: one per
+// binding, a heading per context, and a blank between contexts. It does not
+// depend on the width, since every line is fitted rather than wrapped.
+func tuiHelpLineCount() int {
+	groups := 0
+	prev := ""
+	for _, b := range tuiKeyTable {
+		if b.Context != prev {
+			groups++
+			prev = b.Context
+		}
+	}
+	return len(tuiKeyTable) + 2*groups - 1
 }
 
 // helpLines lays the key table out as two columns, a heading per context. The
