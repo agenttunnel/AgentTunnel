@@ -386,6 +386,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 			}
 			return false, nil
 		}
+		if k.Kind == keyCtrlO {
+			m.toggleToolCard()
+			return false, nil
+		}
 		if m.pane != nil {
 			tuiPaneKey(m, k, rows)
 			return false, nil

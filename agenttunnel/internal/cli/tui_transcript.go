@@ -57,6 +57,10 @@ type tuiBlock struct {
 	// sb holds the text of a streamed block, so each chunk appends in place
 	// instead of copying the whole reply again.
 	sb *strings.Builder
+	// tool is the structured call a tool card shows; nil for prose.
+	tool *contracts.ToolCall
+	// expanded shows a long card's whole output rather than its head.
+	expanded bool
 }
 
 // extend appends a streamed chunk to the block's text. text stays a plain
@@ -80,7 +84,10 @@ func tuiStreams(kind string) bool {
 // tuiAppendBlock adds one piece of output to blocks. A streamed chunk from the
 // speaker and kind of the last block grows it; anything else starts a block,
 // headed when the speaker changed or the user sent it.
-func tuiAppendBlock(blocks []tuiBlock, agent, kind, text string, at time.Time) []tuiBlock {
+// A tool line whose ID a block already holds folds into that block: the call
+// and its result are one card. A result with no call in the window is a card
+// of its own.
+func tuiAppendBlock(blocks []tuiBlock, agent, kind, text string, at time.Time, tool *contracts.ToolCall) []tuiBlock {
 	if n := len(blocks); n > 0 {
 		last := &blocks[n-1]
 		if tuiStreams(kind) && last.kind == kind && last.agent == agent {
@@ -88,11 +95,108 @@ func tuiAppendBlock(blocks []tuiBlock, agent, kind, text string, at time.Time) [
 			return blocks
 		}
 	}
+	if tool != nil && tool.ID != "" {
+		if i := tuiToolIndex(blocks, tool.ID); i >= 0 {
+			blocks[i] = tuiFoldTool(blocks[i], tuiBlock{agent: agent, kind: kind, text: text, at: at, tool: tool})
+			return blocks
+		}
+	}
 	// Each thing the user sent is its own utterance, named even when it
 	// follows another of theirs.
 	sent := kind == tuiKindUser || kind == tuiKindSteer || kind == tuiKindShell
 	head := agent != "" && (sent || len(blocks) == 0 || blocks[len(blocks)-1].agent != agent)
-	return append(blocks, tuiBlock{agent: agent, kind: kind, text: text, at: at, head: head, gap: head && len(blocks) > 0})
+	return append(blocks, tuiBlock{agent: agent, kind: kind, text: text, at: at, tool: tool, head: head, gap: head && len(blocks) > 0})
+}
+
+// tuiToolIndex is the newest block holding the tool call id, or -1.
+func tuiToolIndex(blocks []tuiBlock, id string) int {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if t := blocks[i].tool; t != nil && t.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// tuiFoldTool merges a result into the call it answers. The card keeps the
+// call's place and time; its text gains the output, and its status and exit
+// come from the result.
+func tuiFoldTool(earlier, later tuiBlock) tuiBlock {
+	out := earlier
+	out.text = tuiJoinOutput(earlier.text, later.text)
+	out.tool = tuiMergeCall(earlier.tool, later.tool)
+	out.sb = nil
+	out.wrapped, out.wrapW = nil, 0
+	return out
+}
+
+// tuiJoinOutput joins a call's text and a result's output, one line apart.
+func tuiJoinOutput(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "\n" + b
+}
+
+// tuiMergeCall is the call and its result as one ToolCall. The result is the
+// later word on status; the call fills what the result does not carry.
+func tuiMergeCall(earlier, later *contracts.ToolCall) *contracts.ToolCall {
+	if earlier == nil {
+		return later
+	}
+	if later == nil {
+		return earlier
+	}
+	out := *later
+	if out.Name == "" {
+		out.Name = earlier.Name
+	}
+	if out.Command == "" {
+		out.Command = earlier.Command
+	}
+	if out.Path == "" {
+		out.Path = earlier.Path
+	}
+	if out.Diff == "" {
+		out.Diff = earlier.Diff
+	}
+	if out.ExitCode == nil {
+		out.ExitCode = earlier.ExitCode
+	}
+	if out.DurationMs == 0 {
+		out.DurationMs = earlier.DurationMs
+	}
+	return &out
+}
+
+// foldSeam folds the older page's tool blocks into the newer blocks they
+// answer: a page can end on a call whose result the newer output already
+// holds. Folded blocks merge into the newer block in place and are left out of
+// the returned slice, which is what is still to prepend. A target below the
+// reader's window grows the offset by its height change, as toggleToolCard does.
+func (m *tuiModel) foldSeam(older []tuiBlock) []tuiBlock {
+	width := m.logWidth()
+	kept := make([]tuiBlock, 0, len(older))
+	for _, b := range older {
+		if b.tool != nil && b.tool.ID != "" {
+			if j := tuiToolIndex(m.log, b.tool.ID); j >= 0 {
+				below := m.rowsAfter(j) < m.scroll
+				before := m.blockHeight(j, width)
+				merged := tuiFoldTool(b, m.log[j])
+				merged.head, merged.gap = m.log[j].head, m.log[j].gap
+				m.log[j] = merged
+				if below {
+					m.scroll += m.blockHeight(j, width) - before
+				}
+				continue
+			}
+		}
+		kept = append(kept, b)
+	}
+	return kept
 }
 
 // tuiAppendNote adds a headless note. One that follows a speaker's output is
@@ -108,7 +212,7 @@ func tuiAppendNote(blocks []tuiBlock, kind, text string) []tuiBlock {
 func tuiLogBlocks(entries ...contracts.LogEntry) []tuiBlock {
 	var blocks []tuiBlock
 	for _, e := range entries {
-		blocks = tuiAppendBlock(blocks, string(e.AgentID), tuiEntryKind(e), e.Text, e.At)
+		blocks = tuiAppendBlock(blocks, string(e.AgentID), tuiEntryKind(e), e.Text, e.At, e.Tool)
 	}
 	return blocks
 }
@@ -126,29 +230,46 @@ func tuiNoteBlock(kind, text string) tuiBlock {
 	return tuiBlock{kind: kind, text: text}
 }
 
-// rows renders the block's body to width: two cells of gutter, then the text
-// the way its kind reads. Prose renders as markdown and reflows at words;
-// commands, errors and raw output keep their exact characters and wrap at the
-// cell. Text is stripped of control bytes first: agent output is not trusted
-// to be printable, and a raw ESC or CSI would break the frame geometry.
+// rows renders the block's body to width, memoized: a block changes only when
+// a chunk grows it, so a repaint reuses the rows. A running card is not
+// memoized, since its spinner moves; blockRows draws it with the live frame.
 func (b *tuiBlock) rows(width int) []tuiRow {
+	if b.running() {
+		return b.render(width, tuiSpinner[0])
+	}
 	if b.wrapped != nil && b.wrapW == width {
 		return b.wrapped
 	}
+	out := b.render(width, 0)
+	b.wrapped, b.wrapW = out, width
+	return out
+}
+
+// render lays the block out at width without the memo: two cells of gutter,
+// then the text the way its kind reads. Prose renders as markdown and reflows
+// at words; commands, errors and raw output keep their exact characters and
+// wrap at the cell. Text is stripped of control bytes first: agent output is not
+// trusted to be printable, and a raw ESC or CSI would break the frame geometry.
+// frame is the spinner frame a running card shows.
+func (b *tuiBlock) render(width int, frame rune) []tuiRow {
 	body := max(width-2, 1)
-	ink := tuiKindInk(b.kind)
 	var content []tuiRow
-	switch b.kind {
-	case string(contracts.LogText):
-		content = tuiMarkdownRows(b.text, body, ink)
-	case string(contracts.LogReasoning), tuiKindUser, tuiKindSteer, tuiKindSystem, tuiKindStatus:
-		for _, line := range tuiPlainLines(b.text) {
-			content = append(content, tuiWrapRow(tuiText(line, ink), body, 0)...)
-		}
-	default:
-		for _, line := range tuiPlainLines(b.text) {
-			for _, part := range tuiWrap(line, body) {
-				content = append(content, tuiText(part, ink))
+	if b.tool != nil {
+		content = b.cardRows(body, frame)
+	} else {
+		ink := tuiKindInk(b.kind)
+		switch b.kind {
+		case string(contracts.LogText):
+			content = tuiMarkdownRows(b.text, body, ink)
+		case string(contracts.LogReasoning), tuiKindUser, tuiKindSteer, tuiKindSystem, tuiKindStatus:
+			for _, line := range tuiPlainLines(b.text) {
+				content = append(content, tuiWrapRow(tuiText(line, ink), body, 0)...)
+			}
+		default:
+			for _, line := range tuiPlainLines(b.text) {
+				for _, part := range tuiWrap(line, body) {
+					content = append(content, tuiText(part, ink))
+				}
 			}
 		}
 	}
@@ -157,7 +278,6 @@ func (b *tuiBlock) rows(width int) []tuiRow {
 	for i, row := range content {
 		out[i] = gutter.join(row).fit(width)
 	}
-	b.wrapped, b.wrapW = out, width
 	return out
 }
 
@@ -198,9 +318,40 @@ func tuiGutter(kind string) tuiRow {
 func (m *tuiModel) appendLog(entries ...contracts.LogEntry) {
 	m.grow(func() {
 		for _, e := range entries {
-			m.log = tuiAppendBlock(m.log, string(e.AgentID), tuiEntryKind(e), e.Text, e.At)
+			m.appendEntry(e)
 		}
 	})
+}
+
+// appendEntry adds one log entry during a grow. A result folding into a card
+// the reader is scrolled past grows rows that lie above the offset's reference
+// point, so the growth is taken back out of what grow settles: only rows below
+// the view move the offset.
+func (m *tuiModel) appendEntry(e contracts.LogEntry) {
+	i := -1
+	if e.Tool != nil && e.Tool.ID != "" {
+		i = tuiToolIndex(m.log, e.Tool.ID)
+	}
+	if i < 0 || !m.growing {
+		m.log = tuiAppendBlock(m.log, string(e.AgentID), tuiEntryKind(e), e.Text, e.At, e.Tool)
+		return
+	}
+	width := m.logWidth()
+	above := m.rowsAfter(i) >= m.scroll
+	before := m.blockHeight(i, width)
+	m.log = tuiAppendBlock(m.log, string(e.AgentID), tuiEntryKind(e), e.Text, e.At, e.Tool)
+	if above {
+		m.growFrom += m.blockHeight(i, width) - before
+	}
+}
+
+// rowsAfter is the rows of the blocks newer than block i.
+func (m *tuiModel) rowsAfter(i int) int {
+	width, n := m.logWidth(), 0
+	for j := i + 1; j < len(m.log); j++ {
+		n += m.blockHeight(j, width)
+	}
+	return n
 }
 
 // appendMessage adds a message the user sent: a prompt, a steer, or a shell
@@ -236,7 +387,7 @@ func (m *tuiModel) sentBlock(blocks []tuiBlock, msg tuiMessageRow) []tuiBlock {
 		}
 		m.shown[msg.ID] = true
 	}
-	blocks = tuiAppendBlock(blocks, speaker, kind, msg.Text, msg.At)
+	blocks = tuiAppendBlock(blocks, speaker, kind, msg.Text, msg.At, nil)
 	blocks[len(blocks)-1].id = msg.ID
 	return blocks
 }
@@ -338,7 +489,12 @@ func (m *tuiModel) logWidth() int {
 // body.
 func (m *tuiModel) blockRows(i, width int) []tuiRow {
 	b := &m.log[i]
-	body := b.rows(width)
+	var body []tuiRow
+	if b.running() {
+		body = b.render(width, tuiToolFrame(m.now))
+	} else {
+		body = b.rows(width)
+	}
 	if !b.head && !b.gap {
 		return body
 	}
@@ -347,7 +503,7 @@ func (m *tuiModel) blockRows(i, width int) []tuiRow {
 		out = append(out, nil)
 	}
 	if b.head {
-		out = append(out, m.speakerRow(b).fit(width))
+		out = append(out, m.speakerRow(b, width))
 	}
 	return append(out, body...)
 }
@@ -375,8 +531,10 @@ func (m *tuiModel) logRows() int {
 }
 
 // speakerRow names who a block is from: the agent in its harness tint with
-// the harness beside it, or the user, and when it started.
-func (m *tuiModel) speakerRow(b *tuiBlock) tuiRow {
+// the harness beside it, or the user. The time the block started sits at the
+// right edge when the name and the time fit side by side; otherwise the name
+// keeps the whole row, so the stamp never pushes or truncates the name.
+func (m *tuiModel) speakerRow(b *tuiBlock, width int) tuiRow {
 	ink := tuiHarnessInk(m.harness[b.agent])
 	if b.agent == tuiSpeakerYou {
 		ink = tuiInk{fg: tuiColAccent}
@@ -389,10 +547,15 @@ func (m *tuiModel) speakerRow(b *tuiBlock) tuiRow {
 	if h := m.harness[b.agent]; h != "" {
 		row = row.join(tuiText(" · "+h, tuiInk{fg: tuiColFaint}))
 	}
-	if !b.at.IsZero() {
-		row = row.join(tuiText("  "+b.at.Local().Format("15:04"), tuiInk{fg: tuiColFaint}))
+	if b.at.IsZero() {
+		return row.fit(width)
 	}
-	return row
+	stamp := tuiText(b.at.Local().Format("15:04"), tuiInk{fg: tuiColFaint})
+	const gap = 2
+	if row.width()+gap+stamp.width() > width {
+		return row.fit(width)
+	}
+	return row.padTo(width-stamp.width(), tuiInk{}).join(stamp)
 }
 
 // logPane picks the displayed transcript rows: the window holds `height`
@@ -529,7 +692,7 @@ func (m *tuiModel) windowBlocks(entries []contracts.LogEntry, until time.Time) [
 			blocks = m.sentBlock(blocks, messages[next])
 			next++
 		}
-		blocks = tuiAppendBlock(blocks, string(e.AgentID), tuiEntryKind(e), e.Text, e.At)
+		blocks = tuiAppendBlock(blocks, string(e.AgentID), tuiEntryKind(e), e.Text, e.At, e.Tool)
 	}
 	for ; next < len(messages); next++ {
 		blocks = m.sentBlock(blocks, messages[next])
@@ -581,7 +744,7 @@ func (m *tuiModel) prependOlder(entries []contracts.LogEntry) {
 		delete(m.shown, m.log[0].id)
 		m.log = m.log[1:]
 	}
-	older := m.windowBlocks(entries, m.older.before)
+	older := m.foldSeam(m.windowBlocks(entries, m.older.before))
 	if len(m.log) > 0 && len(older) > 0 {
 		// The block that used to open the transcript now follows another.
 		first, prev := &m.log[0], older[len(older)-1]

@@ -116,7 +116,7 @@ func TestTUIThemeLogLinesColorByKind(t *testing.T) {
 	if !strings.Contains(out, "\x1b[38;2;92;156;255m$ go test") { // secondary for tool rows
 		t.Fatalf("tool row not tinted:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[38;2;110;110;110m  10:30") {
+	if !strings.Contains(out, "\x1b[38;2;110;110;110m10:30") {
 		t.Fatalf("the speaker row's time not drawn faint:\n%q", out)
 	}
 	if !strings.Contains(out, "\x1b[38;2;110;110;110min 10 out 2") {

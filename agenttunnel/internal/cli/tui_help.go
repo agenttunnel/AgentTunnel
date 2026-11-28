@@ -35,6 +35,7 @@ var tuiKeyTable = []tuiKeyBinding{
 	{tuiCtxThread, "alt+enter", "newline (ctrl+j too)"},
 	{tuiCtxThread, "ctrl+g", "edit prompt in $EDITOR"},
 	{tuiCtxThread, "ctrl+b", "show or hide sidebar"},
+	{tuiCtxThread, "ctrl+o", "expand or collapse tool output"},
 	{tuiCtxThread, "↑", "previous prompt from history"},
 	{tuiCtxThread, "ctrl+u / ctrl+w", "clear line / delete word"},
 	{tuiCtxThread, "pgup/pgdn", "scroll transcript"},

@@ -625,7 +625,7 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 		if m.sideFits(rows) && !m.sideShown(cols, rows) {
 			hints = append(hints, tuiHint{"ctrl+b", "sidebar"})
 		}
-		return append(hints, tuiHint{"ctrl+k", "commands"}, tuiHint{"↑", "history"}, tuiHint{"pgup/pgdn", "scroll"})
+		return append(hints, tuiHint{"ctrl+o", "tool output"}, tuiHint{"ctrl+k", "commands"}, tuiHint{"↑", "history"}, tuiHint{"pgup/pgdn", "scroll"})
 	}
 	if m.filtering() {
 		return []tuiHint{{"enter", "keep filter"}, {"esc", "clear"}}
