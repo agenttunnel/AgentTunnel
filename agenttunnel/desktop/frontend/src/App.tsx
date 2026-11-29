@@ -148,6 +148,7 @@ import { useLatestCallback } from "./lib/store";
 import { TurnActivity } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
 import { ThreadContextPanel } from "./components/ThreadContextPanel";
+import { AsideRail } from "./components/AsideRail";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
 import {
@@ -354,12 +355,11 @@ export type DependencyView = {
 };
 
 /** Aside panel tabs: agents + usage are pinned; the rest are addable.
- * (The team graph and the file editor live as center tabs beside Chat and Review.
- * See `tab`.) */
+ * (The team graph, the file editor, and the shared context live as center tabs
+ * beside Chat and Review. See `tab`.) */
 type AsideTabId =
   | "agents"
   | "usage"
-  | "context"
   | "inherited"
   | "diff"
   | "pr"
@@ -370,7 +370,6 @@ const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
 const ASIDE_META: Record<AsideTabId, { label: string; key: string }> = {
   agents: { label: "Agents", key: "A" },
   usage: { label: "Token usage", key: "U" },
-  context: { label: "Context", key: "C" },
   inherited: { label: "Inherited", key: "M" },
   diff: { label: "Diff", key: "D" },
   pr: { label: "Pull request", key: "P" },
@@ -853,7 +852,7 @@ export default function App() {
   };
 
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p"
+    "chat" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p"
   >(activeId, "chat", "at.tab");
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
@@ -4269,6 +4268,13 @@ export default function App() {
               Files
             </div>
             <div
+              className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+              {...tabProps(tab === "context", () => setTab("context"))}
+              title="Shared context the agents read on every dispatch"
+            >
+              Context
+            </div>
+            <div
               className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "graph", () => setTab("graph"))}
               title="Graph"
@@ -4607,6 +4613,19 @@ export default function App() {
               userPrompts={composerUserPrompts}
             />
           </>
+        ) : tab === "context" ? (
+          <div className="stream context-view">
+            {activeId ? (
+              <ThreadContextPanel
+                key={activeId}
+                rpcRef={rpcRef}
+                activeId={activeId}
+                busy={busy}
+                shared={thread?.shared}
+                onError={setError}
+              />
+            ) : null}
+          </div>
         ) : tab === "review" ? (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
             {diffError ? (
@@ -4755,6 +4774,16 @@ export default function App() {
             +
           </div>
         </div>
+        {!setupMode && (
+          <AsideRail
+            running={activeSummary?.runningAgents ?? 0}
+            questions={activeSummary?.pendingQuestions ?? 0}
+            tokens={fmtTokens(totals.total)}
+            onAgents={() => openPanel("agents")}
+            onQuestions={() => setTab("chat")}
+            onUsage={() => openPanel("usage")}
+          />
+        )}
         {panelMenu && (
           <ContextMenu
             x={panelMenu.x}
@@ -5018,17 +5047,6 @@ export default function App() {
               </div>
             )}
           </>
-        ) : asideActive === "context" ? (
-          activeId ? (
-            <ThreadContextPanel
-              key={activeId}
-              rpcRef={rpcRef}
-              activeId={activeId}
-              busy={busy}
-              shared={thread?.shared}
-              onError={setError}
-            />
-          ) : null
         ) : asideActive === "inherited" ? (
           <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
         ) : asideActive === "stats" ? (

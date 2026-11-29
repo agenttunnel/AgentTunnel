@@ -56,6 +56,7 @@ const CENTER_TABS: { tab: CenterTab; label: string }[] = [
   { tab: "chat", label: "Show chat" },
   { tab: "review", label: "Show review" },
   { tab: "files", label: "Show files" },
+  { tab: "context", label: "Show context" },
   { tab: "graph", label: "Show agent graph" },
   { tab: "p2p", label: "Show agent chat" },
   { tab: "board", label: "Show task board" },
