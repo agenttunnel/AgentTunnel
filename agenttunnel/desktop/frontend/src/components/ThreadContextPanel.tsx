@@ -6,7 +6,7 @@ type ContextEntry = { index: number; author: string; at: string; value: string }
 type ContextKey = { key: string; entries: ContextEntry[] };
 
 /**
- * The Context aside: the thread's shared notebook, which the orchestrator, the
+ * The Context view (a center tab): the thread's shared notebook, which the orchestrator, the
  * context agent, and subagents read on every dispatch. Each entry can be edited
  * or removed; an edit is attributed to the user and takes effect on the next
  * dispatch.
