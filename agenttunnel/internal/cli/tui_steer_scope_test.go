@@ -329,12 +329,14 @@ func TestTUIFailedStartAfterSwitchLeavesOtherThreadTurnAlone(t *testing.T) {
 	s.waitCall(t, "thread.turn.start")
 	h.waitHeld(t)
 
-	setThreadTurn(s, 5)
-	openListRow(t, run, 1, "the second job", "turn 5")
+	// B sits at the same count as the bump on A, so only the thread-id guard
+	// stops the rollback from decrementing B to "turn 2".
+	setThreadTurn(s, 3)
+	openListRow(t, run, 1, "the second job", "turn 3")
 
 	h.releaseOldest(t)
 	frame := run.term.waitNextDraw(t, containsLine("thread.turn.start: "))
-	if !strings.Contains(frame, "turn 5") || strings.Contains(frame, "turn 4") || strings.Contains(frame, "turn 6") {
+	if !strings.Contains(frame, "turn 3") || strings.Contains(frame, "turn 2") || strings.Contains(frame, "turn 4") {
 		t.Fatalf("a start refused on another thread changed this thread's count:\n%s", frame)
 	}
 }
