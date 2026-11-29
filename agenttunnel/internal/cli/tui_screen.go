@@ -680,13 +680,15 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 	hints = append(hints, tuiHint{"?", "keys"}, tuiHint{"ctrl+k", "commands"}, tuiHint{"q", "quit"})
 	// Optional hints drop first, in this order, until the row fits. The footer
 	// is not clipped at the tail, so ? keys, ctrl+k and q quit always survive.
+	// Widths are measured on the plain strings tuiFooter draws (key, then " "+label,
+	// 2 cells between hints, 1 leading space), so they match the rendered row exactly.
 	cells := func(hs []tuiHint) int {
 		n := 1 // the footer's leading space
 		for i, h := range hs {
 			if i > 0 {
 				n += 2
 			}
-			n += tuiText(h.key, tuiInk{}).width() + tuiText(" "+h.label, tuiInk{}).width()
+			n += stringCells(h.key) + stringCells(" "+h.label)
 		}
 		return n
 	}
