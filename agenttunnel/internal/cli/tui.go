@@ -295,7 +295,12 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				err := caller.Call(ctx, "thread.turn.start", runTurnStartParams{
 					ThreadID: threadID, Text: text, Detach: true, Attachments: attachments,
 				}, nil)
-				starts <- tuiStartReply{threadID: threadID, bumped: bumped, err: err}
+				// The loop may have returned before draining; ctx.Done keeps
+				// this goroutine from blocking forever on the send.
+				select {
+				case starts <- tuiStartReply{threadID: threadID, bumped: bumped, err: err}:
+				case <-ctx.Done():
+				}
 			}()
 		}
 	}
@@ -559,6 +564,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				// never began a turn gives that bump back. Only while the same
 				// thread is open and its count still reads the bump: a reopen
 				// reseeds the count from the daemon, and that is not ours to undo.
+				// Accepted residual: a same-thread reopen that reseeds the count
+				// to exactly the bump, after the daemon recorded the turn and
+				// still returned an error, is indistinguishable here and gives
+				// the bump back (footer reads one low until the thread reopens).
 				if m.thread.ID == res.threadID && m.turn == res.bumped {
 					m.turn--
 				}
