@@ -143,6 +143,15 @@ type tuiTerminal interface {
 	Draw(frame string) error
 }
 
+// tuiStartReply is the answer to one background thread.turn.start: the thread
+// it was sent for, the turn count the send bumped to, and the error if the
+// daemon refused the start.
+type tuiStartReply struct {
+	threadID string
+	bumped   int
+	err      error
+}
+
 // tuiSession is the event loop, shaped like attachSession's: typed keys,
 // daemon events, a slow data poll, a fast redraw tick, resizes, and context
 // cancellation race in one select. It returns when the user leaves. redial
@@ -202,12 +211,13 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		}
 	}()
 
-	// starting is an outstanding thread.turn.start. That RPC only replies when
-	// the whole turn has ended, so it goes out in the background and reports
-	// back on starts; a submit while one is in flight steers instead of
-	// racing a second start against a thread that has not recorded its agents.
-	starts := make(chan error, 1)
-	starting := false
+	// starting holds the threads with an outstanding thread.turn.start. That
+	// RPC only replies when the whole turn has ended, so it goes out in the
+	// background and reports back on starts; a submit on a thread whose start
+	// is still in flight steers instead of racing a second start against a
+	// thread that has not recorded its agents. Other threads start normally.
+	starts := make(chan tuiStartReply, 1)
+	starting := map[string]bool{}
 	// results carries folds from background jobs (thread commands, panes);
 	// the loop applies each one, so the model stays single-threaded.
 	results := make(chan func(*tuiModel), 16)
@@ -258,23 +268,39 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		case attachHelp:
 			m.appendLogLines(tuiHelpLines()...)
 		case attachSteer:
-			if tracker != nil && (tracker.anyActive() || starting) {
+			if tracker != nil && (tracker.anyActive() || starting[m.thread.ID]) {
 				steer := map[string]any{"threadId": m.thread.ID, "text": parsed.text}
 				if len(attachments) > 0 {
 					steer["attachments"] = attachments
 				}
-				if err := c.Call(ctx, "thread.steer", steer, nil); err != nil {
-					m.appendLogLines("thread.steer: " + err.Error())
-				}
+				// The steer is queued above the composer until the daemon
+				// answers it; the reply runs as a job so the row can show.
+				id := m.queue.add(m.thread.ID, parsed.text)
+				m.startJob(func(ctx context.Context, sc cliCaller) func(*tuiModel) {
+					err := sc.Call(ctx, "thread.steer", steer, nil)
+					return func(m *tuiModel) {
+						m.queue.done(id)
+						if err != nil {
+							m.notify("thread.steer: " + err.Error())
+						}
+					}
+				})
 				return
 			}
-			starting = true
-			threadID, text := m.thread.ID, parsed.text
+			m.turn++
+			threadID, text, bumped := m.thread.ID, parsed.text, m.turn
+			starting[threadID] = true
 			caller := c
 			go func() {
-				starts <- caller.Call(ctx, "thread.turn.start", runTurnStartParams{
+				err := caller.Call(ctx, "thread.turn.start", runTurnStartParams{
 					ThreadID: threadID, Text: text, Detach: true, Attachments: attachments,
 				}, nil)
+				// The loop may have returned before draining; ctx.Done keeps
+				// this goroutine from blocking forever on the send.
+				select {
+				case starts <- tuiStartReply{threadID: threadID, bumped: bumped, err: err}:
+				case <-ctx.Done():
+				}
 			}()
 		}
 	}
@@ -344,12 +370,19 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		}
 		m.flash = ""
 		dirty = true
+		if m.help != nil {
+			tuiHelpKey(m, k, rows)
+			return false, nil
+		}
 		if m.dialog != nil {
 			tuiDialogKey(m, k)
 			return false, nil
 		}
 		if m.palette != nil {
 			tuiPaletteKey(m, k)
+			return false, nil
+		}
+		if tuiSearchKey(m, k) {
 			return false, nil
 		}
 		if v, ok := m.activeView(); ok && v.Key != nil && v.Key(m, tuiWheelAsArrow(k)) {
@@ -360,6 +393,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		onComposer := m.view == tuiThreadsViewID && m.screen == tuiScreenThread && m.pane == nil
 		if k.Kind == keyCtrlK || (k.Kind == keyRune && k.Rune == ':' && !onComposer && !m.filtering()) {
 			m.openPalette()
+			return false, nil
+		}
+		if tuiHelpOpens(m, k) {
+			m.help = &tuiHelp{}
 			return false, nil
 		}
 		if m.view != tuiThreadsViewID {
@@ -378,6 +415,10 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 			case k.Kind == keyRune && k.Rune == 'q':
 				return true, nil
 			}
+			return false, nil
+		}
+		if k.Kind == keyCtrlO {
+			m.toggleToolCard()
 			return false, nil
 		}
 		if m.pane != nil {
@@ -516,12 +557,23 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				}
 			}
 
-		case err := <-starts:
-			starting = false
-			if err != nil {
+		case res := <-starts:
+			delete(starting, res.threadID)
+			if res.err != nil {
+				// The turn count moved when the start went out; a start that
+				// never began a turn gives that bump back. Only while the same
+				// thread is open and its count still reads the bump: a reopen
+				// reseeds the count from the daemon, and that is not ours to undo.
+				// Accepted residual: a same-thread reopen that reseeds the count
+				// to exactly the bump, after the daemon recorded the turn and
+				// still returned an error, is indistinguishable here and gives
+				// the bump back (footer reads one low until the thread reopens).
+				if m.thread.ID == res.threadID && m.turn == res.bumped {
+					m.turn--
+				}
 				// m.notify writes to the transcript on the thread, or to the
 				// flash line once the user has left it.
-				m.notify("thread.turn.start: " + err.Error())
+				m.notify("thread.turn.start: " + res.err.Error())
 				dirty = true
 			}
 
@@ -1049,6 +1101,7 @@ func tuiReopenThread(ctx context.Context, c *Client, m *tuiModel) (*turnTracker,
 type tuiFeed struct {
 	backlog  []contracts.LogEntry
 	messages []tuiMessageRow
+	turn     int
 	roster   tuiRoster
 	// early holds live frames that arrived before the backlog reply.
 	early []Event
@@ -1071,7 +1124,7 @@ func fetchTuiFeed(ctx context.Context, c *Client, threadID string) (tuiFeed, err
 		feed.roster = tuiRoster{statuses: map[string]contracts.AgentStatus{}}
 	}
 	if st, err := fetchTuiThreadState(ctx, c, threadID); err == nil {
-		feed.messages = st.Messages
+		feed.messages, feed.turn = st.Messages, st.Turn
 	}
 	return feed, nil
 }
@@ -1081,6 +1134,7 @@ func fetchTuiFeed(ctx context.Context, c *Client, threadID string) (tuiFeed, err
 func (m *tuiModel) seedThread(feed tuiFeed) *turnTracker {
 	m.setRoster(feed.roster)
 	m.appendBacklog(feed.backlog, feed.messages)
+	m.turn = feed.turn
 	tracker := newTurnTracker(feed.roster.statuses, false)
 	for _, ev := range feed.early {
 		tuiApplyEvent(m, tracker, ev)
@@ -1203,14 +1257,19 @@ type tuiRosterEntry struct {
 		Role      string    `json:"role"`
 		Status    string    `json:"status"`
 		Harness   string    `json:"harness"`
+		Model     string    `json:"model"`
 		StartedAt time.Time `json:"startedAt"`
 	} `json:"agent"`
+	// Usage is the agent's spend so far in this thread, for the footer.
+	Usage contracts.TokenUsage `json:"usage"`
 }
 
 // tuiRoster is a thread's agents as the view keeps them, keyed by agent id.
 type tuiRoster struct {
 	statuses map[string]contracts.AgentStatus
 	harness  map[string]string
+	model    map[string]string
+	usage    map[string]contracts.TokenUsage
 	started  map[string]time.Time
 	parent   map[string]string
 	role     map[string]string
@@ -1226,6 +1285,8 @@ func fetchTuiRoster(ctx context.Context, c cliCaller, threadID string) (tuiRoste
 	r := tuiRoster{
 		statuses: make(map[string]contracts.AgentStatus, len(entries)),
 		harness:  map[string]string{},
+		model:    map[string]string{},
+		usage:    map[string]contracts.TokenUsage{},
 		started:  map[string]time.Time{},
 		parent:   map[string]string{},
 		role:     map[string]string{},
@@ -1233,8 +1294,12 @@ func fetchTuiRoster(ctx context.Context, c cliCaller, threadID string) (tuiRoste
 	for _, entry := range entries {
 		a := entry.Agent
 		r.statuses[a.ID] = contracts.AgentStatus(a.Status)
+		r.usage[a.ID] = entry.Usage
 		if a.Harness != "" {
 			r.harness[a.ID] = a.Harness
+		}
+		if a.Model != "" {
+			r.model[a.ID] = a.Model
 		}
 		if !a.StartedAt.IsZero() {
 			r.started[a.ID] = a.StartedAt

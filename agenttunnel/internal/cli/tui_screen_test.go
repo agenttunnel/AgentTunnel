@@ -191,7 +191,7 @@ func TestTUIScreenThreadRender(t *testing.T) {
 
 	// 12 rows: header, title bar, the speaker row and three text rows, a blank,
 	// the status line, input (pad, text, pad), footer.
-	got := tuiFrameLines(t, m, 60, 12)
+	got := tuiFrameLines(t, m, 80, 12)
 	if len(got) != 12 {
 		t.Fatalf("frame has %d lines, want 12:\n%s", len(got), strings.Join(got, "\n"))
 	}
@@ -200,8 +200,8 @@ func TestTUIScreenThreadRender(t *testing.T) {
 	}
 	// The speaker is named once; both chunks read as one block under it, with
 	// no timestamp or kind column in front of each row.
-	if head := strings.TrimSpace(tuiPlain(got[2])); head != "lead  10:00" {
-		t.Fatalf("speaker row = %q, want %q", head, "lead  10:00")
+	if head := strings.Fields(tuiPlain(got[2])); fmt.Sprint(head) != "[lead 10:00]" {
+		t.Fatalf("speaker row = %q, want the name and the time", tuiPlain(got[2]))
 	}
 	want := []string{"hello world", "line1", "line2"}
 	for i, text := range want {
@@ -245,11 +245,12 @@ func TestTUITranscriptMergesChunksAndNamesSpeakers(t *testing.T) {
 		t.Fatalf("name rows = %v, want %v", heads, want)
 	}
 	// 16 rows leave ten for the transcript, rows 2 to 11.
-	rows := tuiPaneRows(tuiFrameLines(t, m, 60, 16), 2, 11)
-	want := []string{"lead  10:30", "I'll split this in two.", "$ go test ./...", "$ go vet ./...", "worker  10:30", "on it"}
-	// The name rows sit at the margin, two cells left of the text.
+	rows := tuiPaneRows(tuiFrameLines(t, m, 80, 16), 2, 11)
+	want := []string{"lead 10:30", "I'll split this in two.", "$ go test ./...", "$ go vet ./...", "worker 10:30", "on it"}
+	// The name rows sit at the margin, with the time at the right edge; the
+	// spacing between name and time is not part of what is pinned here.
 	for i, row := range rows {
-		rows[i] = strings.TrimSpace(row)
+		rows[i] = strings.Join(strings.Fields(row), " ")
 	}
 	if fmt.Sprint(rows) != fmt.Sprint(want) {
 		t.Fatalf("transcript rows = %q, want %q", rows, want)
@@ -270,8 +271,9 @@ func TestTUITranscriptShowsTheUsersMessagesOnce(t *testing.T) {
 	if len(m.log) != 2 {
 		t.Fatalf("transcript holds %d blocks, want the prompt and the steer", len(m.log))
 	}
-	frame := tuiPlain(render(m, 60, 14))
-	for _, want := range []string{"you  10:30", "┃ fix the parser", "you · steer  10:30", "┃ also the lexer"} {
+	frame := tuiPlain(render(m, 80, 14))
+	frame = regexp.MustCompile(` +`).ReplaceAllString(frame, " ")
+	for _, want := range []string{"you 10:30", "┃ fix the parser", "you · steer 10:30", "┃ also the lexer"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("frame missing %q:\n%s", want, frame)
 		}

@@ -242,9 +242,11 @@ type tuiThreadState struct {
 	Leads       int    `json:"leads"`
 	// SoloRuntime is set while the thread runs one agent with no team.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
-	Messages    []tuiMessageRow        `json:"messages"`
-	Mailbox     []tuiMailboxRow        `json:"mailbox"`
-	Tasks       []tuiTaskRow           `json:"tasks"`
+	// Turn is the turn spend accrues to: how many turns the thread has run.
+	Turn     int             `json:"turn"`
+	Messages []tuiMessageRow `json:"messages"`
+	Mailbox  []tuiMailboxRow `json:"mailbox"`
+	Tasks    []tuiTaskRow    `json:"tasks"`
 }
 
 type tuiMessageRow struct {
