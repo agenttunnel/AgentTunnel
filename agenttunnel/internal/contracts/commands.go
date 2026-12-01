@@ -28,6 +28,7 @@ const (
 	CmdLeadsSet             CommandType = "thread.leads.set"
 	CmdLeadRuntimeSet       CommandType = "thread.leads.runtime.set"
 	CmdSoloRuntimeSet       CommandType = "thread.solo.set"
+	CmdInterviewSet         CommandType = "thread.interview.set"
 	CmdRoleRuntimeSet       CommandType = "thread.role.runtime.set"
 	CmdSubthreadSpawn       CommandType = "thread.subthread.spawn"
 	CmdThreadSchedule       CommandType = "thread.schedule"
@@ -39,7 +40,7 @@ const (
 	CmdAgentStatusSet       CommandType = "agent.status.set"
 	CmdUsageRecord          CommandType = "agent.usage.record"
 	CmdAgentModelObserve    CommandType = "agent.model.observe"
-	CmdAgentSessionSet      CommandType = "agent.session.set"
+	CmdAgentSessionObserve  CommandType = "agent.session.observe"
 	CmdSharedContextSet     CommandType = "context.shared.set"
 	CmdMailboxPost          CommandType = "mailbox.post"
 	CmdMessageAppend        CommandType = "thread.message.append"
@@ -126,6 +127,8 @@ type Command struct {
 	Leads           *int                       `json:"leads,omitempty"`
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`
+	Interview       *bool                      `json:"interview,omitempty"`
+	ReviewURL       string                     `json:"reviewUrl,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`
 	ParentThreadID  ThreadID                   `json:"parentThreadId,omitempty"`
 	Owner           ThreadOwner                `json:"owner,omitempty"`
@@ -138,7 +141,7 @@ type Command struct {
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`
 	Usage           *UsageRecorded             `json:"usage,omitempty"`
 	ModelObserved   *AgentModelObserved        `json:"modelObserved,omitempty"`
-	SessionSet      *AgentSessionSet           `json:"sessionSet,omitempty"`
+	SessionObserved *AgentSessionObserved      `json:"sessionObserved,omitempty"`
 	Status          *AgentStatusChanged        `json:"status,omitempty"`
 	SharedContext   *SharedContextSet          `json:"sharedContext,omitempty"`
 	Mailbox         *MailboxPosted             `json:"mailbox,omitempty"`

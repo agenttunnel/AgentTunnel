@@ -41,8 +41,9 @@ func (CodexTranslator) Translate(line string) []Event {
 	case "error":
 		return singleText(contracts.LogError, firstString(raw, "message"))
 	case "thread.started":
+		// The thread id is the session `codex resume` continues.
 		if id := firstString(raw, "thread_id"); id != "" {
-			return []Event{{SessionID: id}}
+			return []Event{{HarnessSession: id}}
 		}
 		return nil
 	case "turn.started":

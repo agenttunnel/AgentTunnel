@@ -235,9 +235,12 @@ Threads: `thread.create`, `thread.list`, `thread.get`, `thread.rename`,
 Agents and usage: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`.
 
 Review: `review.diff`, `review.comment`, `review.submit` (sends pending comments as a turn).
+Review mode (a PR interview thread): `review.open` (fetch a pull or merge request link into a worktree), `review.branch` (the branch's diff against its base), `review.fix` (hand an issue to a subthread, or to a new thread cut from the reviewed branch).
 
 Context: `context.save`, `context.inherited.get`, `context.inherited.save`,
-`context.inherited.rule.save`, `context.inherited.rule.delete`.
+`context.inherited.rule.save`, `context.inherited.rule.delete`. A thread's shared
+notebook (what its orchestrator reads on each dispatch): `thread.context.get`,
+`thread.context.entry.save`, `thread.context.entry.delete`.
 
 Desktop handoff: `thread.open` (open a thread for a directory, creating the
 project when unknown), `app.open` (broadcast an open-thread/focus request to

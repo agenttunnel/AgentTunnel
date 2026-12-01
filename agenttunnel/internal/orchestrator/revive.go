@@ -75,7 +75,7 @@ func (o *Orchestrator) reviveTask(ctx context.Context, threadID contracts.Thread
 		// A target with a recorded session resumes it: the session already
 		// holds the task, its output and its tool results, so only the question
 		// is new. Task stays the fallback for a run that cannot resume.
-		Resume:       target.Session,
+		Resume:       sessionOf(target),
 		ResumePrompt: reviveResumePrompt(target.Name, question),
 	}
 	o.runner.auditLog("revive.dispatched", map[string]any{

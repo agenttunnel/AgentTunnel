@@ -101,7 +101,7 @@ func TestLeadResumesItsSessionAcrossPasses(t *testing.T) {
 	}
 
 	state, _ := eng.State(ctx, "t1")
-	got := state.Agents[first.AgentID].Session
+	got := sessionOf(state.Agents[first.AgentID])
 	if got == nil || got.ID != "ses_lead" || got.Harness != first.Harness || got.Model != first.Model || got.StaticHash == "" {
 		t.Fatalf("recorded session = %+v, want ses_lead on %s with a static fingerprint", got, first.Harness)
 	}
@@ -153,7 +153,7 @@ func TestLeadSessionFollowsTurnsAndInvalidatesOnModelSwitch(t *testing.T) {
 		t.Fatalf("a fresh run carries the static text again")
 	}
 	state, _ := eng.State(ctx, "t1")
-	if got := state.Agents[switched.AgentID].Session; got == nil || got.Model != "model-b" {
+	if got := sessionOf(state.Agents[switched.AgentID]); got == nil || got.Model != "model-b" {
 		t.Fatalf("the fresh session should record model-b, got %+v", got)
 	}
 }

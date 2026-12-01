@@ -17,7 +17,7 @@ import (
 func visible(evs []Event) []Event {
 	out := evs[:0:0]
 	for _, ev := range evs {
-		if ev.Kind == "" && ev.SessionID != "" {
+		if ev.Kind == "" && ev.HarnessSession != "" {
 			continue
 		}
 		out = append(out, ev)
@@ -74,14 +74,12 @@ func TestSessionIDFromFrames(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var got []string
+			// The id rides on the frame's first event, which may also log the
+			// frame's output, so only the captured id is checked here.
 			for _, ev := range c.tr.Translate(c.line) {
-				if ev.SessionID == "" {
-					continue
+				if ev.HarnessSession != "" {
+					got = append(got, ev.HarnessSession)
 				}
-				if ev.Kind != "" || ev.Text != "" {
-					t.Fatalf("session event carries a log line: %+v", ev)
-				}
-				got = append(got, ev.SessionID)
 			}
 			switch {
 			case c.want == "" && len(got) != 0:
@@ -298,7 +296,7 @@ func TestSessionIDForwardedThroughAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	evs := collect(t, a)
-	if len(evs) != 1 || evs[0].SessionID != "pi-42" || evs[0].Kind != "" || evs[0].Text != "" {
+	if len(evs) != 1 || evs[0].HarnessSession != "pi-42" || evs[0].Kind != "" || evs[0].Text != "" {
 		t.Fatalf("events = %+v, want one session-only event", evs)
 	}
 }
@@ -338,8 +336,8 @@ func TestClaudeRunWritesAndRemovesSystemPromptFile(t *testing.T) {
 
 	var sessions []string
 	for _, ev := range evs {
-		if ev.SessionID != "" {
-			sessions = append(sessions, ev.SessionID)
+		if ev.HarnessSession != "" {
+			sessions = append(sessions, ev.HarnessSession)
 		}
 	}
 	if !slices.Equal(sessions, []string{claudeSessionUUID}) {

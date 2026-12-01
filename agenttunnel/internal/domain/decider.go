@@ -421,6 +421,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// Harness as "off".
 		return append(events, set), nil
 
+	case contracts.CmdInterviewSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Interview == nil {
+			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if *cmd.Interview && !s.Solo() {
+			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
+
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -846,23 +858,24 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{obs}, nil
 
-	case contracts.CmdAgentSessionSet:
+	case contracts.CmdAgentSessionObserve:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
 		}
-		if cmd.SessionSet == nil {
+		if cmd.SessionObserved == nil {
 			return nil, fmt.Errorf("%w: session payload is required", ErrInvalidCommand)
 		}
-		ss := *cmd.SessionSet
-		a, ok := s.Agents[ss.AgentID]
+		obs := *cmd.SessionObserved
+		a, ok := s.Agents[obs.AgentID]
 		if !ok {
-			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, ss.AgentID)
+			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, obs.AgentID)
 		}
-		// Every frame of a run repeats the session id; only a new session is an event.
-		if ss.SessionID == "" || (a.Session != nil && *a.Session == contracts.AgentSession{ID: ss.SessionID, Harness: ss.Harness, Model: ss.Model, StaticHash: ss.StaticHash}) {
+		// Every frame of a run repeats its session. Only a new session, or the
+		// same one under a new harness, model or static prompt, is an event.
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
 			return nil, nil
 		}
-		return []contracts.EventPayload{ss}, nil
+		return []contracts.EventPayload{obs}, nil
 
 	case contracts.CmdUsageRecord:
 		if !s.Exists {

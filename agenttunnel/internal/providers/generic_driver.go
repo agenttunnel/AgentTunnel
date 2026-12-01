@@ -73,17 +73,23 @@ func (JSONLineTranslator) Translate(line string) []Event {
 		// corrupts printed tool commands next to other output.
 		return []Event{{Kind: contracts.LogText, Text: line + "\n"}}
 	}
-	evs := translateFrame(raw)
-	if id := sessionIDOf(raw); id != "" {
-		evs = append(evs, Event{SessionID: id})
+	events := frameEvents(raw)
+	// Claude, opencode and pi stamp the run's session id on the frames they
+	// print. It rides on the frame's first event; a frame with no other output
+	// is a session-only event. The orchestrator keeps only the latest id.
+	if id := harnessSessionID(raw); id != "" {
+		if len(events) == 0 {
+			events = []Event{{}}
+		}
+		events[0].HarnessSession = id
 	}
-	return evs
+	return events
 }
 
-// sessionIDOf reads the harness session id a frame names, if any. claude names
-// it on its system/init and result frames, opencode on every event as a ses_
-// id, and pi in its session header.
-func sessionIDOf(raw map[string]any) string {
+// harnessSessionID is the harness's own session id on a frame, when it names one.
+// claude names it on its system/init and result frames, opencode on every event
+// as a ses_ id, and pi in its session header.
+func harnessSessionID(raw map[string]any) string {
 	switch firstString(raw, "type") {
 	case "system":
 		if firstString(raw, "subtype") == "init" {
@@ -101,9 +107,8 @@ func sessionIDOf(raw map[string]any) string {
 	return ""
 }
 
-// translateFrame maps one decoded frame to its visible events. The session id
-// is read separately, by sessionIDOf.
-func translateFrame(raw map[string]any) []Event {
+// frameEvents maps one parsed JSON frame to its events.
+func frameEvents(raw map[string]any) []Event {
 	scope := raw
 	if part, ok := raw["part"].(map[string]any); ok {
 		scope = part

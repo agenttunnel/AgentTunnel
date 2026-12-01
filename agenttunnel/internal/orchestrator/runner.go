@@ -502,7 +502,27 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 	var text replyText
 	emitted, produced := false, false
 	var session string
-	for ev := range events {
+stream:
+	for {
+		// A cancelled run stops reading at once. A harness's pipes can stay open
+		// after the harness dies (a grandchild that left its process group), so
+		// waiting for the stream to close could hang the run, and the turn that
+		// waits on a curator run with it. The rest drains in the background so
+		// the adapter can still unwind.
+		var ev providers.Event
+		select {
+		case <-ctx.Done():
+			go func() {
+				for range events {
+				}
+			}()
+			break stream
+		case e, ok := <-events:
+			if !ok {
+				break stream
+			}
+			ev = e
+		}
 		emitted = true
 		r.captureSession(ctx, threadID, t.AgentID, spec, ev, "", &session)
 		if stdoutOutput(ev) {
@@ -1398,6 +1418,43 @@ func (r *Runner) recordModel(ctx context.Context, threadID contracts.ThreadID, a
 		ThreadID:      threadID,
 		ModelObserved: &contracts.AgentModelObserved{AgentID: agent, Model: model},
 	})
+}
+
+// ResumeCommand is the shell line that continues an agent's latest run in its
+// harness CLI: cd to the thread's working directory, then resume the session.
+// Claude keys its sessions by directory, so the cd is part of the command.
+func (r *Runner) ResumeCommand(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID) (string, error) {
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil {
+		return "", err
+	}
+	if !st.Exists {
+		return "", fmt.Errorf("thread %q does not exist", threadID)
+	}
+	a, ok := st.Agents[agentID]
+	if !ok {
+		return "", fmt.Errorf("agent %q is not in thread %q", agentID, threadID)
+	}
+	// The session belongs to the harness it ran on, which a later dispatch may
+	// have switched away from.
+	harness := a.Harness
+	if a.SessionHarness != "" {
+		harness = a.SessionHarness
+	}
+	argv, ok := providers.ResumeArgv(harness, a.HarnessSession)
+	if !ok {
+		return "", errors.New("no resumable session: the agent has not run yet, or its harness keeps no session")
+	}
+	line := strings.Join(argv, " ")
+	if wd := r.workdirFor(ctx, threadID); wd != "" {
+		line = "cd " + shellQuote(wd) + " && " + line
+	}
+	return line, nil
+}
+
+// shellQuote single-quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (r *Runner) setStatus(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, status contracts.AgentStatus, reason string) {

@@ -67,26 +67,34 @@ func (r *Runner) priorSession(ctx context.Context, threadID contracts.ThreadID, 
 	if err != nil || st == nil {
 		return nil
 	}
-	return st.Agents[agent].Session
+	return sessionOf(st.Agents[agent])
 }
 
-// captureSession records the session a run's frame names, with the static
-// fingerprint the run's prompt carried. The frame repeats the id on every event,
-// so last holds the id and fingerprint already recorded for this run; the
-// decider drops repeats across runs too.
+// sessionOf is the session an agent's latest run left, or nil when it left none.
+func sessionOf(a contracts.Agent) *contracts.AgentSession {
+	if a.HarnessSession == "" {
+		return nil
+	}
+	return &contracts.AgentSession{ID: a.HarnessSession, Harness: a.SessionHarness, Model: a.SessionModel, StaticHash: a.SessionStaticHash}
+}
+
+// captureSession is the one place a run's harness session is recorded. It
+// records the session a frame names, with the harness, model and static
+// fingerprint the run started on. Every frame repeats the id, so last holds the
+// session already recorded for this run; the decider drops repeats across runs.
 func (r *Runner) captureSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, spec providers.SessionSpec, ev providers.Event, fp string, last *string) {
-	key := ev.SessionID + "|" + fp
-	if ev.SessionID == "" || key == *last {
+	key := ev.HarnessSession + "|" + fp
+	if ev.HarnessSession == "" || key == *last {
 		return
 	}
 	*last = key
 	_ = r.engine.Dispatch(ctx, contracts.Command{
 		ID:       r.nextID(),
-		Type:     contracts.CmdAgentSessionSet,
+		Type:     contracts.CmdAgentSessionObserve,
 		ThreadID: threadID,
-		SessionSet: &contracts.AgentSessionSet{
+		SessionObserved: &contracts.AgentSessionObserved{
 			AgentID:    agent,
-			SessionID:  ev.SessionID,
+			Session:    ev.HarnessSession,
 			Harness:    spec.Harness,
 			Model:      spec.Model,
 			StaticHash: fp,
