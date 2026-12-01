@@ -465,6 +465,19 @@ type runOutcome struct {
 	werr     error
 }
 
+// noOutputMsg is the failure for a harness that exits cleanly having said
+// nothing. A resumed run reports it so the caller retries it fresh.
+const noOutputMsg = "harness exited without any output (check its auth or quota)"
+
+// stdoutOutput reports whether ev is text or a tool line the run's stdout
+// produced. A stderr diagnostic is logged, but it is not a result.
+func stdoutOutput(ev providers.Event) bool {
+	if ev.Stderr {
+		return false
+	}
+	return ev.Kind == contracts.LogTool || ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != ""
+}
+
 // runAgent starts spec and streams its output into the agent's log. The error
 // is a run with no outcome (it never started, or printed nothing); werr is the
 // process's exit error after output.
@@ -492,7 +505,7 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 	for ev := range events {
 		emitted = true
 		r.captureSession(ctx, threadID, t.AgentID, spec, ev, "", &session)
-		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" || ev.Kind == contracts.LogTool {
+		if stdoutOutput(ev) {
 			produced = true
 		}
 		r.recordEvent(ctx, threadID, t.AgentID, ev)
@@ -504,7 +517,9 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 			// through the inbox like a printed command line.
 			if frame, ok := ParseToolLine(ev.Text); ok {
 				if call, ok := frameCall(frame); ok {
-					produced = true
+					if !ev.Stderr {
+						produced = true
+					}
 					r.postAgentCall(threadID, t.AgentID, call)
 					text.toolCall()
 					continue
@@ -527,9 +542,11 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 
 	// A harness that exits cleanly but emitted nothing is a silent failure —
 	// a dead API key, a swallowed quota error — and must not read as success.
-	// Surface it as an error instead of an empty, green agent.
-	if werr == nil && !emitted {
-		msg := "harness exited without any output (check its auth or quota)"
+	// Surface it as an error instead of an empty, green agent. A resumed run
+	// that said nothing on stdout counts too: its stderr is no result, and the
+	// caller retries it fresh.
+	if werr == nil && (!emitted || spec.Resume && !produced) {
+		msg := noOutputMsg
 		_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: t.AgentID, Kind: contracts.LogError, Text: msg, At: r.clock()})
 		r.publishOutput(threadID, t.AgentID, contracts.LogError, msg)
 		return runOutcome{}, errors.New(msg)
@@ -561,7 +578,6 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 	return runOutcome{summary: summary, produced: produced, werr: werr}, nil
 }
 
-// runTask executes one dispatched agent and returns its final text output.
 // runTask runs one agent to completion. curate marks the auto context-manager
 // run: its input is the clipped notebook and its summary replaces the context
 // key instead of writing result_*.
@@ -790,11 +806,13 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 	var session string
 	for ev := range events {
 		r.captureSession(ctx, threadID, agentID, spec, ev, fp, &session)
-		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" || ev.Kind == contracts.LogTool {
+		if stdoutOutput(ev) {
 			produced = true
 		}
 		if call, ok := ParseToolLine(ev.Text); ok {
-			produced = true
+			if !ev.Stderr {
+				produced = true
+			}
 			text.toolCall()
 			// A protocol action frame is delivered through the same inbox
 			// drain as a printed command line; only dispatch frames are
@@ -815,6 +833,11 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 		text.add(ev)
 	}
 	werr := adapter.Wait(ctx)
+	if werr == nil && spec.Resume && !produced {
+		// A resumed session that exits cleanly with nothing on stdout is a
+		// stale or swallowed resume. Fail it so the caller retries it fresh.
+		werr = errors.New(noOutputMsg)
+	}
 	r.auditLog("agent.exit", map[string]any{
 		"agentId": string(agentID), "role": "orchestrator", "pass": pass,
 		"status": statusWord(werr), "error": errString(werr),

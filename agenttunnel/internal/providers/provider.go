@@ -20,6 +20,10 @@ type Event struct {
 	// SessionID is the harness's own session id, captured from a frame that
 	// names it. A SessionID-only event has no Kind and no log line.
 	SessionID string `json:"sessionID,omitempty"`
+	// Stderr marks an event translated from the child's stderr. It is logged
+	// like any other output, but a run does not count it as having produced
+	// anything: a diagnostic on stderr is not a result.
+	Stderr bool `json:"-"`
 }
 
 // ImageInput is one image a harness should see, as a process-readable file

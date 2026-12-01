@@ -158,9 +158,11 @@ func TestLeadSessionFollowsTurnsAndInvalidatesOnModelSwitch(t *testing.T) {
 	}
 }
 
-// A lead resume that fails before saying anything is retried once fresh, with
-// the full prompt, and the turn still completes.
-func TestFailedLeadResumeFallsBackFresh(t *testing.T) {
+// leadResumeTurn runs a turn whose lead pass 2 resumes the session and runs
+// resumeScript instead of answering. It returns the lead's passes in order and
+// the turn's error.
+func leadResumeTurn(t *testing.T, resumeScript string) ([]providers.SessionSpec, error) {
+	t.Helper()
 	rec := &specRecorder{}
 	var mu sync.Mutex
 	leadRuns := 0
@@ -174,17 +176,23 @@ func TestFailedLeadResumeFallsBackFresh(t *testing.T) {
 		defer mu.Unlock()
 		if spec.Resume && !failed {
 			failed = true
-			return shRun(`exit 3`), nil
+			return shRun(resumeScript), nil
 		}
 		n := leadRuns
 		leadRuns++
 		return shRun(leadDispatchPass(n)), nil
 	})
-	if err := New(r).RunTurn(ctx, "t1", "please build the feature"); err != nil {
+	err := New(r).RunTurn(ctx, "t1", "please build the feature")
+	return rec.leads(), err
+}
+
+// assertLeadFallsBackFresh checks a turn whose resumed lead pass failed: a
+// resumed pass, then a fresh retry carrying the full prompt.
+func assertLeadFallsBackFresh(t *testing.T, leads []providers.SessionSpec, err error) {
+	t.Helper()
+	if err != nil {
 		t.Fatalf("a failed resume should fall back, got: %v", err)
 	}
-
-	leads := rec.leads()
 	var resumed, fallback *providers.SessionSpec
 	for i := range leads {
 		if leads[i].Resume && resumed == nil {
@@ -201,11 +209,32 @@ func TestFailedLeadResumeFallsBackFresh(t *testing.T) {
 	}
 }
 
+// A lead resume that fails before saying anything is retried once fresh, with
+// the full prompt, and the turn still completes.
+func TestFailedLeadResumeFallsBackFresh(t *testing.T) {
+	leads, err := leadResumeTurn(t, `exit 3`)
+	assertLeadFallsBackFresh(t, leads, err)
+}
+
+// A resumed lead that exits 0 having printed nothing is a stale or swallowed
+// session, not a finished pass: it is retried fresh.
+func TestSilentLeadResumeFallsBackFresh(t *testing.T) {
+	leads, err := leadResumeTurn(t, `exit 0`)
+	assertLeadFallsBackFresh(t, leads, err)
+}
+
+// A resumed lead that prints a diagnostic on stderr and exits non-zero has
+// produced nothing on stdout, so it is retried fresh.
+func TestStderrOnlyLeadResumeFallsBackFresh(t *testing.T) {
+	leads, err := leadResumeTurn(t, `printf 'session not found\n' >&2; exit 3`)
+	assertLeadFallsBackFresh(t, leads, err)
+}
+
 // reviveTurn runs one turn in which the lead revives a finished hub with a
 // follow-up. hubNamesSession makes the hub's first run report a harness session.
-// failResume makes a resumed revive exit without output. It returns the
-// revived hub's specs in spawn order.
-func reviveTurn(t *testing.T, hubNamesSession, failResume bool) []providers.SessionSpec {
+// resumeScript, when set, is what a resumed revive runs instead of answering.
+// It returns the revived hub's specs in spawn order.
+func reviveTurn(t *testing.T, hubNamesSession bool, resumeScript string) []providers.SessionSpec {
 	t.Helper()
 	const question = "which file did you touch?"
 	rec := &specRecorder{}
@@ -225,8 +254,8 @@ printf '{"type":"text","text":"report-0"}\n'`), nil
 			return shRun(`printf '{"type":"text","text":"report"}\n'`), nil
 		}
 		if strings.Contains(spec.Prompt, question) {
-			if spec.Resume && failResume {
-				return shRun(`exit 3`), nil
+			if spec.Resume && resumeScript != "" {
+				return shRun(resumeScript), nil
 			}
 			return shRun(`printf '{"type":"text","text":"REVIVED-ANSWER"}\n'`), nil
 		}
@@ -250,7 +279,7 @@ printf '{"type":"text","text":"report-0"}\n'`), nil
 // A revive of a hub that recorded its session resumes it: the revived run gets
 // only the lead's question, not the pasted log.
 func TestReviveResumesTheTargetSession(t *testing.T) {
-	revived := reviveTurn(t, true, false)
+	revived := reviveTurn(t, true, "")
 	if len(revived) != 1 {
 		t.Fatalf("want one revived run, got %d", len(revived))
 	}
@@ -268,7 +297,7 @@ func TestReviveResumesTheTargetSession(t *testing.T) {
 
 // A hub with no recorded session revives the old way, pasting its log.
 func TestReviveFallsBackToLogPasteWithoutSession(t *testing.T) {
-	revived := reviveTurn(t, false, false)
+	revived := reviveTurn(t, false, "")
 	if len(revived) != 1 {
 		t.Fatalf("want one revived run, got %d", len(revived))
 	}
@@ -283,7 +312,29 @@ func TestReviveFallsBackToLogPasteWithoutSession(t *testing.T) {
 // A revive whose resumed run fails before answering is retried once fresh with
 // the log-paste prompt, and the turn still completes.
 func TestFailedReviveResumeFallsBackFresh(t *testing.T) {
-	revived := reviveTurn(t, true, true)
+	assertReviveFallsBackFresh(t, reviveTurn(t, true, `exit 3`))
+}
+
+// A resumed revive that exits 0 having printed nothing is retried fresh with
+// the log-paste prompt.
+func TestSilentReviveResumeFallsBackFresh(t *testing.T) {
+	assertReviveFallsBackFresh(t, reviveTurn(t, true, `exit 0`))
+}
+
+// A resumed revive whose only output is a stderr diagnostic, then a non-zero
+// exit, is retried fresh: stderr is no answer.
+func TestStderrOnlyReviveResumeFallsBackFresh(t *testing.T) {
+	assertReviveFallsBackFresh(t, reviveTurn(t, true, `printf 'session not found\n' >&2; exit 3`))
+}
+
+// A resumed revive that exits 0 with only a stderr line is also retried fresh:
+// the run emitted something, so only the stdout check catches it.
+func TestStderrOnlyCleanReviveResumeFallsBackFresh(t *testing.T) {
+	assertReviveFallsBackFresh(t, reviveTurn(t, true, `printf 'warning: stale session\n' >&2`))
+}
+
+func assertReviveFallsBackFresh(t *testing.T, revived []providers.SessionSpec) {
+	t.Helper()
 	if len(revived) != 2 {
 		t.Fatalf("want a resumed revive then a fresh retry, got %d runs", len(revived))
 	}

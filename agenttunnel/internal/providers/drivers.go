@@ -336,6 +336,7 @@ func piInvocation(spec SessionSpec) (CommandSpec, error) {
 	case spec.Resume:
 		args = append(args, "--session", spec.SessionID)
 	case spec.SessionID != "":
+		// No caller uses this yet: passSpec gives a fresh run a chosen id only for claude.
 		args = append(args, "--session-id", spec.SessionID)
 	}
 	if spec.Model != "" {
