@@ -167,6 +167,9 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 		b.WriteString("\n\n")
 		b.WriteString(soloSteeringSection(steering))
 	}
+	b.WriteString("\n\n## Pull requests\n")
+	b.WriteString("When you open a pull or merge request for this work, attach it to this thread so it shows in the thread's Pull Requests panel. Attach each one you open:\n\n")
+	b.WriteString("  \"$AT_TOOL\" tool pr-attach --url <pull or merge request link>\n")
 	if subthreads {
 		b.WriteString("\n\n## Subthreads\n")
 		b.WriteString("Start a subthread only for work that is genuinely unrelated to this request and better kept in its own context. ")

@@ -1160,6 +1160,18 @@ export default function App() {
   }, []);
 
 
+  // attachPR records a request on the thread, then reloads its listing. Errors
+  // propagate so the panel can say why the link was refused.
+  const attachPR = useCallback(
+    async (id: string | null, url: string) => {
+      const rpc = rpcRef.current;
+      if (!rpc || !id) throw new Error("No thread selected.");
+      await rpc.call("pr.attach", { threadId: id, url });
+      await loadPR(id);
+    },
+    [loadPR],
+  );
+
   const loadDoc = useCallback(async (id: string | null, path: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !id) return;
@@ -5065,6 +5077,7 @@ export default function App() {
               loading={prLoading}
               error={prError}
               onRefresh={() => loadPR(activeId).catch(() => undefined)}
+              onAttach={(url) => attachPR(activeId, url)}
             />
           </div>
         ) : asideActive === "council" ? (
