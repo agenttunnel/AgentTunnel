@@ -40,6 +40,7 @@ const (
 	CmdAgentStatusSet       CommandType = "agent.status.set"
 	CmdUsageRecord          CommandType = "agent.usage.record"
 	CmdAgentModelObserve    CommandType = "agent.model.observe"
+	CmdAgentSessionObserve  CommandType = "agent.session.observe"
 	CmdSharedContextSet     CommandType = "context.shared.set"
 	CmdMailboxPost          CommandType = "mailbox.post"
 	CmdMessageAppend        CommandType = "thread.message.append"
@@ -133,6 +134,7 @@ type Command struct {
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`
 	Usage           *UsageRecorded             `json:"usage,omitempty"`
 	ModelObserved   *AgentModelObserved        `json:"modelObserved,omitempty"`
+	SessionObserved *AgentSessionObserved      `json:"sessionObserved,omitempty"`
 	Status          *AgentStatusChanged        `json:"status,omitempty"`
 	SharedContext   *SharedContextSet          `json:"sharedContext,omitempty"`
 	Mailbox         *MailboxPosted             `json:"mailbox,omitempty"`

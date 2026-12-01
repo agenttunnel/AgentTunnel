@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -48,7 +49,11 @@ func (d *Dispatcher) projectPath(projectID string) (string, error) {
 //   - own worktree, directory gone: cut a fresh one and attach it in its place.
 //   - inherited worktree, directory gone: re-point at the parent's live worktree.
 //   - live worktree: nothing to do.
-func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID) error {
+//
+// hint is the text of the turn about to run. The first cut names the worktree
+// from it when the thread still has its placeholder title: the title is only
+// generated after the turn starts, too late to name the branch.
+func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, hint string) error {
 	st, err := d.engine.State(ctx, id)
 	if err != nil {
 		return err
@@ -62,14 +67,14 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID) 
 		// cut from the default branch would have nothing to review.
 		return nil
 	case st.Worktree == nil:
-		d.cutFirstWorktree(ctx, id, st.ParentThreadID)
+		d.cutFirstWorktree(ctx, id, st.ParentThreadID, hint)
 		return nil
 	case dirExists(st.Worktree.Path):
 		return nil
 	case st.Worktree.Inherited:
 		return d.refollowParent(ctx, id, st.ParentThreadID)
 	default:
-		return d.replaceWorktree(ctx, id)
+		return d.replaceWorktree(ctx, id, hint)
 	}
 }
 
@@ -77,11 +82,11 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID) 
 // no ref sits in a parent that never got one, so it stays on the project path.
 // A failed cut is retried on the next turn, so a project that became a repository
 // since is picked up without any restart.
-func (d *Dispatcher) cutFirstWorktree(ctx context.Context, id contracts.ThreadID, parent contracts.ThreadID) {
+func (d *Dispatcher) cutFirstWorktree(ctx context.Context, id contracts.ThreadID, parent contracts.ThreadID, hint string) {
 	if parent != "" {
 		return
 	}
-	if _, err := d.attachWorktree(ctx, id); err != nil {
+	if _, err := d.attachWorktree(ctx, id, hint); err != nil {
 		d.noteWorktreeFailure(id, err)
 		return
 	}
@@ -92,7 +97,7 @@ func (d *Dispatcher) cutFirstWorktree(ctx context.Context, id contracts.ThreadID
 // and swaps it in. The new one is cut before the old ref is cleared, so a failed
 // cut leaves the ref in place and the next turn retries; the thread never
 // degrades to the project path.
-func (d *Dispatcher) replaceWorktree(ctx context.Context, id contracts.ThreadID) error {
+func (d *Dispatcher) replaceWorktree(ctx context.Context, id contracts.ThreadID, hint string) error {
 	st, err := d.engine.State(ctx, id)
 	if err != nil {
 		return err
@@ -102,7 +107,7 @@ func (d *Dispatcher) replaceWorktree(ctx context.Context, id contracts.ThreadID)
 	if err != nil {
 		return fmt.Errorf("worktree %s is missing and thread %s has no project to recut it from: %w", lost, id, err)
 	}
-	ref, err := worktree.Create(ctx, repo, st.Title, string(id))
+	ref, err := worktree.Create(ctx, repo, worktreeText(st.Title, hint), string(id))
 	if err != nil {
 		return fmt.Errorf("worktree %s is missing and a new one could not be cut for thread %s: %w", lost, id, err)
 	}
@@ -188,7 +193,7 @@ func dirExists(p string) bool {
 // attachWorktree cuts a worktree for thread id and records it on the thread.
 // The ref is created first and attached through the decider; if the attach is
 // refused (the thread gained a worktree meanwhile) the new one is removed again.
-func (d *Dispatcher) attachWorktree(ctx context.Context, id contracts.ThreadID) (contracts.WorktreeRef, error) {
+func (d *Dispatcher) attachWorktree(ctx context.Context, id contracts.ThreadID, hint string) (contracts.WorktreeRef, error) {
 	st, err := d.engine.State(ctx, id)
 	if err != nil {
 		return contracts.WorktreeRef{}, err
@@ -200,7 +205,7 @@ func (d *Dispatcher) attachWorktree(ctx context.Context, id contracts.ThreadID) 
 	if err != nil {
 		return contracts.WorktreeRef{}, err
 	}
-	ref, err := worktree.Create(ctx, repo, st.Title, string(id))
+	ref, err := worktree.Create(ctx, repo, worktreeText(st.Title, hint), string(id))
 	if err != nil {
 		return contracts.WorktreeRef{}, err
 	}
@@ -209,6 +214,15 @@ func (d *Dispatcher) attachWorktree(ctx context.Context, id contracts.ThreadID) 
 		return contracts.WorktreeRef{}, err
 	}
 	return ref, nil
+}
+
+// worktreeText is what a worktree is named from: the thread's title, or the
+// hint when the title is still the placeholder.
+func worktreeText(title, hint string) string {
+	if strings.TrimSpace(title) == "" || title == contracts.DefaultThreadTitle {
+		return hint
+	}
+	return title
 }
 
 // createWorktreeRef cuts a worktree for a thread that does not exist yet, so the
@@ -259,7 +273,7 @@ func (d *Dispatcher) worktreeCreate(ctx context.Context, id contracts.ThreadID) 
 	if st.ParentThreadID != "" {
 		return nil, fmt.Errorf("subthread %q shares its parent's worktree", id)
 	}
-	ref, err := d.attachWorktree(ctx, id)
+	ref, err := d.attachWorktree(ctx, id, "")
 	if err != nil {
 		return nil, err
 	}

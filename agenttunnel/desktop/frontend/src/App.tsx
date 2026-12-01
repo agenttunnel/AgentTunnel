@@ -91,7 +91,7 @@ import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useHistory } from "./lib/history";
-import { ALT, centerTabFromKey, centerTabHint, isPaletteKey, isTyping } from "./lib/navKeys";
+import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
@@ -147,6 +147,8 @@ import {
 import { useLatestCallback } from "./lib/store";
 import { TurnActivity } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
+import { ThreadContextPanel } from "./components/ThreadContextPanel";
+import { AsideRail } from "./components/AsideRail";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
 import {
@@ -177,6 +179,8 @@ type Agent = {
   role: string;
   harness: string;
   model: string;
+  /** The harness's own id for the latest run; set once the harness reports it. */
+  harnessSession?: string;
   task: string;
   dependsOn?: string[];
   status: string;
@@ -353,12 +357,11 @@ export type DependencyView = {
 };
 
 /** Aside panel tabs: agents + usage are pinned; the rest are addable.
- * (The team graph and the file editor live as center tabs beside Chat and Review.
- * See `tab`.) */
+ * (The team graph, the file editor, and the shared context live as center tabs
+ * beside Chat and Review. See `tab`.) */
 type AsideTabId =
   | "agents"
   | "usage"
-  | "context"
   | "inherited"
   | "diff"
   | "pr"
@@ -369,7 +372,6 @@ const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
 const ASIDE_META: Record<AsideTabId, { label: string; key: string }> = {
   agents: { label: "Agents", key: "A" },
   usage: { label: "Token usage", key: "U" },
-  context: { label: "Context", key: "C" },
   inherited: { label: "Inherited", key: "M" },
   diff: { label: "Diff", key: "D" },
   pr: { label: "Pull request", key: "P" },
@@ -856,7 +858,7 @@ export default function App() {
   };
 
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p"
+    "chat" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p"
   >(activeId, "chat", "at.tab");
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
@@ -972,16 +974,21 @@ export default function App() {
   // Jump-to-top pill shows once the stream is scrolled this far down.
   const [atTop, setAtTop] = useState(false);
 
+  // A thread opens at its latest message, whatever the last thread's scroll was.
+  useEffect(() => {
+    pinnedRef.current = true;
+  }, [activeId]);
+
+  // Only scroll events move pinnedRef. Measuring distance here would misread
+  // layout changes: sending shrinks the composer, which grows the stream and can
+  // bring a user who scrolled up within reach of the bottom, yanking them down.
   useEffect(() => {
     const el = streamRef.current;
     if (!el) return;
-    // Follow the stream only when the user is near the bottom; reading history
-    // wins over jumping.
-    const near = pinnedRef.current || nearBottom(el);
-    if (near) el.scrollTop = el.scrollHeight;
-    pinnedRef.current = near;
-    setAtBottom(near);
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    setAtBottom(pinnedRef.current);
   }, [
+    activeId,
     thread?.messages?.length,
     thread?.messages?.[thread.messages.length - 1]?.text,
     thread?.questions?.length,
@@ -991,10 +998,8 @@ export default function App() {
   const followStream = useCallback(() => {
     const el = streamRef.current;
     if (!el) return;
-    const near = pinnedRef.current || nearBottom(el);
-    if (near) el.scrollTop = el.scrollHeight;
-    pinnedRef.current = near;
-    setAtBottom(near);
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    setAtBottom(pinnedRef.current);
   }, []);
 
   const scrollToBottom = () => {
@@ -1160,6 +1165,18 @@ export default function App() {
     }
   }, []);
 
+
+  // attachPR records a request on the thread, then reloads its listing. Errors
+  // propagate so the panel can say why the link was refused.
+  const attachPR = useCallback(
+    async (id: string | null, url: string) => {
+      const rpc = rpcRef.current;
+      if (!rpc || !id) throw new Error("No thread selected.");
+      await rpc.call("pr.attach", { threadId: id, url });
+      await loadPR(id);
+    },
+    [loadPR],
+  );
 
   const loadDoc = useCallback(async (id: string | null, path: string) => {
     const rpc = rpcRef.current;
@@ -1539,6 +1556,14 @@ export default function App() {
     if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
     return rpc.call(method, params).then(() => undefined);
   };
+  /** Records a change to one thread's setting: undo restores `before`, redo
+   * reapplies `after`, both through the same RPC. */
+  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
+    history.record({
+      label,
+      undo: () => callDaemon(method, { threadId, ...before }),
+      redo: () => callDaemon(method, { threadId, ...after }),
+    });
 
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
@@ -1637,6 +1662,14 @@ export default function App() {
       selectThread(null);
       setThread(null);
     }
+  };
+
+  /** Deletes from a thread row's ×. A thread that never had a message goes at
+   *  once; one with history asks first, since that is the work being thrown
+   *  away. */
+  const requestDeleteThread = (t: ThreadSummary) => {
+    if (t.messages === 0) void deleteThreadsById([t.id]);
+    else setDeleteTarget(t);
   };
 
   /** Deletes every thread in the current project. Best-effort: threads that
@@ -2114,10 +2147,6 @@ export default function App() {
   };
 
   const threadUsage = useMemo(() => deriveThreadUsage(thread), [thread]);
-  const sharedEntries = useMemo(
-    () => Object.entries(thread?.shared ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    [thread],
-  );
   const turns = thread?.turns ?? [];
   const totals = useMemo(() => {
     const all = addUsage(threadUsage.orchestrator, threadUsage.subagents);
@@ -2336,9 +2365,19 @@ export default function App() {
   const renameDraft = (id: string, title: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
+    const from = threads.find((t) => t.id === id)?.title;
     rpc
       .call("thread.rename", { threadId: id, title })
-      .then(() => reloadBoardThreads())
+      .then(() => {
+        if (from && from !== title) {
+          history.record({
+            label: "rename",
+            undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
+            redo: () => callDaemon("thread.rename", { threadId: id, title }),
+          });
+        }
+        return reloadBoardThreads();
+      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
   };
   const newDraft = async () => {
@@ -2545,6 +2584,7 @@ export default function App() {
     (ids: string[], archived: boolean) => void setThreadsArchived(ids, archived),
   );
   const deleteThreadsStable = useLatestCallback((ids: string[]) => void deleteThreadsById(ids));
+  const requestDeleteThreadStable = useLatestCallback(requestDeleteThread);
 
   const send = async () => {
     const rpc = rpcRef.current;
@@ -2730,8 +2770,10 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const before = thread?.id === activeId ? (thread.autoApprovedModels ?? {}) : null;
     try {
       await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
+      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", activeId, { models: before }, { models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2742,8 +2784,10 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const before = thread?.id === activeId ? (thread.statusPeriodSeconds ?? 0) : null;
     try {
       await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
+      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", activeId, { seconds: before }, { seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2756,25 +2800,42 @@ export default function App() {
   const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("thread.schedule", { threadId: activeId, dependsOn, prompt });
+    const threadId = activeId;
+    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
+    history.record({
+      label: "schedule",
+      undo: () => callDaemon("thread.unschedule", { threadId }),
+      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
+    });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh]);
+  }, [activeId, refresh, history.record]);
 
   /** Cancels the active thread's schedule, back to a plain thread. */
   const unscheduleThread = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("thread.unschedule", { threadId: activeId });
+    const threadId = activeId;
+    const waiting = threads.find((t) => t.id === threadId)?.waiting;
+    await rpc.call("thread.unschedule", { threadId });
+    if (waiting) {
+      history.record({
+        label: "cancel schedule",
+        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
+        redo: () => callDaemon("thread.unschedule", { threadId }),
+      });
+    }
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh]);
+  }, [activeId, refresh, threads, history.record]);
 
   /** Grows the lead team by one from the next turn on. */
   const addLead = async (count: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || addingLead) return;
     setAddingLead(true);
+    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
     try {
       await rpc.call("thread.setLeads", { threadId: activeId, count });
+      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2787,14 +2848,17 @@ export default function App() {
   const setLeadRuntime = async (index: number, rt: LeadRuntimeView) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
     try {
-      await rpc.call("thread.setLeadRuntime", {
-        threadId: activeId,
-        index,
-        harness: rt.harness ?? "",
-        model: rt.model ?? "",
-        variant: rt.variant ?? "",
-      });
+      await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
+      if (before) {
+        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2806,13 +2870,15 @@ export default function App() {
   const setSolo = async (rt: LeadRuntimeView | null) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
     try {
-      await rpc.call("thread.setSolo", {
-        threadId: activeId,
-        harness: rt?.harness ?? "",
-        model: rt?.model ?? "",
-        variant: rt?.variant ?? "",
-      });
+      await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
+      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2856,6 +2922,15 @@ export default function App() {
     if (activeId) refresh(activeId).catch(() => undefined);
   };
   const stopAgentStable = useLatestCallback(stopAgent);
+
+  /** The shell line that continues an agent's latest run in its harness CLI. */
+  const resumeAgent = async (agentId: string): Promise<string> => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) throw new Error("Not connected to the daemon");
+    const res = await rpc.call<{ command: string }>("agents.resume", { threadId: activeId, agentId });
+    return res.command;
+  };
+  const resumeAgentStable = useLatestCallback(resumeAgent);
 
   /** Convenes the council: members debate in parallel rounds, then a
    *  facilitator synthesizes the outcome into the thread. */
@@ -3126,18 +3201,11 @@ export default function App() {
         },
       }));
   });
-  // Alt/Option+1..6 picks a center tab, even from the composer; "/" outside
-  // text fields jumps to the thread search.
+  // "/" outside text fields jumps to the thread search.
   useEffect(() => {
     if (!activeId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const next = centerTabFromKey(e);
-      if (next) {
-        e.preventDefault();
-        setTab(next);
-        return;
-      }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target)) {
         const search = document.querySelector<HTMLInputElement>(".sidebar .thread-filter");
         if (!search || search.offsetParent === null) return;
@@ -3148,7 +3216,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeId, setTab]);
+  }, [activeId]);
   // Cmd/Ctrl+S toggles compact mode on the thread screen. The files editor
   // claims this keystroke for saving (it calls preventDefault), so editing
   // still saves instead of flipping the layout. Preventing the default also
@@ -3165,14 +3233,17 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [projectId, activeId]);
-  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z forward.
+  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
   // Text fields keep their own undo, so the keystroke is ignored while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
-      if (e.key.toLowerCase() !== "z" || isTyping(e.target)) return;
+      const key = e.key.toLowerCase();
+      // Ctrl+Y is redo off macOS, as in VS Code.
+      const redo = key === "y" ? e.ctrlKey && !e.metaKey && !e.shiftKey : key === "z" && e.shiftKey;
+      if ((key !== "z" && !redo) || isTyping(e.target)) return;
       e.preventDefault();
-      if (e.shiftKey) history.redo();
+      if (redo) history.redo();
       else history.undo();
     };
     window.addEventListener("keydown", onKey);
@@ -3268,15 +3339,23 @@ export default function App() {
     );
   }, []);
 
-  const persistRole = useCallback(async (row: RoleConfigView) => {
+  /** Saves a role's runtime. `prev` is the row before the edit, so the change
+   * can be undone. */
+  const persistRole = useCallback(async (row: RoleConfigView, prev?: RoleConfigView) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const s = await rpc.call<SettingsView>("settings.set", {
-      role: { id: row.id, harness: row.harness, model: row.model, variant: row.variant },
-    });
-    setSettings(s);
-    flashSaved();
-  }, []);
+    const save = async (r: RoleConfigView) => {
+      const s = await rpc.call<SettingsView>("settings.set", {
+        role: { id: r.id, harness: r.harness, model: r.model, variant: r.variant },
+      });
+      setSettings(s);
+      flashSaved();
+    };
+    await save(row);
+    if (prev) {
+      history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
+    }
+  }, [history.record]);
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -3284,11 +3363,19 @@ export default function App() {
     if (!rpc || row.required) return;
     updateRole(row.id, { enabled });
     try {
-      const s = await rpc.call<SettingsView>("settings.set", {
-        roleEnabled: { id: row.id, enabled },
+      const setEnabled = async (value: boolean) => {
+        const s = await rpc.call<SettingsView>("settings.set", {
+          roleEnabled: { id: row.id, enabled: value },
+        });
+        setSettings(s);
+        flashSaved();
+      };
+      await setEnabled(enabled);
+      history.record({
+        label: `role ${enabled ? "on" : "off"}`,
+        undo: () => setEnabled(!enabled),
+        redo: () => setEnabled(enabled),
       });
-      setSettings(s);
-      flashSaved();
     } catch {
       // Reload so the switch shows what the daemon actually holds.
       loadSettings().catch(() => undefined);
@@ -4170,6 +4257,7 @@ export default function App() {
           activeId={activeId}
           onSelect={selectThreadStable}
           onMenu={openThreadMenuStable}
+          onDelete={requestDeleteThreadStable}
         />
         <SidebarFooter rpc={rpcRef.current} />
       </div>
@@ -4191,14 +4279,14 @@ export default function App() {
             <div
               className={`tab ${tab === "chat" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "chat", () => setTab("chat"))}
-              title={`Chat (${centerTabHint("chat")})`}
+              title="Chat"
             >
               Chat
             </div>
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
-              title={`Review (${centerTabHint("review")})`}
+              title="Review"
             >
               Review
               {comments.length > 0 && <span className="pill">{comments.length}</span>}
@@ -4206,14 +4294,21 @@ export default function App() {
             <div
               className={`tab ${tab === "files" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "files", () => setTab("files"))}
-              title={`Files (${centerTabHint("files")})`}
+              title="Files"
             >
               Files
             </div>
             <div
+              className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+              {...tabProps(tab === "context", () => setTab("context"))}
+              title="Shared context the agents read on every dispatch"
+            >
+              Context
+            </div>
+            <div
               className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "graph", () => setTab("graph"))}
-              title={`Graph (${centerTabHint("graph")})`}
+              title="Graph"
             >
               Graph
               {(thread?.mailbox?.length ?? 0) > 0 && (
@@ -4223,7 +4318,7 @@ export default function App() {
             <div
               className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "p2p", () => setTab("p2p"))}
-              title={`Agent messages (${centerTabHint("p2p")})`}
+              title="Agent messages"
             >
               P2P
               {(thread?.mailbox?.length ?? 0) > 0 && (
@@ -4233,7 +4328,7 @@ export default function App() {
             <div
               className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "board", () => setTab("board"))}
-              title={`Task board (${centerTabHint("board")})`}
+              title="Task board"
             >
               Board
               {agents.some((a) => a.role !== "orchestrator") && (
@@ -4554,6 +4649,19 @@ export default function App() {
               userPrompts={composerUserPrompts}
             />
           </>
+        ) : tab === "context" ? (
+          <div className="stream context-view">
+            {activeId ? (
+              <ThreadContextPanel
+                key={activeId}
+                rpcRef={rpcRef}
+                activeId={activeId}
+                busy={busy}
+                shared={thread?.shared}
+                onError={setError}
+              />
+            ) : null}
+          </div>
         ) : tab === "review" ? (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
             {diffError ? (
@@ -4702,6 +4810,16 @@ export default function App() {
             +
           </div>
         </div>
+        {!setupMode && (
+          <AsideRail
+            running={activeSummary?.runningAgents ?? 0}
+            questions={activeSummary?.pendingQuestions ?? 0}
+            tokens={fmtTokens(totals.total)}
+            onAgents={() => openPanel("agents")}
+            onQuestions={() => setTab("chat")}
+            onUsage={() => openPanel("usage")}
+          />
+        )}
         {panelMenu && (
           <ContextMenu
             x={panelMenu.x}
@@ -4965,22 +5083,6 @@ export default function App() {
               </div>
             )}
           </>
-        ) : asideActive === "context" ? (
-          <div className="section">
-            <h3>Context</h3>
-            {sharedEntries.length === 0 ? (
-              <p className="hint">
-                No shared context yet. Agents record findings here as they work.
-              </p>
-            ) : (
-              sharedEntries.map(([key, value]) => (
-                <div className="ctx-entry" key={key}>
-                  <div className="ctx-key">{key}</div>
-                  <div className="ctx-val">{value}</div>
-                </div>
-              ))
-            )}
-          </div>
         ) : asideActive === "inherited" ? (
           <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
         ) : asideActive === "stats" ? (
@@ -4999,6 +5101,7 @@ export default function App() {
               loading={prLoading}
               error={prError}
               onRefresh={() => loadPR(activeId).catch(() => undefined)}
+              onAttach={(url) => attachPR(activeId, url)}
             />
           </div>
         ) : asideActive === "council" ? (
@@ -5053,6 +5156,7 @@ export default function App() {
           questions={thread?.questions}
           initialTab={detailTab}
           onOpenAgent={openAgent}
+          onResume={resumeAgentStable}
           onClose={closeAgent}
         />
       )}

@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "../lib/clipboard";
-import { MermaidDiagram } from "./MermaidDiagram";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -39,31 +38,64 @@ function hastText(n: HastNode | undefined): string {
   return (n.children ?? []).map(hastText).join("");
 }
 
-/** The `code` element of a fenced block, and the language its fence names. */
-function fenceOf(node: HastNode | undefined) {
-  const code = node?.children?.find((c) => c.type === "element");
+type Mermaid = typeof import("mermaid").default;
+
+// Mermaid is large, so it loads the first time a diagram appears, not with the app.
+let mermaidLoad: Promise<Mermaid> | undefined;
+function loadMermaid(): Promise<Mermaid> {
+  mermaidLoad ??= import("mermaid").then((m) => m.default);
+  return mermaidLoad;
+}
+
+let mermaidSeq = 0;
+// Streamed text re-renders the block on every chunk; wait for a pause before drawing.
+const MERMAID_SETTLE_MS = 250;
+
+/**
+ * MermaidDiagram draws a ```mermaid fence as SVG. Mermaid runs in strict mode, which
+ * sanitizes its output. While the source is unsettled it shows the source; a source
+ * that does not parse keeps showing the source with a note, never a stale drawing.
+ */
+function MermaidDiagram({ source }: { source: string }) {
+  const [state, setState] = useState<{ svg?: string; error?: boolean }>({});
+  useEffect(() => {
+    let live = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const mermaid = await loadMermaid();
+        // solarized-light is the only light theme; every other one is dark.
+        const light = document.documentElement.dataset.theme === "solarized-light";
+        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: light ? "default" : "dark" });
+        const { svg } = await mermaid.render(`at-mermaid-${++mermaidSeq}`, source);
+        if (live) setState({ svg });
+      } catch {
+        if (live) setState({ error: true });
+      }
+    }, MERMAID_SETTLE_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [source]);
+  if (state.svg) return <div className="md-mermaid" dangerouslySetInnerHTML={{ __html: state.svg }} />;
+  return (
+    <>
+      {state.error && <div className="md-mermaid-error">This diagram did not parse. Showing its source.</div>}
+      <pre className="md-mermaid-source">{source}</pre>
+    </>
+  );
+}
+
+/** A fenced block: language label and copy button over a scrolling body. The
+ * label reads the fence's hint; unlabeled blocks show only the button. A
+ * ```mermaid fence draws a diagram in the body instead of its source. */
+function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
+  const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
   const cls = code?.properties?.className;
   const lang = (Array.isArray(cls) ? cls : [])
     .map(String)
     .find((c) => c.startsWith("language-"))
     ?.slice("language-".length);
-  return { code, lang };
-}
-
-/** A fenced block: ```mermaid fences draw as diagrams, every other block is a
- * code block. */
-function Fence(props: ComponentProps<"pre"> & ExtraProps) {
-  const { code, lang } = fenceOf(props.node as HastNode | undefined);
-  if (lang === "mermaid") {
-    return <MermaidDiagram source={hastText(code)} fallback={<CodeBlock {...props} />} />;
-  }
-  return <CodeBlock {...props} />;
-}
-
-/** Language label and copy button over a scrolling body. The label reads the
- * fence's hint; unlabeled blocks show only the button. */
-function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
-  const { code, lang } = fenceOf(node as HastNode | undefined);
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -86,13 +118,13 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
           {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
         </button>
       </div>
-      <pre>{children}</pre>
+      {lang === "mermaid" ? <MermaidDiagram source={hastText(code).replace(/\n$/, "")} /> : <pre>{children}</pre>}
     </div>
   );
 }
 
 const components: Components = {
-  pre: Fence,
+  pre: CodeBlock,
   table({ children }: ComponentProps<"table"> & ExtraProps) {
     return (
       <div className="md-table-wrap">
@@ -178,8 +210,8 @@ const rehypePlugins: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
  * open the file in the viewer; see DocLinkContext.
  *
  * Tables are wrapped in a scroll container: a wide table scrolls instead of
- * crushing its columns. Memoized so a re-render of a message list only touches
- * messages whose text changed.
+ * crushing its columns. ```mermaid fences render as diagrams (see MermaidDiagram).
+ * Memoized so a re-render of a message list only touches messages whose text changed.
  */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (

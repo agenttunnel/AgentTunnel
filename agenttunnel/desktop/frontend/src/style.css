@@ -922,7 +922,7 @@ body.is-resizing * {
 
 /* A collapsed panel keeps its DOM mounted (state and scroll survive) and shows
  * only its header row, centred in a 44px rail. */
-.col.collapsed > :not(.col-head):not(.aside-tabs) {
+.col.collapsed > :not(.col-head):not(.aside-tabs):not(.aside-rail) {
   display: none;
 }
 .col.collapsed .col-head {
@@ -987,6 +987,9 @@ body.is-resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* A lane for the delete button, held whether or not it is showing, so
+     revealing it never re-wraps the title. */
+  padding-right: 20px;
 }
 .thread-row .m {
   color: var(--faint);
@@ -1008,6 +1011,45 @@ body.is-resizing * {
   font-size: var(--fs-2xs);
   margin-left: auto;
   white-space: nowrap;
+}
+/* Delete, revealed on the row that is under the pointer. Absolutely
+   positioned so the row's height never changes with the hover state. */
+.row-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.thread-row:hover .row-del,
+.thread-row:focus-within .row-del,
+.row-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.row-del:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
+  border-color: var(--err-line);
+}
+/* Touch screens have no hover to reveal the row action. */
+@media (hover: none) {
+  .row-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .thread-row.stale .t {
   color: var(--muted);
@@ -2549,16 +2591,67 @@ body.is-resizing * {
   border-radius: 12px;
   background: var(--panel);
 }
+/* Tabs wrap instead of scrolling sideways, so a narrow pane never hides a panel
+ * off-screen; the strip grows a row at a time. */
 .aside-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1px;
+  gap: 2px 1px;
   padding: 5px 6px;
   border-bottom: 1px solid var(--border-soft);
   background: var(--bg);
   flex: none;
-  overflow-x: auto;
-  scrollbar-width: none;
+}
+/* Collapsed rail: the thread at a glance in the 44px strip. Hidden while the
+ * pane is open, where the tab strip and the panels already show all of it. */
+.aside-rail {
+  display: none;
+}
+.col.collapsed .aside-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+.rail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 36px;
+  padding: 5px 0;
+  border-radius: var(--r-md);
+  color: var(--faint);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.rail-item:hover,
+.rail-item:focus-visible {
+  color: var(--text);
+  background: var(--border);
+}
+.rail-item b {
+  font-weight: 600;
+  color: var(--text);
+}
+.rail-item .dot {
+  margin: 0;
+}
+.rail-item.attention .rail-mark {
+  color: var(--accent);
+  font-weight: 700;
+}
+.rail-mark {
+  line-height: 1;
+}
+
+/* Context as a center tab: the notebook reads as a column, not a 360px strip. */
+.context-view .context-section {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px 24px;
 }
 .aside-tabs::-webkit-scrollbar {
   display: none;
@@ -2893,20 +2986,14 @@ table.grid tr.rowlink:active td {
 }
 
 /* --- context / inherited ------------------------------------------------ */
-.ctx-entry {
-  margin-bottom: 12px;
-}
-.ctx-key {
+.ctx-meta {
   font-family: var(--mono);
-  font-size: 11px;
-  color: var(--accent);
-  margin-bottom: 2px;
-}
-.ctx-val {
-  font-size: 12px;
+  font-size: 10.5px;
   color: var(--muted);
-  white-space: pre-wrap;
-  word-break: break-word;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inherited-section {
   display: flex;

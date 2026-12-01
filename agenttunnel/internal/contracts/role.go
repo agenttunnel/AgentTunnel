@@ -75,7 +75,8 @@ func BuiltinRoles() []Role {
 			SystemPrompt: "You are an executor. Implement the assigned task in the working tree, run the relevant checks, " +
 				"and end with a compact report: CHECKS: commands run and pass/fail; CHANGED: files; " +
 				"STATUS: done or blocked, with the reason. If the task splits into smaller pieces you may propose subagents with " +
-				"\"$AT_TOOL\" tool spawn; they only run once the team lead approves.",
+				"\"$AT_TOOL\" tool spawn; they only run once the team lead approves. If you open a pull or merge request, " +
+				"attach it to the thread with \"$AT_TOOL\" tool pr-attach --url <link>.",
 		},
 		{
 			ID:             RoleTester,

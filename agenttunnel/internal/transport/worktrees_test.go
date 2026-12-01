@@ -125,12 +125,12 @@ func TestThreadOpenCreatesNoWorktreeUntilFirstTurn(t *testing.T) {
 	}
 
 	// The first turn's hook cuts it; a second call does not cut another.
-	f.disp.ensureWorktree(f.ctx, id)
+	f.disp.ensureWorktree(f.ctx, id, "")
 	first := f.state(id).Worktree
 	if first == nil || !f.exists(first.Path) {
 		t.Fatalf("first turn did not cut a worktree: %+v", first)
 	}
-	f.disp.ensureWorktree(f.ctx, id)
+	f.disp.ensureWorktree(f.ctx, id, "")
 	if again := f.state(id).Worktree; again == nil || again.Path != first.Path {
 		t.Fatalf("second ensure changed the worktree: %+v", again)
 	}
@@ -168,7 +168,7 @@ func TestThreadCreateFallsBackOnNonGitProject(t *testing.T) {
 	if st := f.state(id); st.Worktree != nil {
 		t.Fatalf("non-git project got worktree %+v", st.Worktree)
 	}
-	f.disp.ensureWorktree(f.ctx, id)
+	f.disp.ensureWorktree(f.ctx, id, "")
 	if st := f.state(id); st.Worktree != nil {
 		t.Fatalf("ensure on non-git project got worktree %+v", st.Worktree)
 	}
@@ -184,7 +184,7 @@ func TestSubthreadNeverCutsItsOwnWorktree(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.disp.ensureWorktree(f.ctx, child)
+	f.disp.ensureWorktree(f.ctx, child, "")
 
 	cst := f.state(child)
 	if cst.Worktree == nil || cst.Worktree.Path != f.state(parent).Worktree.Path || !cst.Worktree.Inherited {
@@ -416,7 +416,7 @@ func TestRemovedWorktreeIsReplacedOnNextTurn(t *testing.T) {
 	commitIn(t, old.Path, "agent.txt")
 	f.mustCall("worktree.remove", map[string]any{"projectId": f.projectID, "path": old.Path})
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatalf("next turn gate: %v", err)
 	}
 	fresh := f.state(id).Worktree
@@ -469,7 +469,7 @@ func TestHandDeletedWorktreeIsRecutNeverProjectPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatalf("gate: %v", err)
 	}
 	fresh := f.state(id).Worktree
@@ -502,7 +502,7 @@ func TestFailedRecutFailsTurnAndKeepsRef(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(gitDir, 0o755) })
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err == nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err == nil {
 		t.Fatal("gate passed although no worktree could be cut")
 	}
 	if ref := f.state(id).Worktree; ref == nil || ref.Path != lost {
@@ -515,7 +515,7 @@ func TestFailedRecutFailsTurnAndKeepsRef(t *testing.T) {
 	if err := os.Chmod(gitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatalf("retry after repair: %v", err)
 	}
 	if fresh := f.state(id).Worktree; fresh == nil || fresh.Path == lost || !f.exists(fresh.Path) {
@@ -540,12 +540,12 @@ func TestSubthreadFollowsParentsNewWorktree(t *testing.T) {
 	commitIn(t, old.Path, "parent.txt")
 	f.mustCall("worktree.remove", map[string]any{"projectId": f.projectID, "path": old.Path})
 
-	err := f.disp.ensureWorktree(f.ctx, child)
+	err := f.disp.ensureWorktree(f.ctx, child, "")
 	if err == nil || !strings.Contains(err.Error(), string(parent)) {
 		t.Fatalf("subthread gate err = %v, want a failure naming parent %s", err, parent)
 	}
 
-	if err := f.disp.ensureWorktree(f.ctx, parent); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, parent, ""); err != nil {
 		t.Fatalf("parent gate: %v", err)
 	}
 	fresh := f.state(parent).Worktree
@@ -553,7 +553,7 @@ func TestSubthreadFollowsParentsNewWorktree(t *testing.T) {
 		t.Fatalf("parent ref = %+v, want a new worktree", fresh)
 	}
 
-	if err := f.disp.ensureWorktree(f.ctx, child); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, child, ""); err != nil {
 		t.Fatalf("subthread gate after parent recut: %v", err)
 	}
 	cst := f.state(child).Worktree
@@ -577,7 +577,7 @@ func TestFailedCutAuditsOnceAcrossTurns(t *testing.T) {
 		}
 	}
 	for turn := 0; turn < 2; turn++ {
-		if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+		if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 			t.Fatalf("turn %d gate: %v", turn, err)
 		}
 	}
@@ -609,7 +609,7 @@ func TestPlainFolderBecomesRepoAndGetsWorktreeOnNextTurn(t *testing.T) {
 		}
 	}
 	for turn := 0; turn < 2; turn++ {
-		if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+		if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 			t.Fatalf("plain turn %d: %v", turn, err)
 		}
 	}
@@ -621,7 +621,7 @@ func TestPlainFolderBecomesRepoAndGetsWorktreeOnNextTurn(t *testing.T) {
 	gitRun(t, plain, "add", "notes.txt")
 	gitRun(t, plain, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init")
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatalf("turn after git init: %v", err)
 	}
 	ref := f.state(id).Worktree
@@ -672,7 +672,7 @@ func TestRecutWritesOneReplaceEventAndNoDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatalf("gate: %v", err)
 	}
 	after, err := f.store.Load(f.ctx, id)
@@ -709,7 +709,7 @@ func TestInterviewThreadStaysOnTheProjectCheckout(t *testing.T) {
 		t.Fatal("thread.setInterview did not turn the interview on")
 	}
 
-	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+	if err := f.disp.ensureWorktree(f.ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(id); st.Worktree != nil {
@@ -717,5 +717,25 @@ func TestInterviewThreadStaysOnTheProjectCheckout(t *testing.T) {
 	}
 	if f.exists(worktree.Dir(f.repo)) {
 		t.Fatal("interview thread created a worktree directory")
+	}
+}
+
+// A thread opened with no title is named from its first prompt: the title is
+// generated only after the turn starts, so the cut cannot wait for it. A real
+// title always wins over the hint.
+func TestFirstWorktreeNamedFromPromptWhileTitleIsPlaceholder(t *testing.T) {
+	f := newWorktreeFixture(t)
+	out := f.mustCall("thread.open", map[string]any{"dir": f.repo})
+	placeholder := out.(map[string]any)["threadId"].(contracts.ThreadID)
+	f.disp.ensureWorktree(f.ctx, placeholder, "Fix the peer mailbox dropping lead messages")
+	got := f.state(placeholder).Worktree.Branch
+	if want := "agenttunnel/fix-the-peer-mailbox-dropping-lead-"; !strings.HasPrefix(got, want) {
+		t.Fatalf("branch = %q, want prefix %q", got, want)
+	}
+
+	titled := f.createThread("Login bug", false)
+	f.disp.ensureWorktree(f.ctx, titled, "Something else entirely")
+	if got := f.state(titled).Worktree.Branch; !strings.HasPrefix(got, "agenttunnel/login-bug-") {
+		t.Fatalf("titled branch = %q, want the title to name it", got)
 	}
 }

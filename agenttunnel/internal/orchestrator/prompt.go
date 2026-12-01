@@ -160,6 +160,13 @@ type OrchestratorPrompt struct {
 	Final bool
 }
 
+// visualNote asks the lead to explain its work as a picture. The desktop app draws
+// ```mermaid fences, so a small diagram often says what a paragraph cannot.
+const visualNote = "Show what was done, not only tell it: when a diagram explains the work better than prose, " +
+	"add a Mermaid diagram in a ```mermaid fenced block, such as a flowchart of the steps or the parts that changed, " +
+	"a sequence of which agent did what, or a before-and-after state. Keep it simple: a few nodes, short plain labels, " +
+	"no styling. Use one or two diagrams, and cut prose the diagram already says."
+
 // BuildOrchestratorPrompt assembles the orchestrator's pass prompt, including
 // the agents already dispatched so a later pass does not repeat work, any pending
 // spawn requests awaiting the lead's decision, any peer messages that arrived
@@ -289,10 +296,12 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 	b.WriteString(askHelp)
 	if in.Subthreads && !in.Final {
 		b.WriteString("\n\n## Subthreads\n")
-		b.WriteString("Start a subthread only for work that is genuinely unrelated to this thread's plan and better kept in its own context. ")
-		b.WriteString("It runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
-		b.WriteString("Related work belongs in dispatched tasks, not a subthread. A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
+		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")
+		b.WriteString("When the work is viable as a separate thread, prefer a subthread so this thread's context stays on the plan. ")
+		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
+		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
+		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\"\n")
 	}
 	if strings.TrimSpace(runtimeChoices) != "" && !in.Final {
 		b.WriteString("\n\n## Runtime choices\n")
@@ -304,10 +313,12 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 	if in.Final {
 		b.WriteString("\n\n## Final report\n")
 		b.WriteString("Every task you dispatched has finished; the agents above carry their results. Do not dispatch more work. ")
-		b.WriteString("Verify the results against the user request, then write the final report: which requirements are met and the evidence for each, and which are not met or unverified.")
+		b.WriteString("Verify the results against the user request, then write the final report: which requirements are met and the evidence for each, and which are not met or unverified. ")
+		b.WriteString(visualNote)
 		return b.String()
 	}
-	b.WriteString("\n\nDispatch the work first, then summarise the outcome.")
+	b.WriteString("\n\nDispatch the work first, then summarise the outcome. ")
+	b.WriteString(visualNote)
 	if pass > 0 {
 		b.WriteString("\n\nThis is pass ")
 		b.WriteString(strconv.Itoa(pass + 1))
