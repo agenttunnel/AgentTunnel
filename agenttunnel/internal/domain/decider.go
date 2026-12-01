@@ -846,6 +846,24 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{obs}, nil
 
+	case contracts.CmdAgentSessionSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.SessionSet == nil {
+			return nil, fmt.Errorf("%w: session payload is required", ErrInvalidCommand)
+		}
+		ss := *cmd.SessionSet
+		a, ok := s.Agents[ss.AgentID]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, ss.AgentID)
+		}
+		// Every frame of a run repeats the session id; only a new session is an event.
+		if ss.SessionID == "" || (a.Session != nil && *a.Session == contracts.AgentSession{ID: ss.SessionID, Harness: ss.Harness, Model: ss.Model, StaticHash: ss.StaticHash}) {
+			return nil, nil
+		}
+		return []contracts.EventPayload{ss}, nil
+
 	case contracts.CmdUsageRecord:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

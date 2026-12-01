@@ -39,6 +39,7 @@ const (
 	CmdAgentStatusSet       CommandType = "agent.status.set"
 	CmdUsageRecord          CommandType = "agent.usage.record"
 	CmdAgentModelObserve    CommandType = "agent.model.observe"
+	CmdAgentSessionSet      CommandType = "agent.session.set"
 	CmdSharedContextSet     CommandType = "context.shared.set"
 	CmdMailboxPost          CommandType = "mailbox.post"
 	CmdMessageAppend        CommandType = "thread.message.append"
@@ -88,6 +89,12 @@ type DispatchTask struct {
 	// explicit user choice (council membership) rather than an orchestrator
 	// pick, so it does not persist and never crosses a client boundary.
 	Override bool `json:"-"`
+
+	// Resume is the finished run a revived task continues. A run on the same
+	// harness and model resumes its session with ResumePrompt; otherwise it runs
+	// Task. Neither reaches the TaskDispatched event: they live for one run.
+	Resume       *AgentSession `json:"-"`
+	ResumePrompt string        `json:"-"`
 }
 
 // ScheduleSpec is what a scheduled thread runs once its dependencies finish:
@@ -131,6 +138,7 @@ type Command struct {
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`
 	Usage           *UsageRecorded             `json:"usage,omitempty"`
 	ModelObserved   *AgentModelObserved        `json:"modelObserved,omitempty"`
+	SessionSet      *AgentSessionSet           `json:"sessionSet,omitempty"`
 	Status          *AgentStatusChanged        `json:"status,omitempty"`
 	SharedContext   *SharedContextSet          `json:"sharedContext,omitempty"`
 	Mailbox         *MailboxPosted             `json:"mailbox,omitempty"`

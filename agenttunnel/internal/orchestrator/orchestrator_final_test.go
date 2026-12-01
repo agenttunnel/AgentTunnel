@@ -30,7 +30,7 @@ func runRecorded(t *testing.T, script string, leads int) (*domain.ThreadState, m
 	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
 		if spec.Role == contracts.RoleOrchestrator && spec.AgentID == orchestratorAgentID && passOf(spec) >= 0 {
 			mu.Lock()
-			prompts[passOf(spec)] = spec.Prompt
+			prompts[passOf(spec)] = fullPrompt(spec)
 			mu.Unlock()
 		}
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil

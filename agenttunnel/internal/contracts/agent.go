@@ -48,6 +48,20 @@ type Agent struct {
 	Reason    string     `json:"reason,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
+	// Session is the harness session the agent's last reporting run left
+	// behind. A later run resumes it only on the same harness and model.
+	Session *AgentSession `json:"session,omitempty"`
+}
+
+// AgentSession is a harness session an agent can resume, with the harness and
+// model it was started on. A switch of either invalidates it.
+type AgentSession struct {
+	ID      string  `json:"id"`
+	Harness Harness `json:"harness"`
+	Model   string  `json:"model,omitempty"`
+	// StaticHash fingerprints the static prompt text the session holds, so a
+	// resumed run knows whether that text is still current.
+	StaticHash string `json:"staticHash,omitempty"`
 }
 
 // IsOrchestrator reports whether this agent is the thread's top-level team lead.

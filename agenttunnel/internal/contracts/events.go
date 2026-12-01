@@ -43,6 +43,7 @@ const (
 	EvtAgentStatusChanged      EventType = "agent.status-changed"
 	EvtUsageRecorded           EventType = "agent.usage-recorded"
 	EvtAgentModelObserved      EventType = "agent.model-observed"
+	EvtAgentSessionSet         EventType = "agent.session-set"
 	EvtSharedContextSet        EventType = "context.shared-set"
 	EvtMailboxPosted           EventType = "mailbox.posted"
 	EvtReviewCommentAdded      EventType = "review.comment-added"
@@ -182,6 +183,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[UsageRecorded](data)
 	case EvtAgentModelObserved:
 		return decodePayload[AgentModelObserved](data)
+	case EvtAgentSessionSet:
+		return decodePayload[AgentSessionSet](data)
 	case EvtSharedContextSet:
 		return decodePayload[SharedContextSet](data)
 	case EvtMailboxPosted:
@@ -569,6 +572,19 @@ type AgentModelObserved struct {
 }
 
 func (AgentModelObserved) eventType() EventType { return EvtAgentModelObserved }
+
+// AgentSessionSet records the harness session an agent run reported, with the
+// harness and model that run used. Replay keeps the session across turns; a
+// later run resumes it only when harness and model still match.
+type AgentSessionSet struct {
+	AgentID    AgentID `json:"agentId"`
+	SessionID  string  `json:"sessionId"`
+	Harness    Harness `json:"harness"`
+	Model      string  `json:"model"`
+	StaticHash string  `json:"staticHash,omitempty"`
+}
+
+func (AgentSessionSet) eventType() EventType { return EvtAgentSessionSet }
 
 type SharedContextSet struct {
 	Key      string  `json:"key"`

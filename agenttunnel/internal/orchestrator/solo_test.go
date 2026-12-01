@@ -359,7 +359,7 @@ func TestOrchestratorModeUnaffected(t *testing.T) {
 	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
 		if strings.Contains(spec.Prompt, "## User request") {
 			mu.Lock()
-			prompts = append(prompts, spec.Prompt)
+			prompts = append(prompts, fullPrompt(spec))
 			mu.Unlock()
 		}
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", `printf '{"type":"text","text":"ok"}\n'`}, PromptVia: "stdin"}, nil

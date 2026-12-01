@@ -199,6 +199,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 			DependsOn:     p.DependsOn,
 			Status:        contracts.AgentPending,
 			StartedAt:     e.At,
+			// A lead is dispatched again every turn under the same id; its
+			// session carries over, and the run decides whether to resume it.
+			Session: s.Agents[p.AgentID].Session,
 		}
 
 	case contracts.AgentStatusChanged:
@@ -220,6 +223,14 @@ func Project(s *ThreadState, e contracts.Event) error {
 				}
 			}
 		}
+		s.Agents[p.AgentID] = a
+
+	case contracts.AgentSessionSet:
+		a, ok := s.Agents[p.AgentID]
+		if !ok {
+			return fmt.Errorf("project: session for unknown agent %q", p.AgentID)
+		}
+		a.Session = &contracts.AgentSession{ID: p.SessionID, Harness: p.Harness, Model: p.Model, StaticHash: p.StaticHash}
 		s.Agents[p.AgentID] = a
 
 	case contracts.AgentModelObserved:

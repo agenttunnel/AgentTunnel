@@ -72,12 +72,23 @@ func (o *Orchestrator) reviveTask(ctx context.Context, threadID contracts.Thread
 		Name:          target.Name,
 		Role:          target.Role,
 		Task:          revivePrompt(target.Name, original, logText, question),
+		// A target with a recorded session resumes it: the session already
+		// holds the task, its output and its tool results, so only the question
+		// is new. Task stays the fallback for a run that cannot resume.
+		Resume:       target.Session,
+		ResumePrompt: reviveResumePrompt(target.Name, question),
 	}
 	o.runner.auditLog("revive.dispatched", map[string]any{
 		"threadId": string(threadID), "target": string(targetID),
 		"name": target.Name, "role": string(target.Role),
 	})
 	return task, true
+}
+
+// reviveResumePrompt is a revived run's prompt when it resumes the target's
+// session. It carries only the question, plus a line saying why it arrives.
+func reviveResumePrompt(name, question string) string {
+	return fmt.Sprintf("The team lead has a follow-up question about your earlier result, subagent %s.\n\n## The team lead's question\n%s\n\nAnswer the question based on your earlier work.", name, question)
 }
 
 // revivePrompt builds the revived run's task: a preamble saying who the agent
