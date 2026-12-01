@@ -301,7 +301,7 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\"\n")
 	}
 	if strings.TrimSpace(runtimeChoices) != "" && !in.Final {
 		b.WriteString("\n\n## Runtime choices\n")
