@@ -2123,6 +2123,8 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 
 	case "pr.list":
 		return d.prList(ctx, req)
+	case "pr.attach":
+		return d.prAttach(ctx, req)
 
 	case "pr.states":
 		// Takes thread ids, never directories: the daemon resolves each thread's
