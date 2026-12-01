@@ -431,7 +431,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if *cmd.Interview && !s.Solo() {
 			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
 		}
-		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview}}, nil
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
 
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {

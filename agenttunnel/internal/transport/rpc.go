@@ -205,6 +205,10 @@ type Dispatcher struct {
 	worktreeMu       sync.Mutex
 	worktreeFailures map[contracts.ThreadID]string
 
+	// forge fetches pull request heads for review mode; the zero value means
+	// the real CLIs. Only tests set it.
+	forge scm.Client
+
 	// shellStarted, when set by a test, runs once a thread.runCommand child is
 	// live. Nil in production.
 	shellStarted func()
@@ -2140,6 +2144,37 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		return gitdiff.WorkingTreeDiff(ctx, wd)
+
+	case "review.open":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			URL      string             `json:"url"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewOpen(ctx, p.ThreadID, p.URL)
+
+	case "review.branch":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewBranch(ctx, p.ThreadID)
+
+	case "review.fix":
+		var p struct {
+			ThreadID  contracts.ThreadID `json:"threadId"`
+			Task      string             `json:"task"`
+			Title     string             `json:"title"`
+			Subthread bool               `json:"subthread"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewFix(ctx, p.ThreadID, p.Task, p.Title, p.Subthread)
 
 	case "pr.status":
 		var p struct {

@@ -122,6 +122,7 @@ type Command struct {
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`
 	Interview       *bool                      `json:"interview,omitempty"`
+	ReviewURL       string                     `json:"reviewUrl,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`
 	ParentThreadID  ThreadID                   `json:"parentThreadId,omitempty"`
 	Owner           ThreadOwner                `json:"owner,omitempty"`

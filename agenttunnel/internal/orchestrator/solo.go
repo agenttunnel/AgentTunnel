@@ -88,7 +88,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	var branch gitdiff.BranchView
 	ingest := state.Interview && ingesting(state)
 	if state.Interview {
-		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), interviewDiffBudget, ingest)
+		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), state.ReviewBase(), interviewDiffBudget, ingest)
 		if err != nil {
 			return fmt.Errorf("pr interview: %w", err)
 		}
@@ -117,7 +117,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		history := renderHistory(priorMessages(state, userMessage))
 		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state))
 		if state.Interview {
-			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering)
+			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil)
 		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that

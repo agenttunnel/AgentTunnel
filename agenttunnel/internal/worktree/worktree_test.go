@@ -331,3 +331,31 @@ func TestSlugNamesFromWholeWords(t *testing.T) {
 		}
 	}
 }
+
+// A worktree can start from any commit, not just the default branch: a review
+// of a pull request begins at its head and keeps the branch it targets as base.
+func TestCreateFromStartsAtTheGivenCommit(t *testing.T) {
+	repo := initRepo(t)
+	runGit(t, repo, "checkout", "-q", "-b", "pr-head")
+	if err := os.WriteFile(filepath.Join(repo, "pr.txt"), []byte("pr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "pr.txt")
+	runGit(t, repo, "commit", "-q", "-m", "pr work")
+	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+	runGit(t, repo, "checkout", "-q", "main")
+
+	ref, err := CreateFrom(context.Background(), repo, "Review 7", "th_0123456789abcdef", head, "release")
+	if err != nil {
+		t.Fatalf("CreateFrom: %v", err)
+	}
+	if ref.Base != "release" {
+		t.Fatalf("base = %q, want release", ref.Base)
+	}
+	if _, err := os.Stat(filepath.Join(ref.Path, "pr.txt")); err != nil {
+		t.Fatalf("the worktree should hold the start commit's files: %v", err)
+	}
+	if got := strings.TrimSpace(runGit(t, ref.Path, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("worktree HEAD = %s, want %s", got, head)
+	}
+}

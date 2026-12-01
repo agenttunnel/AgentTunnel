@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 )
@@ -35,7 +36,7 @@ Ground rules:
 // branch view is the PR as the daemon saw it at the start of the turn; history
 // is the conversation so far. The ingestion turn asks for the PR's summary and
 // diagrams, and later turns answer the human's question.
-func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string) string {
+func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
 	b.WriteString("\n\n## The pull request\n")
@@ -74,6 +75,9 @@ func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userM
 		b.WriteString("\n\n")
 		b.WriteString(soloSteeringSection(steering))
 	}
+	if subthreads {
+		fmt.Fprintf(&b, interviewSubthreads, contracts.MaxSubthreads)
+	}
 	return b.String()
 }
 
@@ -93,8 +97,28 @@ Two or three Mermaid diagrams, each in its own ` + "```mermaid" + ` fence, that 
 ## Open questions
 The parts you expect to be asked about: risky spots, trade-offs, what is not covered by tests.
 
+## Findings
+Then review the change critically, as its toughest reviewer: bugs, regressions, missing tests, unsafe edge cases, anything a maintainer would block on. Report every real issue in one fenced block tagged ` + "```findings" + `, holding a JSON array, for example:
+
+` + "```findings" + `
+[{"severity":"high","file":"internal/x/y.go","line":42,"title":"Short name of the issue","detail":"What is wrong, why it matters, and the fix you would make."}]
+` + "```" + `
+
+severity is high, medium, low or nit; line is the line in the branch's version of the file (0 if the issue is about the file as a whole). Use [] when you find nothing. Put the issues in this block only, not again as prose.
+
 End with one line saying you are ready for questions. The request below, if it names a focus, tells you what to dwell on.`
 
 const interviewAnswer = `
 
-Answer as the pull request, in the first person. Be direct and concise. If a diagram would help, draw it in a ` + "```mermaid" + ` fence.`
+Answer as the pull request, in the first person. Be direct and concise. If a diagram would help, draw it in a ` + "```mermaid" + ` fence. If the question turns up a new issue, report it in a ` + "```findings" + ` fence in the format above.`
+
+// interviewSubthreads offers the subthread tool to an interview. The agent
+// stays read-only itself; a subthread is how a fix gets made, and only when the
+// human asks for one.
+const interviewSubthreads = `
+
+## Subthreads
+You stay read-only. When the human asks you to resolve an issue, start a subthread to make the change: it runs as a separate thread on this branch's checkout, and its summary is posted to this thread's transcript when it finishes. Never start one unasked. A thread starts at most %d subthreads, and a subthread cannot start its own:
+
+  "$AT_TOOL" tool subthread --task "<self-contained brief: the issue, the file:line, and the fix wanted>"
+`

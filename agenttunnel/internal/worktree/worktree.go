@@ -71,12 +71,28 @@ func Resolve(ref *contracts.WorktreeRef, fallback string) string {
 // text, usually the thread's title or its first prompt. The repo must be a
 // repository root, and the default branch must already have a commit.
 func Create(ctx context.Context, repo, text, threadID string) (contracts.WorktreeRef, error) {
+	return CreateFrom(ctx, repo, text, threadID, "", "")
+}
+
+// CreateFrom is Create with the starting point named: the new branch begins at
+// start (a commit or branch, e.g. a fetched pull request head) and base is the
+// branch the work is meant to land on. An empty start or base means the
+// repository's default branch.
+func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (contracts.WorktreeRef, error) {
 	if err := checkRepoRoot(ctx, repo); err != nil {
 		return contracts.WorktreeRef{}, err
 	}
-	base, baseRef, err := defaultBase(ctx, repo)
-	if err != nil {
-		return contracts.WorktreeRef{}, err
+	if start == "" || base == "" {
+		name, ref, err := defaultBase(ctx, repo)
+		if err != nil {
+			return contracts.WorktreeRef{}, err
+		}
+		if start == "" {
+			start = ref
+		}
+		if base == "" {
+			base = name
+		}
 	}
 	if err := os.MkdirAll(Dir(repo), 0o755); err != nil {
 		return contracts.WorktreeRef{}, err
@@ -89,7 +105,7 @@ func Create(ctx context.Context, repo, text, threadID string) (contracts.Worktre
 		path = filepath.Join(Dir(repo), fmt.Sprintf("%s-%d", name, i))
 	}
 
-	if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, baseRef); err != nil {
+	if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, start); err != nil {
 		// Drop the sibling directory we may have just made. Remove only succeeds
 		// on an empty directory, so a populated one is left alone.
 		_ = os.Remove(Dir(repo))
