@@ -179,3 +179,54 @@ func TestSoloRuntimeReplayMatchesLive(t *testing.T) {
 		t.Fatalf("replayed message count = %d, want 1", len(replayed.Messages))
 	}
 }
+
+func setInterview(s *ThreadState, on bool) ([]contracts.EventPayload, error) {
+	return Decide(contracts.Command{Type: contracts.CmdInterviewSet, ThreadID: "t1", Interview: &on}, s)
+}
+
+// A PR interview is a solo thread's persona: it needs solo mode to turn on,
+// and clearing solo mode takes it away.
+func TestInterviewNeedsSoloAndFollowsIt(t *testing.T) {
+	s := NewThreadState("t1")
+	s.Exists = true
+	if _, err := setInterview(s, true); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("interview on a non-solo thread = %v, want ErrInvalidCommand", err)
+	}
+	if _, err := Decide(contracts.Command{Type: contracts.CmdInterviewSet, ThreadID: "t1"}, s); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("interview without a value = %v, want ErrInvalidCommand", err)
+	}
+
+	evs, err := setSoloRuntime(s, contracts.LeadRuntime{Harness: contracts.HarnessClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(evs []contracts.EventPayload) {
+		t.Helper()
+		for _, ev := range evs {
+			if err := Project(s, contracts.Event{Payload: ev}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	apply(evs)
+	evs, err = setInterview(s, true)
+	if err != nil {
+		t.Fatalf("interview on a solo thread: %v", err)
+	}
+	apply(evs)
+	if !s.Interview {
+		t.Fatal("interview should be on")
+	}
+	if !s.Clone().Interview {
+		t.Fatal("a clone should keep the interview")
+	}
+
+	evs, err = setSoloRuntime(s, contracts.LeadRuntime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(evs)
+	if s.Interview {
+		t.Fatal("clearing solo mode should end the interview")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
@@ -82,6 +83,17 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}()
 
+	// A PR interview reads its branch once per turn. Only the ingestion turn
+	// fetches, so the base does not move under the questions that follow.
+	var branch gitdiff.BranchView
+	ingest := state.Interview && ingesting(state)
+	if state.Interview {
+		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), interviewDiffBudget, ingest)
+		if err != nil {
+			return fmt.Errorf("pr interview: %w", err)
+		}
+	}
+
 	var finalText string
 	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
@@ -102,7 +114,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		prompt := BuildSoloPrompt(renderHistory(priorMessages(state, userMessage)), userMessage, steering, subthreadsOffered(state))
+		history := renderHistory(priorMessages(state, userMessage))
+		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state))
+		if state.Interview {
+			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering)
+		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.

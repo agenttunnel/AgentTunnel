@@ -122,6 +122,10 @@ type ThreadState struct {
 	// SoloRuntime is the thread's solo override: one agent on one harness, no
 	// orchestrator team. Nil means orchestrator mode. Read through Solo.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// Interview marks a solo thread as a PR interview: the agent speaks as the
+	// pull request the thread's branch makes against the default branch. Only a
+	// solo thread can hold it; clearing solo mode clears it.
+	Interview bool `json:"interview,omitempty"`
 	// RoleRuntimes holds thread-scoped runtime overrides keyed by role id. They
 	// win over the daemon-wide settings.RoleConfig for this thread only, so two
 	// concurrent turns can run different runtimes. Read through RoleRuntimeFor.

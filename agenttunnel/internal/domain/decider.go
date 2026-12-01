@@ -421,6 +421,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// Harness as "off".
 		return append(events, set), nil
 
+	case contracts.CmdInterviewSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Interview == nil {
+			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if *cmd.Interview && !s.Solo() {
+			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview}}, nil
+
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

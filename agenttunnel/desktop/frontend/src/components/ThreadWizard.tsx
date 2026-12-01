@@ -14,6 +14,8 @@ export type ThreadWizardProps = ThreadSetupProps & {
   onStart: () => void;
   /** Label for the start button. */
   startLabel: string;
+  /** Turns the PR interview on or off; it needs solo mode on to turn on. */
+  setInterview: (on: boolean) => Promise<void>;
 };
 
 type WizardStep = 1 | 2 | 3;
@@ -42,7 +44,7 @@ function initialWizardStep(thread: ThreadState | null, summary: ThreadSummary | 
 }
 
 const STEPS: { step: WizardStep; label: string; sub: string }[] = [
-  { step: 1, label: "Mode", sub: "Team or solo" },
+  { step: 1, label: "Mode", sub: "Team, solo or PR review" },
   { step: 2, label: "Models", sub: "Who runs it" },
   { step: 3, label: "Schedule", sub: "Optional" },
 ];
@@ -51,10 +53,12 @@ const STEPS: { step: WizardStep; label: string; sub: string }[] = [
  * flow whose defaults are ready, so Start works from any step. A fresh thread
  * starts in the mode the user last started with. Rendered with key={thread id}
  * so switching threads re-derives the step. */
-export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
-  const soloOn = !!thread?.soloRuntime;
+  const interviewOn = !!thread?.interview;
+  const soloOn = !!thread?.soloRuntime && !interviewOn;
+  const solo = !!thread?.soloRuntime;
   // Mirrors ThreadSetup's solo toggle: pinning solo on needs a harness — the
   // thread's current one, else the Orchestrator role's, else the first found.
   const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
@@ -110,9 +114,9 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
           <div className="setup-mode-cards">
             <button
               type="button"
-              className={`setup-mode-card${!soloOn ? " on" : ""}`}
-              aria-pressed={!soloOn}
-              onClick={() => soloOn && setup.setSolo(null)}
+              className={`setup-mode-card${!solo ? " on" : ""}`}
+              aria-pressed={!solo}
+              onClick={() => solo && setup.setSolo(null)}
             >
               <span className="setup-mode-title">Multi-agent</span>
               <span className="setup-mode-sub">
@@ -125,7 +129,10 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
               aria-pressed={soloOn}
               disabled={!firstSoloHarness}
               title={firstSoloHarness ? undefined : "No harness available yet"}
-              onClick={() => !soloOn && firstSoloHarness && setup.setSolo({ harness: firstSoloHarness })}
+              onClick={() => {
+                if (interviewOn) void setInterview(false);
+                else if (!solo && firstSoloHarness) void setup.setSolo({ harness: firstSoloHarness });
+              }}
             >
               <span className="setup-mode-title">Solo</span>
               <span className="setup-mode-sub">
@@ -134,11 +141,27 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
                   : "Needs a provider CLI — none detected yet."}
               </span>
             </button>
+            <button
+              type="button"
+              className={`setup-mode-card${interviewOn ? " on" : ""}`}
+              aria-pressed={interviewOn}
+              disabled={!firstSoloHarness}
+              title={firstSoloHarness ? undefined : "No harness available yet"}
+              onClick={() => {
+                if (interviewOn || !firstSoloHarness) return;
+                void (solo ? Promise.resolve() : setup.setSolo({ harness: firstSoloHarness })).then(() => setInterview(true));
+              }}
+            >
+              <span className="setup-mode-title">PR review</span>
+              <span className="setup-mode-sub">
+                The agent reads this branch against the latest main, then answers as the PR.
+              </span>
+            </button>
           </div>
         )}
 
         {step === 2 && !settings && <p className="hint">Loading roles…</p>}
-        {step === 2 && settings && soloOn && (
+        {step === 2 && settings && solo && (
           <>
             <SoloPickers
               thread={thread}
@@ -148,10 +171,14 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
               modelOptions={setup.modelOptions}
               harnessOptionsFor={setup.harnessOptionsFor}
             />
-            <p className="hint">One agent runs the whole turn. Switch modes in step 1.</p>
+            <p className="hint">
+              {interviewOn
+                ? "One agent reads the PR and answers as it. Switch modes in step 1."
+                : "One agent runs the whole turn. Switch modes in step 1."}
+            </p>
           </>
         )}
-        {step === 2 && settings && !soloOn && (
+        {step === 2 && settings && !solo && (
           <TeamSettings
             settings={settings}
             thread={thread}

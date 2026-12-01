@@ -44,7 +44,8 @@ func (d *Dispatcher) projectPath(projectID string) (string, error) {
 // worktree that cannot get one runs on the project path instead; that fallback is
 // audited once per thread, not on every turn.
 //
-//   - no worktree, top-level, git project: cut and attach the first one.
+//   - no worktree, top-level, git project: cut and attach the first one
+//     (a PR interview stays on the project checkout).
 //   - own worktree, directory gone: cut a fresh one and attach it in its place.
 //   - inherited worktree, directory gone: re-point at the parent's live worktree.
 //   - live worktree: nothing to do.
@@ -61,6 +62,10 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 		return nil
 	}
 	switch {
+	case st.Worktree == nil && st.Interview:
+		// A PR interview reads the branch the project is on; a fresh worktree
+		// cut from the default branch would have nothing to review.
+		return nil
 	case st.Worktree == nil:
 		d.cutFirstWorktree(ctx, id, st.ParentThreadID, hint)
 		return nil
