@@ -2,6 +2,7 @@ package providers
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 
@@ -40,6 +41,9 @@ func (g *GenericDriver) Harness() contracts.Harness { return g.kind }
 func (g *GenericDriver) Binary() string             { return g.binary }
 
 func (g *GenericDriver) BuildInvocation(spec SessionSpec) (CommandSpec, Translator, error) {
+	if spec.Resume && spec.SessionID == "" {
+		return CommandSpec{}, nil, errors.New("resume needs the session id to continue")
+	}
 	cs, err := g.invoke(spec)
 	if err != nil {
 		return CommandSpec{}, nil, err
@@ -69,11 +73,10 @@ func (JSONLineTranslator) Translate(line string) []Event {
 		// corrupts printed tool commands next to other output.
 		return []Event{{Kind: contracts.LogText, Text: line + "\n"}}
 	}
-
 	events := frameEvents(raw)
-	// Claude and opencode stamp the run's session id on the frames they print.
-	// It rides on the frame's first event; a frame with no other output is a
-	// session-only event. The orchestrator keeps only the latest id.
+	// Claude, opencode and pi stamp the run's session id on the frames they
+	// print. It rides on the frame's first event; a frame with no other output
+	// is a session-only event. The orchestrator keeps only the latest id.
 	if id := harnessSessionID(raw); id != "" {
 		if len(events) == 0 {
 			events = []Event{{}}
@@ -84,11 +87,22 @@ func (JSONLineTranslator) Translate(line string) []Event {
 }
 
 // harnessSessionID is the harness's own session id on a frame, when it names one.
+// claude names it on its system/init and result frames, opencode on every event
+// as a ses_ id, and pi in its session header.
 func harnessSessionID(raw map[string]any) string {
-	for _, key := range []string{"session_id", "sessionID"} {
-		if id, ok := raw[key].(string); ok && id != "" {
-			return id
+	switch firstString(raw, "type") {
+	case "system":
+		if firstString(raw, "subtype") == "init" {
+			return firstString(raw, "session_id")
 		}
+		return ""
+	case "result":
+		return firstString(raw, "session_id")
+	case "session":
+		return firstString(raw, "id")
+	}
+	if id := firstString(raw, "sessionID"); strings.HasPrefix(id, "ses_") {
+		return id
 	}
 	return ""
 }

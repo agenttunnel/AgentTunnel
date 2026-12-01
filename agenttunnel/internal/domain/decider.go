@@ -870,8 +870,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if !ok {
 			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, obs.AgentID)
 		}
-		// Every frame of a run repeats its session id; only a new one is an event.
-		if obs.Session == "" || a.HarnessSession == obs.Session {
+		// Every frame of a run repeats its session. Only a new session, or the
+		// same one under a new harness, model or static prompt, is an event.
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
 			return nil, nil
 		}
 		return []contracts.EventPayload{obs}, nil

@@ -589,12 +589,16 @@ type AgentModelObserved struct {
 
 func (AgentModelObserved) eventType() EventType { return EvtAgentModelObserved }
 
-// AgentSessionObserved records the harness's own session id for an agent's
-// latest run, so the run can be resumed in the harness CLI. Harnesses that
-// keep no session (pi, command code) never send one.
+// AgentSessionObserved records the harness session an agent's run reported,
+// with the harness, model and static prompt fingerprint that run used. A later
+// run resumes the session only when all of them still match. Harnesses that
+// keep no session (command code) never send one.
 type AgentSessionObserved struct {
-	AgentID AgentID `json:"agentId"`
-	Session string  `json:"session"`
+	AgentID    AgentID `json:"agentId"`
+	Session    string  `json:"session"`
+	Harness    Harness `json:"harness,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	StaticHash string  `json:"staticHash,omitempty"`
 }
 
 func (AgentSessionObserved) eventType() EventType { return EvtAgentSessionObserved }

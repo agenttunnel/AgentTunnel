@@ -14,7 +14,7 @@ const openCodeText = `{"type":"text","timestamp":1791662168741,"sessionID":"ses_
 const openCodeStepFinish = `{"type":"step_finish","timestamp":1791662168741,"sessionID":"ses_x","part":{"id":"prt_4","reason":"stop","messageID":"msg_1","sessionID":"ses_x","type":"step-finish","tokens":{"total":7906,"input":400,"output":3,"reasoning":15,"cache":{"write":0,"read":7488}},"cost":0}}`
 
 func TestTranslateOpenCodeTextFrame(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(openCodeText)
+	evs := visible(JSONLineTranslator{}.Translate(openCodeText))
 	if len(evs) != 1 {
 		t.Fatalf("want 1 event, got %+v", evs)
 	}
@@ -24,7 +24,7 @@ func TestTranslateOpenCodeTextFrame(t *testing.T) {
 }
 
 func TestTranslateOpenCodeReasoningFrame(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(openCodeReasoning)
+	evs := visible(JSONLineTranslator{}.Translate(openCodeReasoning))
 	if len(evs) != 1 || evs[0].Kind != contracts.LogReasoning {
 		t.Fatalf("got %+v", evs)
 	}
@@ -41,7 +41,7 @@ func TestTranslateOpenCodeStructuralFramesAreDropped(t *testing.T) {
 }
 
 func TestTranslateOpenCodeUsageFromNestedTokens(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(openCodeStepFinish)
+	evs := visible(JSONLineTranslator{}.Translate(openCodeStepFinish))
 	if len(evs) != 1 || evs[0].Kind != contracts.LogUsage || evs[0].Usage == nil {
 		t.Fatalf("got %+v", evs)
 	}

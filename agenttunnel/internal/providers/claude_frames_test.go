@@ -53,7 +53,7 @@ func TestTranslateClaudeToolResult(t *testing.T) {
 }
 
 func TestTranslateClaudeResultUsage(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(claudeResult)
+	evs := visible(JSONLineTranslator{}.Translate(claudeResult))
 	if len(evs) != 1 || evs[0].Kind != contracts.LogUsage || evs[0].Usage == nil {
 		t.Fatalf("got %+v", evs)
 	}

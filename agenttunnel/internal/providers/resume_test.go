@@ -17,8 +17,8 @@ func TestResumeArgv(t *testing.T) {
 		{"claude", contracts.HarnessClaude, "7f3c-9a", []string{"claude", "--resume", "7f3c-9a"}, true},
 		{"codex", contracts.HarnessCodex, "019a2b", []string{"codex", "resume", "019a2b"}, true},
 		{"opencode", contracts.HarnessOpenCode, "ses_1Ab", []string{"opencode", "--session", "ses_1Ab"}, true},
-		// pi runs with --no-session: nothing to resume, even if an id appears.
-		{"pi keeps no session", contracts.HarnessPi, "abc", nil, false},
+		{"pi", contracts.HarnessPi, "0f9c-pi-1", []string{"pi", "--session", "0f9c-pi-1"}, true},
+		{"command code keeps no session", contracts.HarnessCommandCode, "abc", nil, false},
 		{"no session yet", contracts.HarnessClaude, "", nil, false},
 		{"shell metacharacters", contracts.HarnessClaude, "x; rm -rf ~", nil, false},
 	}

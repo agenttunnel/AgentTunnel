@@ -844,7 +844,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 	peerMailbox := o.runner.peerMailboxFor(ctx, t.threadID)
 	roleChoices, disabledRoles := o.runner.roleChoices()
-	prompt := BuildOrchestratorPrompt(OrchestratorPrompt{
+	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
 		Wildcard:          o.runner.experimentalRoles(),
@@ -876,7 +876,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	images := append(append([]providers.ImageInput(nil), t.images...), steeringImages...)
 	harness, _, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
 	if o.runner.registry != nil && o.runner.registry.ImageSupport(harness) != providers.ImagesSupported {
-		prompt += imagesNote(images)
+		prompt.Dynamic += imagesNote(images)
 	}
 
 	text, calls, err := o.runner.runOrchestratorPass(ctx, t.threadID, i, orchID, t.role, prompt, pass, images)

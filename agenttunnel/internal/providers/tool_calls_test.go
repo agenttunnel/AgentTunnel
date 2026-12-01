@@ -257,7 +257,7 @@ func TestOpenCodeEditCarriesDiffAndDuration(t *testing.T) {
 		t.Fatalf("diff = %q", tool.Diff)
 	}
 
-	evs = JSONLineTranslator{}.Translate(openCodeBashTool)
+	evs = visible(JSONLineTranslator{}.Translate(openCodeBashTool))
 	if len(evs) != 2 || evs[0].Tool.ExitCode == nil || *evs[0].Tool.ExitCode != 0 || evs[1].Tool.ID != "c1" {
 		t.Fatalf("bash = %+v", evs)
 	}
