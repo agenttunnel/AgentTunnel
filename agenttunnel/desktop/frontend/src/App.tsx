@@ -129,6 +129,7 @@ import {
   type MessageImageConn,
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
+import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import type { ToolCall } from "./lib/toolCalls";
 import { Composer } from "./components/Composer";
 import {
@@ -234,6 +235,8 @@ export type ThreadState = {
   soloRuntime?: LeadRuntimeView;
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
+  /** The pull or merge request a review opened on; absent for the project's own branch. */
+  reviewUrl?: string;
   messages: Message[] | null;
   mailbox: MailboxMessage[] | null;
   agents: Record<string, Agent> | null;
@@ -2574,6 +2577,19 @@ export default function App() {
     selectThread(created.threadId);
   };
 
+  const refreshThreadList = useLatestCallback(() => {
+    rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
+  });
+
+  /** Points a review thread at a pull or merge request link: the daemon fetches
+   * its head into a worktree of its own. Throws the daemon's reason on failure. */
+  const openReviewLink = async (url: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    await rpc.call("review.open", { threadId: activeId, url });
+    refresh(activeId).catch(() => undefined);
+  };
+
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
   const selectThreadStable = useLatestCallback((id: string) => selectThread(id));
@@ -4213,7 +4229,13 @@ export default function App() {
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
     pendingQuestions === 0;
-  const asideCollapsed = !layout.asideOpen || setupMode;
+  // A thread in review mode has its own screen in place of the chat and tabs,
+  // from the moment its setup is done.
+  const reviewMode =
+    !!thread?.interview &&
+    !!activeId &&
+    ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
+  const asideCollapsed = !layout.asideOpen || setupMode || reviewMode;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
   const soloTint = thread?.soloRuntime ? `solo-identity ${soloHue(thread.id)}` : "";
@@ -4273,7 +4295,7 @@ export default function App() {
       />
 
       <div className="col">
-        <div className="chat-head">
+        <div className="chat-head" hidden={reviewMode}>
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
           <div className="tabs" role="tablist" aria-label="Thread view">
             <div
@@ -4402,7 +4424,7 @@ export default function App() {
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
         {activeId && (
-          <div className="files-center" hidden={tab !== "files"}>
+          <div className="files-center" hidden={tab !== "files" || reviewMode}>
             <FileEditor
               key={activeId}
               rpc={rpcRef.current}
@@ -4413,7 +4435,23 @@ export default function App() {
           </div>
         )}
 
-        {tab === "files" ? null : tab === "chat" ? (
+        {reviewMode && thread && rpcRef.current ? (
+          <ReviewWorkspace
+            key={thread.id}
+            rpc={rpcRef.current}
+            thread={thread}
+            summary={activeSummary}
+            threads={threads}
+            working={running.length > 0 || busy}
+            reply={reply}
+            onSend={(text) => activeId && void sendGroup(activeId, text)}
+            onStop={stopTurnStable}
+            onOpenThread={selectThreadStable}
+            onThreadsChanged={refreshThreadList}
+            onError={setError}
+            lead={<DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />}
+          />
+        ) : tab === "files" ? null : tab === "chat" ? (
           <>
             <div
               className="stream"
@@ -4516,6 +4554,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
+                    openReview={openReviewLink}
                   />
                 </div>
               )}

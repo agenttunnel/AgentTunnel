@@ -35,28 +35,16 @@ const fetchTimeout = 45 * time.Second
 const maxCommits = 60
 
 // Branch reads the branch checked out in workdir as a pull request against
-// the remote default branch. With refresh it fetches that branch first so
-// "main" means the latest main, and tolerates a failed fetch (offline, no
-// credentials) by comparing with the last fetched copy. An error means there is nothing to
-// review: not a repository, no remote default branch, or no changes.
-func Branch(ctx context.Context, workdir string, maxDiffBytes int, refresh bool) (BranchView, error) {
-	var v BranchView
-	branch, err := run(ctx, workdir, "rev-parse", "--abbrev-ref", "HEAD")
+// the remote branch base, or the remote default branch when base is empty. With
+// refresh it fetches that branch first so "main" means the latest main, and
+// tolerates a failed fetch (offline, no credentials) by comparing with the last
+// fetched copy. An error means there is nothing to review: not a repository, no
+// remote base branch, or no changes.
+func Branch(ctx context.Context, workdir, base string, maxDiffBytes int, refresh bool) (BranchView, error) {
+	v, err := resolveBranch(ctx, workdir, base, refresh)
 	if err != nil {
 		return v, err
 	}
-	v.Branch = strings.TrimSpace(branch)
-
-	name := defaultBranch(ctx, workdir)
-	if name == "" {
-		return v, errors.New("origin has no default branch to compare with")
-	}
-	v.Fetched = refresh && fetch(ctx, workdir, name) == nil
-	v.Base = "origin/" + name
-	if _, err := run(ctx, workdir, "rev-parse", "--verify", "--quiet", v.Base); err != nil {
-		return v, fmt.Errorf("%s is not available locally and could not be fetched", v.Base)
-	}
-
 	span := v.Base + "...HEAD"
 	diff, err := run(ctx, workdir, "diff", "--no-color", "--no-ext-diff", span)
 	if err != nil {
@@ -74,6 +62,57 @@ func Branch(ctx context.Context, workdir string, maxDiffBytes int, refresh bool)
 	v.Commits = strings.Split(strings.TrimSpace(log), "\n")
 	if len(v.Commits) == 1 && v.Commits[0] == "" {
 		v.Commits = nil
+	}
+	return v, nil
+}
+
+// maxBranchDiffBytes bounds the diff the review view receives, since every
+// line travels over the socket as an object. Clipped says the cut happened.
+const maxBranchDiffBytes = 2 << 20
+
+// BranchDiff is what the review view shows: the branch in workdir against the
+// merge base with the remote branch base (the default branch when empty), as
+// the same line-addressable diff the review tab renders. It reads what is
+// already fetched and never touches the network. The raw text is dropped: the
+// parsed lines already carry it.
+func BranchDiff(ctx context.Context, workdir, base string) (BranchView, Diff, error) {
+	v, err := resolveBranch(ctx, workdir, base, false)
+	if err != nil {
+		return v, Diff{}, err
+	}
+	out, err := run(ctx, workdir, "diff", "--no-color", "--no-ext-diff", v.Base+"...HEAD")
+	if err != nil {
+		return v, Diff{}, err
+	}
+	if len(out) > maxBranchDiffBytes {
+		out, v.Clipped = clipAtLine(out, maxBranchDiffBytes), true
+	}
+	d := ParseDiff(out)
+	d.Raw = ""
+	return v, d, nil
+}
+
+// resolveBranch names the checked-out branch and the remote ref it is compared
+// with, fetching that ref first when refresh is set.
+func resolveBranch(ctx context.Context, workdir, base string, refresh bool) (BranchView, error) {
+	var v BranchView
+	branch, err := run(ctx, workdir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return v, err
+	}
+	v.Branch = strings.TrimSpace(branch)
+
+	name := strings.TrimPrefix(base, "origin/")
+	if name == "" {
+		name = defaultBranch(ctx, workdir)
+	}
+	if name == "" {
+		return v, errors.New("origin has no default branch to compare with")
+	}
+	v.Fetched = refresh && fetch(ctx, workdir, name) == nil
+	v.Base = "origin/" + name
+	if _, err := run(ctx, workdir, "rev-parse", "--verify", "--quiet", v.Base); err != nil {
+		return v, fmt.Errorf("%s is not available locally and could not be fetched", v.Base)
 	}
 	return v, nil
 }

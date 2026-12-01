@@ -61,7 +61,7 @@ func TestBranchComparesWithFetchedDefaultBranch(t *testing.T) {
 	gitIn(t, other, "commit", "-q", "-m", "main moves")
 	gitIn(t, other, "push", "-q", "origin", "main")
 
-	v, err := Branch(context.Background(), clone, 1<<20, true)
+	v, err := Branch(context.Background(), clone, "", 1<<20, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestBranchWithoutRefreshLeavesBaseAlone(t *testing.T) {
 	writeFile(t, clone, "b.txt", "x\n")
 	gitIn(t, clone, "add", "b.txt")
 	gitIn(t, clone, "commit", "-q", "-m", "add b")
-	v, err := Branch(context.Background(), clone, 1<<20, false)
+	v, err := Branch(context.Background(), clone, "", 1<<20, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestBranchClipsALargeDiffAtALineBoundary(t *testing.T) {
 	writeFile(t, clone, "big.txt", strings.Repeat("line of text\n", 500))
 	gitIn(t, clone, "add", "big.txt")
 	gitIn(t, clone, "commit", "-q", "-m", "big")
-	v, err := Branch(context.Background(), clone, 300, false)
+	v, err := Branch(context.Background(), clone, "", 300, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,10 +115,44 @@ func TestBranchClipsALargeDiffAtALineBoundary(t *testing.T) {
 
 func TestBranchWithNothingToReviewIsAnError(t *testing.T) {
 	_, clone := remoteWithClone(t)
-	if _, err := Branch(context.Background(), clone, 1<<20, false); err == nil || !strings.Contains(err.Error(), "no changes") {
+	if _, err := Branch(context.Background(), clone, "", 1<<20, false); err == nil || !strings.Contains(err.Error(), "no changes") {
 		t.Fatalf("a branch equal to main should say it has no changes, got %v", err)
 	}
-	if _, err := Branch(context.Background(), t.TempDir(), 1<<20, false); err == nil {
+	if _, err := Branch(context.Background(), t.TempDir(), "", 1<<20, false); err == nil {
 		t.Fatal("a directory that is not a repository should fail")
+	}
+}
+
+// A branch is read against the base it was given, not always the default one:
+// a PR targeting "release" holds only what it adds on top of release.
+func TestBranchAndBranchDiffHonourAnExplicitBase(t *testing.T) {
+	_, clone := remoteWithClone(t)
+	gitIn(t, clone, "checkout", "-q", "-b", "release")
+	writeFile(t, clone, "r.txt", "release only\n")
+	gitIn(t, clone, "add", "r.txt")
+	gitIn(t, clone, "commit", "-q", "-m", "release work")
+	gitIn(t, clone, "push", "-q", "-u", "origin", "release")
+	gitIn(t, clone, "checkout", "-q", "-b", "feature")
+	writeFile(t, clone, "b.txt", "feature work\n")
+	gitIn(t, clone, "add", "b.txt")
+	gitIn(t, clone, "commit", "-q", "-m", "add b")
+
+	v, err := Branch(context.Background(), clone, "release", 1<<20, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Base != "origin/release" || strings.Contains(v.Diff, "r.txt") || !strings.Contains(v.Diff, "b.txt") {
+		t.Fatalf("view = %+v", v)
+	}
+
+	view, diff, err := BranchDiff(context.Background(), clone, "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Base != "origin/release" || len(diff.Files) != 1 || diff.Files[0].Path != "b.txt" || diff.Files[0].Additions != 1 {
+		t.Fatalf("view = %+v diff = %+v", view, diff)
+	}
+	if _, _, err := BranchDiff(context.Background(), clone, "nope"); err == nil {
+		t.Fatal("an unknown base should fail")
 	}
 }

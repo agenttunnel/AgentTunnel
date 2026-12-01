@@ -443,8 +443,12 @@ func (SoloRuntimeSet) eventType() EventType { return EvtSoloRuntimeSet }
 // InterviewSet turns a solo thread's PR interview on or off. In an interview
 // the agent speaks as the pull request: its first turn ingests the branch
 // against the latest origin default branch, later turns answer questions about it.
+//
+// URL is the pull or merge request the thread was opened on, empty when it
+// reviews the branch the project is on.
 type InterviewSet struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url,omitempty"`
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }

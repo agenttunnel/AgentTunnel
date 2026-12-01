@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
@@ -93,6 +94,12 @@ func TestInterviewIngestsThenAnswers(t *testing.T) {
 	if !strings.Contains(prompts[0], "## Ingestion") || !strings.Contains(prompts[0], "```mermaid") {
 		t.Fatalf("first turn should ingest and ask for diagrams:\n%s", prompts[0])
 	}
+	if !strings.Contains(prompts[0], "```findings") || !strings.Contains(prompts[1], "```findings") {
+		t.Fatalf("every interview pass should say how to report findings:\n%s", prompts[1])
+	}
+	if strings.Contains(prompts[0], `tool subthread --task`) {
+		t.Fatalf("an interview on the project checkout has no worktree of its own to hand to a subthread:\n%s", prompts[0])
+	}
 	if strings.Contains(prompts[1], "## Ingestion") {
 		t.Fatalf("second turn should not ingest again:\n%s", prompts[1])
 	}
@@ -137,3 +144,16 @@ func TestInterviewWithNoChangesFailsTheTurn(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// An interview offers the subthread tool only while the thread may use it.
+func TestInterviewSubthreadOffer(t *testing.T) {
+	view := gitdiff.BranchView{Branch: "pr", Base: "origin/release", Diff: "+x\n", Stat: "a | 1 +"}
+	with := BuildInterviewPrompt(view, false, "", "q", nil, true)
+	without := BuildInterviewPrompt(view, false, "", "q", nil, false)
+	if !strings.Contains(with, "tool subthread --task") || !strings.Contains(with, "Never start one unasked") {
+		t.Fatalf("subthreads offered, prompt:\n%s", with)
+	}
+	if strings.Contains(without, "subthread") {
+		t.Fatalf("subthreads not offered, prompt:\n%s", without)
+	}
+}

@@ -230,3 +230,39 @@ func TestInterviewNeedsSoloAndFollowsIt(t *testing.T) {
 		t.Fatal("clearing solo mode should end the interview")
 	}
 }
+
+// An interview remembers the request it was opened on, and forgets it when the
+// interview ends.
+func TestInterviewKeepsItsPullRequestLink(t *testing.T) {
+	s := NewThreadState("t1")
+	s.Exists = true
+	apply := func(evs []contracts.EventPayload, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range evs {
+			if err := Project(s, contracts.Event{Payload: ev}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	apply(setSoloRuntime(s, contracts.LeadRuntime{Harness: contracts.HarnessClaude}))
+	on := true
+	apply(Decide(contracts.Command{Type: contracts.CmdInterviewSet, ThreadID: "t1", Interview: &on, ReviewURL: "https://github.com/o/r/pull/7"}, s))
+	if s.ReviewURL != "https://github.com/o/r/pull/7" || s.Clone().ReviewURL != s.ReviewURL {
+		t.Fatalf("review url = %q", s.ReviewURL)
+	}
+	if s.ReviewBase() != "" {
+		t.Fatal("without a worktree the interview compares with the default branch")
+	}
+	s.Worktree = &contracts.WorktreeRef{Path: "/w", Branch: "agenttunnel/r-7", Base: "release"}
+	if s.ReviewBase() != "release" {
+		t.Fatalf("base = %q, want the branch the worktree lands on", s.ReviewBase())
+	}
+
+	apply(setInterview(s, false))
+	if s.ReviewURL != "" {
+		t.Fatalf("review url = %q after the interview ended", s.ReviewURL)
+	}
+}
