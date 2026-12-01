@@ -296,9 +296,11 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 	b.WriteString(askHelp)
 	if in.Subthreads && !in.Final {
 		b.WriteString("\n\n## Subthreads\n")
-		b.WriteString("Start a subthread only for work that is genuinely unrelated to this thread's plan and better kept in its own context. ")
-		b.WriteString("It runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
-		b.WriteString("Related work belongs in dispatched tasks, not a subthread. A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
+		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")
+		b.WriteString("When the work is viable as a separate thread, prefer a subthread so this thread's context stays on the plan. ")
+		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
+		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
+		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
 	}
 	if strings.TrimSpace(runtimeChoices) != "" && !in.Final {
