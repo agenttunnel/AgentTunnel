@@ -692,3 +692,30 @@ func TestRecutWritesOneReplaceEventAndNoDetach(t *testing.T) {
 		t.Fatalf("recut wrote %d detach and %d replace events, want 0 and 1", detached, replaced)
 	}
 }
+
+// A PR interview reads the branch the project is on, so its first turn cuts
+// no worktree: one cut from the default branch would have nothing to review.
+func TestInterviewThreadStaysOnTheProjectCheckout(t *testing.T) {
+	f := newWorktreeFixture(t)
+	out := f.mustCall("thread.open", map[string]any{"dir": f.repo})
+	id := out.(map[string]any)["threadId"].(contracts.ThreadID)
+
+	if _, err := f.call("thread.setInterview", map[string]any{"threadId": id, "enabled": true}); err == nil {
+		t.Fatal("interview should need solo mode first")
+	}
+	f.mustCall("thread.setSolo", map[string]any{"threadId": id, "harness": "claude"})
+	f.mustCall("thread.setInterview", map[string]any{"threadId": id, "enabled": true})
+	if !f.state(id).Interview {
+		t.Fatal("thread.setInterview did not turn the interview on")
+	}
+
+	if err := f.disp.ensureWorktree(f.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.state(id); st.Worktree != nil {
+		t.Fatalf("interview thread got a worktree: %+v", st.Worktree)
+	}
+	if f.exists(worktree.Dir(f.repo)) {
+		t.Fatal("interview thread created a worktree directory")
+	}
+}

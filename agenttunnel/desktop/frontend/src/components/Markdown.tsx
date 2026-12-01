@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "../lib/clipboard";
+import { MermaidDiagram } from "./MermaidDiagram";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -38,15 +39,31 @@ function hastText(n: HastNode | undefined): string {
   return (n.children ?? []).map(hastText).join("");
 }
 
-/** A fenced block: language label and copy button over a scrolling body. The
- * label reads the fence's hint; unlabeled blocks show only the button. */
-function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
-  const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
+/** The `code` element of a fenced block, and the language its fence names. */
+function fenceOf(node: HastNode | undefined) {
+  const code = node?.children?.find((c) => c.type === "element");
   const cls = code?.properties?.className;
   const lang = (Array.isArray(cls) ? cls : [])
     .map(String)
     .find((c) => c.startsWith("language-"))
     ?.slice("language-".length);
+  return { code, lang };
+}
+
+/** A fenced block: ```mermaid fences draw as diagrams, every other block is a
+ * code block. */
+function Fence(props: ComponentProps<"pre"> & ExtraProps) {
+  const { code, lang } = fenceOf(props.node as HastNode | undefined);
+  if (lang === "mermaid") {
+    return <MermaidDiagram source={hastText(code)} fallback={<CodeBlock {...props} />} />;
+  }
+  return <CodeBlock {...props} />;
+}
+
+/** Language label and copy button over a scrolling body. The label reads the
+ * fence's hint; unlabeled blocks show only the button. */
+function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
+  const { code, lang } = fenceOf(node as HastNode | undefined);
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -75,7 +92,7 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
 }
 
 const components: Components = {
-  pre: CodeBlock,
+  pre: Fence,
   table({ children }: ComponentProps<"table"> & ExtraProps) {
     return (
       <div className="md-table-wrap">

@@ -507,6 +507,11 @@ type (
 		Model    string             `json:"model,omitempty"`
 		Variant  string             `json:"variant,omitempty"`
 	}
+	// setInterviewParams turns a solo thread's PR interview on or off.
+	setInterviewParams struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Enabled  bool               `json:"enabled"`
+	}
 	setRoleRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Role     string             `json:"role"`
@@ -1869,6 +1874,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			SoloRuntime: &contracts.SoloRuntimeSet{
 				Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
 			},
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.setInterview":
+		var p setInterviewParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: p.ThreadID, Interview: &p.Enabled,
 		}); err != nil {
 			return nil, err
 		}

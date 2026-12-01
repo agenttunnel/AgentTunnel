@@ -228,6 +228,8 @@ export type ThreadState = {
   leadRuntimes?: LeadRuntimeView[];
   /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
   soloRuntime?: LeadRuntimeView;
+  /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
+  interview?: boolean;
   messages: Message[] | null;
   mailbox: MailboxMessage[] | null;
   agents: Record<string, Agent> | null;
@@ -502,6 +504,10 @@ const WORKTREE_SCAN_KEY = "at.worktreeScan";
  * any agent existed). */
 const DETACHED_START_GRACE_MS = 60_000;
 /** Playful verbs for the setup view's Start button. */
+/** The first message of a PR interview: the daemon reads the branch, and the
+ * agent ingests it and writes the summary and diagrams. */
+const INTERVIEW_OPENER = "Take in this PR, then walk me through it.";
+
 const START_VERBS = [
   "Brewing",
   "Noodling",
@@ -2813,6 +2819,19 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Turns the PR interview on or off. It needs solo mode, and ending solo
+   * mode ends it. */
+  const setInterview = async (enabled: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Stops the turn running on the active thread, if any. */
   const stopTurn = async () => {
     const rpc = rpcRef.current;
@@ -4395,14 +4414,19 @@ export default function App() {
                     threadTitle={threadTitle}
                     schedule={scheduleThread}
                     unschedule={unscheduleThread}
-                    onStart={() => setSetupReadyId(activeId)}
-                    startLabel={`Start ${startVerb}...`}
+                    onStart={() => {
+                      setSetupReadyId(activeId);
+                      // A PR interview opens by ingesting the PR, before any question.
+                      if (activeId && thread.interview) void sendGroup(activeId, INTERVIEW_OPENER);
+                    }}
+                    startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
+                    setInterview={setInterview}
                   />
                 </div>
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
-                <EmptyChat solo={!!thread.soloRuntime} onStarter={pickStarter} />
+                <EmptyChat solo={!!thread.soloRuntime} interview={!!thread.interview} onStarter={pickStarter} />
               )}
               <MessageActionsContext.Provider value={messageActions}>
                 <MessageImageContext.Provider value={messageImages}>

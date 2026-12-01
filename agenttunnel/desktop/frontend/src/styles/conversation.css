@@ -231,6 +231,26 @@
   white-space: pre;
 }
 
+/* A mermaid diagram: scrolls sideways rather than shrinking past legibility. */
+.md-diagram {
+  margin: 0 0 10px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--bg);
+  overflow-x: auto;
+}
+.md-diagram svg {
+  display: block;
+  margin: 0 auto;
+  max-width: none;
+  height: auto;
+}
+.md-diagram-pending {
+  color: var(--faint);
+  font-size: 12px;
+}
+
 /* --- running turn ---------------------------------------------------------- */
 .activity.agents {
   height: min(46vh, 520px);
