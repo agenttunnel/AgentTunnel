@@ -547,7 +547,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	defer done()
 	// The turn-start gate runs before any agent: the thread's worktree must exist
 	// (cut on the first turn, restored if it vanished) or the turn does not run.
-	if err := d.ensureWorktree(ctx, threadID); err != nil {
+	if err := d.ensureWorktree(ctx, threadID, text); err != nil {
 		return nil, err
 	}
 	// Attachment files resolve before the turn is recorded: a message that
@@ -660,7 +660,7 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 	}
 	go func() {
 		defer done()
-		if err := d.ensureWorktree(base, threadID); err != nil {
+		if err := d.ensureWorktree(base, threadID, text); err != nil {
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
 			return
 		}

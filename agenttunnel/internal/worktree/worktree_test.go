@@ -315,3 +315,19 @@ func TestListKeepsGitOrderWithMoreWorktreesThanWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestSlugNamesFromWholeWords(t *testing.T) {
+	long := "Fix the peer mailbox so lead messages are never dropped when a subagent restarts"
+	cases := map[string]string{
+		"Fix the login bug!": "fix-the-login-bug",
+		"  ":                 "thread",
+		"数据":                 "thread",
+		long:                 "fix-the-peer-mailbox-so-lead-messages",
+		"supercalifragilisticexpialidocious-and-then-some-more-words-here": "supercalifragilisticexpialidocious-and",
+	}
+	for in, want := range cases {
+		if got := slug(in); got != want {
+			t.Errorf("slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
