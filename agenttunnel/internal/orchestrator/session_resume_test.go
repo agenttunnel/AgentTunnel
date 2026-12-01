@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,14 @@ func (rec *specRecorder) add(spec providers.SessionSpec) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	rec.specs = append(rec.specs, spec)
+}
+
+// all returns a snapshot of every spec recorded so far. Detached title
+// generation can still spawn after a turn returns, so reads must take the lock.
+func (rec *specRecorder) all() []providers.SessionSpec {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return slices.Clone(rec.specs)
 }
 
 // leads returns the lead's pass runs in order. Title sessions also run as the
@@ -268,7 +277,7 @@ printf '{"type":"text","text":"report-0"}\n'`), nil
 		t.Fatalf("run turn: %v", err)
 	}
 	var revived []providers.SessionSpec
-	for _, s := range rec.specs {
+	for _, s := range rec.all() {
 		if s.Role != contracts.RoleOrchestrator && strings.Contains(s.Prompt, question) {
 			revived = append(revived, s)
 		}
