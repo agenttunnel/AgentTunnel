@@ -17,6 +17,9 @@ type Event struct {
 	// Model is the model the harness reports it ran, when a frame names one.
 	// A Model-only event has no Kind and no log line.
 	Model string `json:"model,omitempty"`
+	// SessionID is the harness's own session id, captured from a frame that
+	// names it. A SessionID-only event has no Kind and no log line.
+	SessionID string `json:"sessionID,omitempty"`
 }
 
 // ImageInput is one image a harness should see, as a process-readable file
@@ -51,6 +54,26 @@ type SessionSpec struct {
 	// run `"$AT_TOOL" tool steering` (Env must carry the tool environment). A
 	// harness without a seam ignores it, and its steering waits for the next pass.
 	ToolSteering bool `json:"toolSteering,omitempty"`
+	// SessionID names the harness session this run belongs to. With Resume
+	// it is a prior session to continue. Without Resume it asks for a NEW
+	// session with that id, where the harness lets the caller choose one
+	// (claude needs a UUID). Empty means a plain new session.
+	SessionID string `json:"sessionID,omitempty"`
+	// Resume continues the session named by SessionID. It requires SessionID.
+	Resume bool `json:"resume,omitempty"`
+	// SystemPrompt is static role and tool text. A harness with a system-prompt
+	// channel takes it there; the others get it prepended to the prompt text,
+	// so it sits at the front of every turn's prefix.
+	SystemPrompt string `json:"systemPrompt,omitempty"`
+}
+
+// promptText is the prompt argv carries for a harness without a system-prompt
+// channel: the static SystemPrompt first, then the turn's prompt.
+func (s SessionSpec) promptText() string {
+	if s.SystemPrompt == "" {
+		return s.Prompt
+	}
+	return s.SystemPrompt + "\n\n" + s.Prompt
 }
 
 // Adapter is the per-provider runtime contract. Implementations translate a
@@ -79,6 +102,10 @@ type CommandSpec struct {
 	// Env is added to the child's environment, after the spec's own. A driver
 	// uses it for config that only a file-less harness flag cannot carry.
 	Env []string
+	// Cleanup releases what the invocation wrote to disk (a temp prompt file).
+	// The process adapter calls it once the child has exited, before the stream
+	// closes, or at once when the start fails. Nil when nothing was written.
+	Cleanup func()
 }
 
 // ImageSupport is the tri-state verdict on a driver's image input.

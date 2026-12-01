@@ -165,7 +165,7 @@ func TestCodexMessagesAndUsage(t *testing.T) {
 	if evs := (CodexTranslator{}).Translate(codexTurnFailed); len(evs) != 1 || evs[0].Kind != contracts.LogError {
 		t.Fatalf("turn failed = %+v", evs)
 	}
-	for _, structural := range []string{`{"type":"thread.started","thread_id":"x"}`, `{"type":"turn.started"}`} {
+	for _, structural := range []string{`{"type":"turn.started"}`} {
 		if evs := (CodexTranslator{}).Translate(structural); len(evs) != 0 {
 			t.Fatalf("%s = %+v", structural, evs)
 		}
@@ -258,7 +258,7 @@ func TestOpenCodeEditCarriesDiffAndDuration(t *testing.T) {
 		t.Fatalf("diff = %q", tool.Diff)
 	}
 
-	evs = JSONLineTranslator{}.Translate(openCodeBashTool)
+	evs = visible(JSONLineTranslator{}.Translate(openCodeBashTool))
 	if len(evs) != 2 || evs[0].Tool.ExitCode == nil || *evs[0].Tool.ExitCode != 0 || evs[1].Tool.ID != "c1" {
 		t.Fatalf("bash = %+v", evs)
 	}

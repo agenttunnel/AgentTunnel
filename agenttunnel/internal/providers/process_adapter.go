@@ -80,6 +80,15 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 	if err != nil {
 		return err
 	}
+	// The invocation's files outlive a failed start only if nothing removes
+	// them, so release them on every early return. Once the goroutines below
+	// own the run, the wait goroutine releases them after the child exits.
+	launched := false
+	defer func() {
+		if !launched && inv.Cleanup != nil {
+			inv.Cleanup()
+		}
+	}()
 	cmd := exec.CommandContext(ctx, inv.Binary, inv.Args...)
 	setProcessGroup(cmd)
 	// Context cancellation must reap the whole process group, or an orphaned
@@ -178,8 +187,12 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 		} else if err != nil {
 			p.emit(Event{Kind: contracts.LogError, Text: err.Error()})
 		}
+		if inv.Cleanup != nil {
+			inv.Cleanup()
+		}
 		p.finish(err)
 	}()
+	launched = true
 	return nil
 }
 

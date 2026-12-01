@@ -40,7 +40,12 @@ func (CodexTranslator) Translate(line string) []Event {
 		return singleText(contracts.LogError, firstString(errObj, "message"))
 	case "error":
 		return singleText(contracts.LogError, firstString(raw, "message"))
-	case "thread.started", "turn.started":
+	case "thread.started":
+		if id := firstString(raw, "thread_id"); id != "" {
+			return []Event{{SessionID: id}}
+		}
+		return nil
+	case "turn.started":
 		return nil
 	}
 	return JSONLineTranslator{}.Translate(line)

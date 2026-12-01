@@ -2,6 +2,7 @@ package providers
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 
@@ -40,6 +41,9 @@ func (g *GenericDriver) Harness() contracts.Harness { return g.kind }
 func (g *GenericDriver) Binary() string             { return g.binary }
 
 func (g *GenericDriver) BuildInvocation(spec SessionSpec) (CommandSpec, Translator, error) {
+	if spec.Resume && spec.SessionID == "" {
+		return CommandSpec{}, nil, errors.New("resume needs the session id to continue")
+	}
 	cs, err := g.invoke(spec)
 	if err != nil {
 		return CommandSpec{}, nil, err
@@ -69,7 +73,37 @@ func (JSONLineTranslator) Translate(line string) []Event {
 		// corrupts printed tool commands next to other output.
 		return []Event{{Kind: contracts.LogText, Text: line + "\n"}}
 	}
+	evs := translateFrame(raw)
+	if id := sessionIDOf(raw); id != "" {
+		evs = append(evs, Event{SessionID: id})
+	}
+	return evs
+}
 
+// sessionIDOf reads the harness session id a frame names, if any. claude names
+// it on its system/init and result frames, opencode on every event as a ses_
+// id, and pi in its session header.
+func sessionIDOf(raw map[string]any) string {
+	switch firstString(raw, "type") {
+	case "system":
+		if firstString(raw, "subtype") == "init" {
+			return firstString(raw, "session_id")
+		}
+		return ""
+	case "result":
+		return firstString(raw, "session_id")
+	case "session":
+		return firstString(raw, "id")
+	}
+	if id := firstString(raw, "sessionID"); strings.HasPrefix(id, "ses_") {
+		return id
+	}
+	return ""
+}
+
+// translateFrame maps one decoded frame to its visible events. The session id
+// is read separately, by sessionIDOf.
+func translateFrame(raw map[string]any) []Event {
 	scope := raw
 	if part, ok := raw["part"].(map[string]any); ok {
 		scope = part

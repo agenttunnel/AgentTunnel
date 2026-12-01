@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 
@@ -66,6 +67,11 @@ func openCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
 	}
+	// --session continues a session, or creates one under that id when it does
+	// not exist, so it serves both a resume and a chosen-id first run.
+	if spec.SessionID != "" {
+		args = append(args, "--session", spec.SessionID)
+	}
 	args = append(args, "--auto", "--format", "json", "--thinking")
 	if spec.Variant != "" {
 		args = append(args, "--variant", spec.Variant)
@@ -74,7 +80,7 @@ func openCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 	for _, img := range spec.Images {
 		args = append(args, "--file", img.Path)
 	}
-	args = append(args, spec.Prompt)
+	args = append(args, spec.promptText())
 	if spec.ToolSteering {
 		env, err := openCodeSteeringEnv()
 		if err != nil {
@@ -101,6 +107,9 @@ func openCodeSteeringEnv() ([]string, error) {
 	return []string{"OPENCODE_CONFIG_CONTENT=" + string(content)}, nil
 }
 
+// claudeSessionID is the shape claude requires for --session-id.
+var claudeSessionID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 func claudeInvocation(spec SessionSpec) (CommandSpec, error) {
 	// Claude only reports token usage and cost in its JSON output, and
 	// stream-json requires --verbose in print mode.
@@ -108,22 +117,66 @@ func claudeInvocation(spec SessionSpec) (CommandSpec, error) {
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
+	switch {
+	case spec.Resume:
+		args = append(args, "--resume", spec.SessionID)
+	case spec.SessionID != "":
+		if !claudeSessionID.MatchString(spec.SessionID) {
+			return CommandSpec{}, fmt.Errorf("claude session id %q is not a UUID", spec.SessionID)
+		}
+		args = append(args, "--session-id", spec.SessionID)
+	}
+	// Resumed runs pass the permission flag again: a resume starts a new
+	// process, and the new process gets no permissions from the old one.
 	args = append(args, "--dangerously-skip-permissions")
 	if spec.ToolSteering {
 		args = append(args, "--settings", claudeSteeringSettings())
 	}
-	if len(spec.Images) == 0 {
-		args = append(args, spec.Prompt)
-		return CommandSpec{Binary: "claude", Args: args, PromptVia: "arg"}, nil
-	}
 	// Print mode has no image flag: images ride a stream-json user message
 	// on stdin, as base64 content blocks alongside the text.
-	args = append(args, "--input-format", "stream-json")
-	frames, err := claudeInputFrames(spec)
-	if err != nil {
-		return CommandSpec{}, err
+	var frames []string
+	if len(spec.Images) > 0 {
+		args = append(args, "--input-format", "stream-json")
+		var err error
+		if frames, err = claudeInputFrames(spec); err != nil {
+			return CommandSpec{}, err
+		}
 	}
-	return CommandSpec{Binary: "claude", Args: args, PromptVia: "arg", StdinJSONFrames: frames}, nil
+	cs := CommandSpec{Binary: "claude", PromptVia: "arg", StdinJSONFrames: frames}
+	if spec.SystemPrompt != "" {
+		path, cleanup, err := writeSystemPromptFile(spec.SystemPrompt)
+		if err != nil {
+			return CommandSpec{}, err
+		}
+		args = append(args, "--append-system-prompt-file", path)
+		cs.Cleanup = cleanup
+	}
+	if len(frames) == 0 {
+		args = append(args, spec.Prompt)
+	}
+	cs.Args = args
+	return cs, nil
+}
+
+// writeSystemPromptFile puts static role text in a temp file for claude's
+// --append-system-prompt-file. The returned cleanup removes it.
+func writeSystemPromptFile(text string) (string, func(), error) {
+	f, err := os.CreateTemp("", "agenttunnel-system-prompt-*.md")
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+	if _, err := f.WriteString(text); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return path, cleanup, nil
 }
 
 // toolSteeringCommand runs after each tool call. The daemon answers with the
@@ -195,7 +248,14 @@ func codexInvocation(spec SessionSpec) (CommandSpec, error) {
 	// --json streams items (messages, commands, file changes) and the turn's
 	// usage as JSONL; the plain mode prints prose only. A Codex too old to
 	// have --json runs plain: CodexTranslator reads prose lines as text.
+	// A resume is `exec resume <id>`. It takes fewer flags than exec (no
+	// --sandbox), so the sandbox and approval bypass ride the config and
+	// approval flags it does accept. codex cannot choose a session id on a
+	// first run, so SessionID only matters on a resume.
 	args := []string{"exec"}
+	if spec.Resume {
+		args = append(args, "resume")
+	}
 	if codexSupportsJSON() {
 		args = append(args, "--json")
 	}
@@ -213,7 +273,10 @@ func codexInvocation(spec SessionSpec) (CommandSpec, error) {
 	for _, img := range spec.Images {
 		args = append(args, "--image", img.Path)
 	}
-	args = append(args, spec.Prompt)
+	if spec.Resume {
+		args = append(args, spec.SessionID)
+	}
+	args = append(args, spec.promptText())
 	return CommandSpec{Binary: "codex", Args: args, PromptVia: "arg"}, nil
 }
 
@@ -262,11 +325,19 @@ func codexSteeringArgs(trustFlag bool) []string {
 func piInvocation(spec SessionSpec) (CommandSpec, error) {
 	// Pi has no image flag; @path mentions in the prompt are its attachment
 	// mechanism ("pi @image.png \"what is this?\"" per its own examples).
-	prompt := spec.Prompt
+	prompt := spec.promptText()
 	for _, img := range spec.Images {
 		prompt += " @" + img.Path
 	}
-	args := []string{"--mode", "json", "-p", prompt, "--no-session"}
+	// The run keeps its session on disk (no --no-session), so its session
+	// header carries an id the next turn can resume with --session.
+	args := []string{"--mode", "json", "-p", prompt}
+	switch {
+	case spec.Resume:
+		args = append(args, "--session", spec.SessionID)
+	case spec.SessionID != "":
+		args = append(args, "--session-id", spec.SessionID)
+	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
@@ -289,7 +360,7 @@ func commandCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 	// --print takes its query as the next argument, so the prompt must follow
 	// it directly; a trailing positional is not read as the query. Headless
 	// mode blocks writes and shell commands unless --yolo is set.
-	args := []string{"-p", spec.Prompt, "--yolo", "--output-format", "json"}
+	args := []string{"-p", spec.promptText(), "--yolo", "--output-format", "json"}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
