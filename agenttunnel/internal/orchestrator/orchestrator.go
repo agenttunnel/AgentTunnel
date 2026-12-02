@@ -822,11 +822,14 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	// Calls that arrived while the previous wave ran — a subagent proposing a
 	// spawn, a late note, a printed peer message — fold in before the prompt is
 	// built so the lead sees them this pass rather than the next.
-	var carried []contracts.DispatchTask
-	if !t.final {
-		t.mu.Lock()
-		carried = o.toolTasks(ctx, t.threadID, orchID, nil, nil)
-		t.mu.Unlock()
+	// The closing pass drains too — notes and messages from the last wave belong
+	// in its prompt — but it dispatches nothing.
+	t.mu.Lock()
+	carried := o.toolTasks(ctx, t.threadID, orchID, nil, nil)
+	t.mu.Unlock()
+	if t.final {
+		o.refuseClosingDispatches(t.threadID, orchID, carried)
+		carried = nil
 	}
 	inherited, _ := o.runner.inherited.Render()
 	state, err := o.runner.engine.State(ctx, t.threadID)
@@ -855,7 +858,8 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		Shared:            o.runner.notebookFor(t.threadID).Render(),
 		Roster:            o.runner.Roster(state),
 		Final:             t.final,
-		PendingSpawns:     renderPendingSpawns(state, o.runner.spawns.list(t.threadID)),
+		Tasks:             renderTasks(state),
+		PendingSpawns:     pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
 		Subthreads:        subthreadsOffered(state),
@@ -885,6 +889,12 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 
 	if t.final {
+		// What the closing pass wrote through the tool still lands (a note, a
+		// message); anything it tried to dispatch is refused.
+		t.mu.Lock()
+		late := o.toolTasks(ctx, t.threadID, orchID, nil, nil)
+		t.mu.Unlock()
+		o.refuseClosingDispatches(t.threadID, orchID, late)
 		return text, nil, nil
 	}
 	tasks, err := o.settlePass(ctx, t, orchID, calls, carried)
@@ -898,6 +908,37 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		return "", nil, err
 	}
 	return text, tasks, nil
+}
+
+// pendingForPass renders the spawn requests a pass must decide. The closing
+// pass decides nothing, so it is shown none; the turn's outcome note still
+// reports requests nobody decided.
+func pendingForPass(t turn, state *domain.ThreadState, reqs []spawnRequest) string {
+	if t.final {
+		return ""
+	}
+	return renderPendingSpawns(state, reqs)
+}
+
+// refuseClosingDispatches tells the lead why work it printed in the closing
+// pass did not run.
+func (o *Orchestrator) refuseClosingDispatches(threadID contracts.ThreadID, lead contracts.AgentID, tasks []contracts.DispatchTask) {
+	for _, task := range tasks {
+		o.refuseDispatch(threadID, lead, fmt.Sprintf("dispatch refused: %q was printed in the closing pass, which cannot dispatch", task.Name))
+	}
+}
+
+// renderTasks lists the thread's agreed task list for the lead's prompt, so the
+// plan it recorded with task-create survives a fresh process. "" when empty.
+func renderTasks(state *domain.ThreadState) string {
+	if len(state.Tasks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, task := range state.Tasks {
+		fmt.Fprintf(&b, "- [%s] %s: %s\n", task.Status, task.Name, clip(task.Title, rosterTaskBytes))
+	}
+	return b.String()
 }
 
 // settlePass turns a pass's tool calls into dispatch tasks and registers them
