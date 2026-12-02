@@ -1396,10 +1396,7 @@ func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, a
 	r.ledger.Record(agent, role, orchestrator, u)
 
 	// Stamp the spend with the turn it belongs to, so usage can be read per turn.
-	turn := 0
-	if st, err := r.engine.State(ctx, threadID); err == nil {
-		turn = st.Turn
-	}
+	turn, _ := r.engine.Turn(ctx, threadID)
 
 	_ = r.engine.Dispatch(ctx, contracts.Command{
 		ID:       r.nextID(),
