@@ -92,6 +92,13 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 <kbd>Option</kbd>/<kbd>Alt</kbd>+<kbd>Tab</kbd> opens All threads;
                 press <kbd>Tab</kbd> again to step through the list.
               </li>
+              <li>
+                Drag a thread from the sidebar onto the view to split it on the nearest edge.
+                <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>\</kbd> splits the view right and{" "}
+                <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> splits it down;
+                <code>/split</code> does the same. Click a pane to focus it; its thread is the
+                one the composer writes to.
+              </li>
             </ul>
           </section>
 

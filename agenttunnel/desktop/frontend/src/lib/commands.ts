@@ -33,6 +33,9 @@ export type SlashActions<P extends string> = {
   saveDefaults: () => void;
   toggleCompact: () => void;
   toggleVimKeys: () => void;
+  /** Splits the focused pane; the new pane shows the same thread. */
+  splitPane: (side: "right" | "bottom") => void;
+  closePane: () => void;
 };
 
 const CENTER_TABS: { tab: CenterTab; description: string }[] = [
@@ -75,6 +78,13 @@ export function buildCommands<P extends string>(a: SlashActions<P>): SlashComman
       description: "Hide the side panes and top bar for a clean composer",
       run: () => a.toggleCompact(),
     },
+    {
+      name: "split",
+      description: "Split this view into two panes: right (default) or down",
+      args: "right|down",
+      run: (arg) => a.splitPane(arg.trim() === "down" ? "bottom" : "right"),
+    },
+    { name: "close-pane", description: "Close the focused pane; the other panes keep their threads", run: () => a.closePane() },
     { name: "vim", description: "Turn Vimium-style keys on or off (f hints, j/k scroll, g/G)", run: () => a.toggleVimKeys() },
     { name: "defaults", description: "Save this view as the default for new threads", run: () => a.saveDefaults() },
     { name: "settings", description: "Open settings", run: () => a.openSettings() },
