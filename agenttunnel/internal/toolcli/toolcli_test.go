@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
@@ -234,5 +235,17 @@ func TestToolDispatchBriefCLI(t *testing.T) {
 	if got.Kind != toolbox.KindDispatch || got.Role != contracts.RoleWildcard || got.Name != "counter" ||
 		got.Task != "count the files" || got.Brief != brief {
 		t.Fatalf("queued call = %+v", got)
+	}
+}
+
+// --depends-on takes "a, b": the space after the comma is not part of b's name.
+func TestToolDispatchTrimsDependsOn(t *testing.T) {
+	_, runner := newCLIServer(t)
+	if code := Run([]string{"dispatch", "--name", "docs", "--task", "write docs", "--depends-on", "api, tests ,"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	calls := runner.DrainTools("t1")
+	if len(calls) != 1 || strings.Join(calls[0].DependsOn, "|") != "api|tests" {
+		t.Fatalf("queued calls = %+v, want dependsOn api|tests", calls)
 	}
 }

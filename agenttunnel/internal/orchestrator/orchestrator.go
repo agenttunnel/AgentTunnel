@@ -142,7 +142,7 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 					o.refuseDispatch(threadID, call.AgentID, "dispatch refused: role \"wildcard\" needs --brief")
 					continue
 				}
-				if task, ok := o.dispatchTask(owner, call, taken); ok {
+				if task, ok := o.dispatchTask(owner, call, taken, func(n string) bool { return names[n] }); ok {
 					names[task.Name] = true
 					tasks = append(tasks, task)
 				}
@@ -206,8 +206,10 @@ func (o *Orchestrator) refuseDispatch(threadID contracts.ThreadID, agentID contr
 
 // dispatchTask converts one lead dispatch or spawn call into a task, skipping
 // empty ones. An unnamed dispatch gets a docker-style name that `taken` reports
-// as unused; a named one keeps the lead's name, which dependencies refer to.
-func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken func(string) bool) (contracts.DispatchTask, bool) {
+// as unused; a named one keeps the lead's name, which dependencies refer to. A
+// name the batch already holds gets a numeric suffix: wave bookkeeping is
+// keyed by name, so two tasks under one name would read as one.
+func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken, inBatch func(string) bool) (contracts.DispatchTask, bool) {
 	if strings.TrimSpace(call.Task) == "" {
 		return contracts.DispatchTask{}, false
 	}
@@ -218,7 +220,11 @@ func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Cal
 	if name == "" {
 		name = generateAgentName(fmt.Sprintf("agent-%d", seq), taken)
 	} else {
-		name = safeName(name)
+		base := safeName(name)
+		name = base
+		for i := 2; inBatch(name); i++ {
+			name = fmt.Sprintf("%s-%d", base, i)
+		}
 	}
 	role := call.Role
 	if role == "" {
@@ -812,11 +818,30 @@ func (o *Orchestrator) runLeadRound(ctx context.Context, t turn, pass int, steer
 			first = err
 		}
 	}
-	return passes, first
+	// The leads' tasks run as one batch once every pass has spoken, so a task
+	// can depend on a peer lead's task: separate batches would each see the
+	// other's agents as pending and cancel the dependent.
+	var all []contracts.DispatchTask
+	for _, p := range passes {
+		all = append(all, p.tasks...)
+	}
+	if first != nil {
+		// Registered but never started: do not leave them pending.
+		for _, task := range all {
+			o.runner.setStatus(ctx, t.threadID, task.AgentID, contracts.AgentCancelled, "turn failed before this task started")
+		}
+		return passes, first
+	}
+	if len(all) > 0 {
+		if err := o.runner.Run(ctx, t.threadID, all); err != nil {
+			return passes, err
+		}
+	}
+	return passes, nil
 }
 
-// runLeadPass runs one pass of lead i and executes whatever that pass
-// dispatched. It returns the lead's text and the tasks it dispatched.
+// runLeadPass runs one pass of lead i and registers whatever it dispatched. It
+// returns the lead's text and those tasks; the round runs them together.
 func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, steering []string, steeringImages []providers.ImageInput) (string, []contracts.DispatchTask, error) {
 	orchID := t.leads[i]
 	// Calls that arrived while the previous wave ran — a subagent proposing a
@@ -889,12 +914,6 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 	tasks, err := o.settlePass(ctx, t, orchID, calls, carried)
 	if err != nil {
-		return "", nil, err
-	}
-	if len(tasks) == 0 {
-		return text, nil, nil
-	}
-	if err := o.runner.Run(ctx, t.threadID, tasks); err != nil {
 		return "", nil, err
 	}
 	return text, tasks, nil
