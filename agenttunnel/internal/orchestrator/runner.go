@@ -1036,10 +1036,27 @@ func (r *Runner) Roster(state *domain.ThreadState) string {
 		fmt.Fprintf(&b, "- %s (%s): %s [%s]", a.Name, a.Role, clip(a.Task, rosterTaskBytes), a.Status)
 		if (a.Status == contracts.AgentFailed || a.Status == contracts.AgentCancelled) && strings.TrimSpace(a.Reason) != "" {
 			b.WriteString(" — " + clip(a.Reason, rosterReasonBytes))
+			if a.Reason == RestartReason {
+				b.WriteString("; it may have been cut off mid-run, so read its log and check what it already did before repeating its work")
+			}
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// RestartReason is the reason on an agent the daemon ended because the process
+// that was running it died with the previous daemon.
+const RestartReason = "daemon restarted"
+
+// RecordInterrupted leaves a result for an agent a restart cut off, so a lead
+// reading the notebook sees that the work was interrupted rather than finding
+// no result at all. It replaces any result from an earlier run of that name.
+func (r *Runner) RecordInterrupted(ctx context.Context, threadID contracts.ThreadID, a contracts.Agent) {
+	key := "result_" + a.Name
+	stored := "[interrupted: the daemon restarted while this agent was running; whatever it printed before then is in its log, readable with tool agent-logs]"
+	r.notebookFor(threadID).Set(key, stored, string(a.ID))
+	r.setSharedContext(ctx, threadID, key, stored, a.ID)
 }
 
 const (
