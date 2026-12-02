@@ -1027,12 +1027,32 @@ func statusWord(err error) string {
 // Roster renders every subagent in the thread with its status, so the team lead
 // can see what it has already dispatched.
 func (r *Runner) Roster(state *domain.ThreadState) string {
-	var b strings.Builder
+	var subs []contracts.Agent
 	for _, id := range state.AgentOrder {
-		a := state.Agents[id]
-		if a.IsOrchestrator() {
-			continue
+		if a := state.Agents[id]; !a.IsOrchestrator() {
+			subs = append(subs, a)
 		}
+	}
+	var b strings.Builder
+	// A long-lived thread would otherwise list every agent it ever ran in every
+	// lead prompt. The oldest finished agents drop out of the list, never one
+	// still working; their results stay in the notebook.
+	excess := len(subs) - rosterMaxAgents
+	if excess > 0 {
+		kept, omitted := subs[:0:0], 0
+		for _, a := range subs {
+			if excess > omitted && a.Status.Terminal() {
+				omitted++
+				continue
+			}
+			kept = append(kept, a)
+		}
+		subs = kept
+		if omitted > 0 {
+			fmt.Fprintf(&b, "- (%d earlier finished agents omitted; read one with tool agent-logs --to <name>)\n", omitted)
+		}
+	}
+	for _, a := range subs {
 		fmt.Fprintf(&b, "- %s (%s): %s [%s]", a.Name, a.Role, clip(a.Task, rosterTaskBytes), a.Status)
 		if (a.Status == contracts.AgentFailed || a.Status == contracts.AgentCancelled) && strings.TrimSpace(a.Reason) != "" {
 			b.WriteString(" — " + clip(a.Reason, rosterReasonBytes))
@@ -1043,6 +1063,7 @@ func (r *Runner) Roster(state *domain.ThreadState) string {
 }
 
 const (
+	rosterMaxAgents   = 60
 	rosterTaskBytes   = 300
 	rosterReasonBytes = 200
 	// resultNotebookBytes caps one stored result_<name> entry; the full output
@@ -1050,12 +1071,14 @@ const (
 	resultNotebookBytes = 4096
 )
 
-// clipResult keeps the head of a long result and says how to read the rest.
+// clipResult keeps the head and the tail of a long result and says how to read
+// the rest. The tail stays because the verdict (CHECKS/CHANGED/STATUS) is the
+// last thing an agent prints.
 func clipResult(s string) string {
 	if len(s) <= resultNotebookBytes {
 		return s
 	}
-	return clipHead(s, resultNotebookBytes) + fmt.Sprintf("[clipped, %d bytes total; read the full log with tool agent-logs]", len(s))
+	return contextstore.ClipMiddle(s, resultNotebookBytes) + fmt.Sprintf("\n[%d bytes total; read the full log with tool agent-logs]", len(s))
 }
 
 // workdir is the fallback directory handed to agents.

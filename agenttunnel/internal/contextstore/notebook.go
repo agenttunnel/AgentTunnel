@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Entry is one value in the shared notebook, attributed to its author.
@@ -228,8 +230,36 @@ func (n *Notebook) Snapshot() map[string][]Entry {
 	return out
 }
 
+// Render bounds. A prompt carries the whole notebook, once per agent, so an
+// unbounded one costs every agent in the thread. One entry is clipped to its
+// head and tail, and when the entries together exceed the budget the oldest
+// drop; the curated context key never does.
+const (
+	renderEntryBytes  = 8192
+	renderBudgetBytes = 32768
+	// ContextKey is the key the context manager curates into.
+	ContextKey = "context"
+)
+
+// ClipMiddle keeps a quarter of max from the head of s and the rest from the
+// tail, with a marker between. An agent's verdict is usually its last line, so
+// the tail matters as much as the opening.
+func ClipMiddle(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	head, tailAt := max/4, len(s)-(max-max/4)
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	for tailAt < len(s) && !utf8.RuneStart(s[tailAt]) {
+		tailAt++
+	}
+	return fmt.Sprintf("%s\n[… %d bytes clipped …]\n%s", s[:head], tailAt-head, s[tailAt:])
+}
+
 // Render produces a markdown block for prompt injection. With no keys, every key
-// is rendered in insertion order.
+// is rendered in insertion order. The block is bounded by renderBudgetBytes.
 func (n *Notebook) Render(keys ...string) string {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -237,16 +267,48 @@ func (n *Notebook) Render(keys ...string) string {
 	if len(selected) == 0 {
 		selected = n.order
 	}
-	var b strings.Builder
-	b.WriteString("## Shared context\n")
+	type line struct {
+		key  string
+		at   time.Time
+		text string
+		keep bool
+	}
+	perKey := make(map[string][]*line, len(selected))
+	var newest []*line
 	for _, k := range selected {
-		entries := n.entries[k]
-		if len(entries) == 0 {
+		for _, e := range n.entries[k] {
+			l := &line{key: k, at: e.At, text: fmt.Sprintf("- [%s] %s\n", e.Author, ClipMiddle(e.Value, renderEntryBytes))}
+			perKey[k] = append(perKey[k], l)
+			newest = append(newest, l)
+		}
+	}
+	// The newest entries win the budget, whichever key they sit under.
+	sort.SliceStable(newest, func(i, j int) bool { return newest[i].at.After(newest[j].at) })
+	total, omitted := 0, 0
+	for _, l := range newest {
+		if l.key != ContextKey && total+len(l.text) > renderBudgetBytes {
+			omitted++
 			continue
 		}
-		fmt.Fprintf(&b, "\n### %s\n", k)
-		for _, e := range entries {
-			fmt.Fprintf(&b, "- [%s] %s\n", e.Author, e.Value)
+		total += len(l.text)
+		l.keep = true
+	}
+	var b strings.Builder
+	b.WriteString("## Shared context\n")
+	if omitted > 0 {
+		fmt.Fprintf(&b, "(%d older entries omitted to keep this section short)\n", omitted)
+	}
+	for _, k := range selected {
+		wrote := false
+		for _, l := range perKey[k] {
+			if !l.keep {
+				continue
+			}
+			if !wrote {
+				fmt.Fprintf(&b, "\n### %s\n", k)
+				wrote = true
+			}
+			b.WriteString(l.text)
 		}
 	}
 	return b.String()
