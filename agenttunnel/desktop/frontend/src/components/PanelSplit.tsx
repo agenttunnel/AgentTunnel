@@ -1,10 +1,9 @@
 import { useRef, useState, type PointerEvent, type KeyboardEvent, type RefObject } from "react";
 
-/** Widths a side panel can be dragged to, in px. The shell also caps each panel
- * with a vw limit in CSS, so the chat column keeps room on narrow windows. */
+/** Widths the sidebar can be dragged to, in px. The shell also caps it with a
+ * vw limit in CSS, so the chat column keeps room on narrow windows. */
 export const PANEL_BOUNDS = {
   sidebar: { min: 180, max: 420, def: 264 },
-  aside: { min: 260, max: 560, def: 360 },
 } as const;
 
 export function clampWidth(px: number, min: number, max: number): number {

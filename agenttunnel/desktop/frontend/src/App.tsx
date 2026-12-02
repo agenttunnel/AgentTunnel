@@ -149,7 +149,6 @@ import { useLatestCallback } from "./lib/store";
 import { TurnActivity } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
 import { ThreadContextPanel } from "./components/ThreadContextPanel";
-import { AsideRail } from "./components/AsideRail";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
 import {
@@ -615,19 +614,15 @@ function loadAsideTabs(): AsideTabId[] {
 
 type PanelLayout = {
   sidebarW: number;
-  asideW: number;
   sidebarOpen: boolean;
-  asideOpen: boolean;
 };
 
 /** Panel sizes and collapsed state persist per viewer; a corrupt entry falls back. */
 function loadLayout(): PanelLayout {
-  const { sidebar, aside } = PANEL_BOUNDS;
+  const { sidebar } = PANEL_BOUNDS;
   const fallback: PanelLayout = {
     sidebarW: sidebar.def,
-    asideW: aside.def,
     sidebarOpen: true,
-    asideOpen: true,
   };
   try {
     const raw = getPref("at.layout");
@@ -637,9 +632,7 @@ function loadLayout(): PanelLayout {
       typeof n === "number" && Number.isFinite(n) ? clampWidth(n, b.min, b.max) : b.def;
     return {
       sidebarW: width(v.sidebarW, sidebar),
-      asideW: width(v.asideW, aside),
       sidebarOpen: v.sidebarOpen !== false,
-      asideOpen: v.asideOpen !== false,
     };
   } catch {
     return fallback;
@@ -860,12 +853,14 @@ export default function App() {
     setPref("at.logsOpen", String(next));
   };
 
+  // "panel" shows the detail panel picked in the tab strip (asideActive).
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p"
+    "chat" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
   >(activeId, "chat", "at.tab");
+  const shownPanel = tab === "panel" ? asideActive : null;
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
-  diffVisibleRef.current = tab === "review" || asideActive === "diff";
+  diffVisibleRef.current = tab === "review" || shownPanel === "diff";
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
@@ -907,7 +902,7 @@ export default function App() {
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
   useVimKeys(vimKeys);
-  const modelsOpen = asideActive === "models" && asideTabs.includes("models");
+  const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // Shell capability state: where the daemon lives and whether it should
   // outlive the window. Connection data only — thread data stays on the
@@ -1219,16 +1214,18 @@ export default function App() {
     if (tab === "doc" && docPath && status === "online") loadDoc(activeId, docPath).catch(() => undefined);
   }, [tab, docPath, activeId, status, loadDoc]);
 
-  const revealAside = drawers.reveal;
+  // Picks a panel in the tab strip and shows it in the center pane.
+  const showPanel = useCallback((id: AsideTabId) => {
+    setTab("panel");
+    setAsideActive(id);
+  }, [setTab, setAsideActive]);
   const openPanel = useCallback((id: AsideTabId) => {
     // Seeds the council topic from the draft.
     const draft = id === "council" ? draftText(draftKeyRef.current) : "";
     if (draft) councilTopic.set(activeIdRef.current, draft);
     setAsideTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setAsideActive(id);
-    // On a narrow window the aside is a drawer: show it, or the panel opens unseen.
-    revealAside("aside");
-  }, [revealAside]);
+    showPanel(id);
+  }, [showPanel]);
 
   const closePanel = useCallback((id: AsideTabId) => {
     if (ASIDE_PINNED.includes(id)) return;
@@ -2031,17 +2028,17 @@ export default function App() {
 
   // The diff backs both the center Review tab and the aside Diff panel.
   useEffect(() => {
-    if (tab === "review" || asideActive === "diff") loadDiff(activeId);
-  }, [tab, asideActive, activeId, loadDiff]);
+    if (tab === "review" || shownPanel === "diff") loadDiff(activeId);
+  }, [tab, shownPanel, activeId, loadDiff]);
 
   // The PR panel loads when shown and refreshes while visible; a minute keeps
   // CI status fresh without hammering the forge CLI.
   useEffect(() => {
-    if (asideActive !== "pr") return;
+    if (shownPanel !== "pr") return;
     loadPR(activeId).catch(() => undefined);
     const timer = setInterval(() => loadPR(activeId).catch(() => undefined), 60_000);
     return () => clearInterval(timer);
-  }, [asideActive, activeId, loadPR]);
+  }, [shownPanel, activeId, loadPR]);
 
 
   // The Worktrees page is environment-wide: every project's list loads when the
@@ -3011,12 +3008,6 @@ export default function App() {
   };
 
   const toggleModels = () => {
-    // A collapsed pane opens to the Models tab; an open one keeps the toggle.
-    if (!layout.asideOpen) {
-      setLayout((l) => ({ ...l, asideOpen: true }));
-      openPanel("models");
-      return;
-    }
     if (modelsOpen) closePanel("models");
     else openPanel("models");
   };
@@ -4235,7 +4226,6 @@ export default function App() {
     !!thread?.interview &&
     !!activeId &&
     ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
-  const asideCollapsed = !layout.asideOpen || setupMode || reviewMode;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
   const soloTint = thread?.soloRuntime ? `solo-identity ${soloHue(thread.id)}` : "";
@@ -4244,12 +4234,11 @@ export default function App() {
   return (
     <DocLinkContext.Provider value={openChatDoc}>
     <div
-      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${asideCollapsed ? " aside-closed" : ""}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
+      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
       ref={shellRef}
       style={
         {
           "--sidebar-w": `${layout.sidebarW}px`,
-          "--aside-w": `${layout.asideW}px`,
         } as CSSProperties
       }
     >
@@ -4378,7 +4367,76 @@ export default function App() {
                 </button>
               </div>
             )}
+            {asideTabs.map((id) => (
+              <div
+                key={id}
+                className={`tab ${shownPanel === id ? "on" : ""}`}
+                {...tabProps(shownPanel === id, () => showPanel(id))}
+              >
+                {id === "agents" ? (
+                  <>
+                    Agents <span className="pill">{agents.length}</span>
+                  </>
+                ) : (
+                  ASIDE_META[id].label
+                )}
+                {!ASIDE_PINNED.includes(id) && (
+                  <span
+                    className="tab-x"
+                    role="button"
+                    tabIndex={0}
+                    title={`Close ${ASIDE_META[id].label}`}
+                    aria-label={`Close ${ASIDE_META[id].label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closePanel(id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closePanel(id);
+                      }
+                    }}
+                  >
+                    ×
+                  </span>
+                )}
+              </div>
+            ))}
+            <div
+              className="tab tab-add"
+              role="button"
+              tabIndex={0}
+              aria-label="Add panel"
+              title="Add panel"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setPanelMenu({ x: r.left, y: r.bottom + 4 });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setPanelMenu({ x: r.left, y: r.bottom + 4 });
+                }
+              }}
+            >
+              +
+            </div>
           </div>
+          {panelMenu && (
+            <ContextMenu
+              x={panelMenu.x}
+              y={panelMenu.y}
+              items={(Object.keys(ASIDE_META) as AsideTabId[]).map((id) => ({
+                label: ASIDE_META[id].label,
+                hint: ASIDE_META[id].key,
+                onSelect: () => openPanel(id),
+              }))}
+              onClose={() => setPanelMenu(null)}
+            />
+          )}
           <div className="toggles">
             <TeamProgress
               agents={agents}
@@ -4416,9 +4474,6 @@ export default function App() {
               <span className="sw" /> Peer chat
             </div>
           </div>
-          {!setupMode && (
-            <DrawerToggle side="aside" open={drawers.open === "aside"} onToggle={drawers.toggle} />
-          )}
         </div>
 
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
@@ -4754,6 +4809,318 @@ export default function App() {
               thread && toggle("peerMailbox", !thread.peerMailbox)
             }
           />
+        ) : tab === "panel" ? (
+          <div className="aside-body">
+            {asideActive === "models" ? (
+              <div className="aside-models">
+                <ThreadSetup
+                  settings={settings}
+                  thread={thread}
+                  toggle={toggle}
+                  addLead={addLead}
+                  addingLead={addingLead}
+                  setLeadRuntime={setLeadRuntime}
+                  setSolo={setSolo}
+                  setAutoApprovedModels={setAutoApprovedModels}
+                  harnessInfo={harnesses}
+                  updateRole={updateRole}
+                  persistRole={persistRole}
+                  refreshModels={refreshModels}
+                  addModel={addModel}
+                  modelOptions={modelOptions}
+                  harnessOptionsFor={harnessOptionsFor}
+                  toggleRoleEnabled={toggleRoleEnabled}
+                  setStatusPeriod={setStatusPeriod}
+                  summary={activeSummary}
+                  scheduleCandidates={scheduleCandidates}
+                  threadTitle={threadTitle}
+                  schedule={scheduleThread}
+                  unschedule={unscheduleThread}
+                />
+              </div>
+            ) : asideActive === "agents" ? (
+              <>
+                <div className="section">
+                  <h3>
+                    Team <span>Σ {fmtTokens(totals.total)} tok</span>
+                  </h3>
+                  <TeamProgress agents={agents} questions={thread?.questions} tasks={thread?.tasks} />
+                  <AgentTree
+                    threadId={activeId ?? ""}
+                    agents={agents}
+                    questions={thread?.questions}
+                    usage={thread?.usage}
+                    roleNames={rolesById}
+                    onOpen={openAgent}
+                    onStop={stopAgentStable}
+                  />
+                </div>
+                <div className="section">
+                  <h3>
+                    Roles{" "}
+                    <span>
+                      {roleRows.filter((r) => r.running.length > 0).length} active
+                    </span>
+                  </h3>
+                  {!settings && <p className="hint">Loading roles…</p>}
+                  <ul className="roles">
+                    {roleRows.map((r) => (
+                      <li
+                        key={r.id}
+                        className={r.latestId ? "clickable" : undefined}
+                        {...(r.latestId ? clickable(() => openAgent(r.latestId!)) : {})}
+                      >
+                        <div className="role-head">
+                          <span className={`dot ${r.running.length > 0 ? "running" : r.off ? "off" : r.latestStatus}`} />
+                          <span className="role-name">{r.name}</span>
+                          <span className="harness" title={`${r.harness} · ${r.model}`}>
+                            {r.harness}
+                            {r.model ? ` · ${r.model}` : ""}
+                          </span>
+                        </div>
+                        <div className="role-meta">
+                          {r.running.length > 0
+                            ? `${r.running.length} running`
+                            : r.off
+                              ? "off · enable Experimental roles in Settings"
+                              : r.latestId
+                                ? `last: ${r.latestStatus}`
+                                : "idle"}
+                          {r.mine.length > 0 &&
+                            ` · ${r.done}/${r.mine.length} done · ${fmtTokens(r.tokens)} tok`}
+                        </div>
+                        {r.current && (
+                          <div className="role-task" title={r.current.task}>
+                            {r.current.task}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {settings?.autoMode && (
+                    <p className="hint">Auto mode is on: the orchestrator picks each task's runtime.</p>
+                  )}
+                </div>
+              </>
+            ) : asideActive === "usage" ? (
+            <>
+              <div className="section">
+                <h3>Token usage</h3>
+                <div className="usage-grid">
+                  <div className="stat">
+                    <div className="k">Total tokens</div>
+                    <div className="v">{fmtTokens(totals.total)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Orchestrator tokens</div>
+                    <div className="v">{fmtTokens(totals.orchestrator)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Subagent tokens</div>
+                    <div className="v">{fmtTokens(totals.subagents)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Input tokens</div>
+                    <div className="v">{fmtTokens(totals.input)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Output tokens</div>
+                    <div className="v">{fmtTokens(totals.output)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Cached input</div>
+                    <div className="v">{fmtTokens(totals.cached)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Reasoning output</div>
+                    <div className="v">{fmtTokens(totals.reasoning)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Processed</div>
+                    <div className="v">{fmtTokens(totals.processed)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Cost</div>
+                    <div className="v">{fmtCost(totals.cost)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Agents</div>
+                    <div className="v">{agents.length}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="section">
+                <h3>By turn</h3>
+                {turns.length === 0 ? (
+                  <p className="hint">No turns yet.</p>
+                ) : (
+                  <div className="md-table-wrap">
+                    <table className="grid">
+                      <thead>
+                        <tr>
+                          <th>Turn</th>
+                          <th>When</th>
+                          <th>In</th>
+                          <th>Out</th>
+                          <th>Sub</th>
+                          <th>Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {turns.map((t) => {
+                          const usage = t.agents ?? {};
+                          let inTok = 0;
+                          let outTok = 0;
+                          let subTok = 0;
+                          for (const [id, u] of Object.entries(usage)) {
+                            inTok += u.inputTokens;
+                            outTok += u.outputTokens;
+                            const owner = thread?.agents?.[id];
+                            if (!owner || owner.parentAgentId) {
+                              subTok += u.inputTokens + u.outputTokens;
+                            }
+                          }
+                          return (
+                            <tr key={t.turn}>
+                              <td>#{t.turn}</td>
+                              <td>
+                                {t.at
+                                  ? new Date(t.at).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })
+                                  : ""}
+                              </td>
+                              <td>{fmtTokens(inTok)}</td>
+                              <td>{fmtTokens(outTok)}</td>
+                              <td>{fmtTokens(subTok)}</td>
+                              <td>{fmtTokens(inTok + outTok)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="section">
+                <h3>Agents</h3>
+                <div className="md-table-wrap">
+                  <table className="grid">
+                    <thead>
+                      <tr>
+                        <th>Agent</th>
+                        <th>Model</th>
+                        <th>In</th>
+                        <th>Out</th>
+                        <th>Tools</th>
+                        <th>Cost</th>
+                        <th>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {agents.map((a) => {
+                        const u = thread?.usage?.[a.id]?.usage;
+                        if (!u) return null;
+                        return (
+                          <tr key={a.id} className="rowlink" onClick={() => openAgent(a.id)}>
+                            <td>
+                              <span className={`dot ${a.status}`} />
+                              {a.name || rolesById[a.role] || a.role}
+                            </td>
+                            <td>{a.model || a.harness}</td>
+                            <td>{fmtTokens(u.inputTokens)}</td>
+                            <td>{fmtTokens(u.outputTokens)}</td>
+                            <td>{u.toolUses}</td>
+                            <td>{fmtCost(u.costUsd)}</td>
+                            <td>{fmtTokens(totalTokens(u))}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {globalUsage && (
+                <div className="section">
+                  <h3>Environment</h3>
+                  <div className="usage-grid">
+                    <div className="stat">
+                      <div className="k">Orchestrator tokens</div>
+                      <div className="v">{fmtTokens(totalTokens(globalUsage.orchestrator))}</div>
+                    </div>
+                    <div className="stat">
+                      <div className="k">Subagent tokens</div>
+                      <div className="v">{fmtTokens(totalTokens(globalUsage.subagents))}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : asideActive === "inherited" ? (
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
+          ) : asideActive === "stats" ? (
+            <div className="section stats-section">
+              <HarnessStatsView
+                key={activeId ?? ""}
+                rpc={rpcRef.current}
+                threadId={activeId}
+                projectId={projectId}
+              />
+            </div>
+          ) : asideActive === "pr" ? (
+            <div className="section pr-section">
+              <PRPanel
+                listing={prState?.threadId === activeId ? prState : null}
+                loading={prLoading}
+                error={prError}
+                onRefresh={() => loadPR(activeId).catch(() => undefined)}
+                onAttach={(url) => attachPR(activeId, url)}
+              />
+            </div>
+          ) : asideActive === "council" ? (
+            <CouncilPanel
+              activeId={activeId}
+              roles={roles}
+              busy={busy}
+              harnessOptionsFor={harnessOptionsFor}
+              modelOptions={modelOptions}
+              refreshModels={refreshModels}
+              onStart={startCouncil}
+            />
+          ) : (
+            <>
+              <div className="section diff-section">
+                {diffError ? (
+                  <div className="empty-state err-text">Could not load changes: {diffError}</div>
+                ) : diff === null ? (
+                  <div className="empty-state">Loading changes…</div>
+                ) : null}
+                <DiffView
+                  diff={diff}
+                  idPrefix="aside-"
+                  title={thread?.title ?? "Working tree"}
+                  comments={comments}
+                  draft={draft}
+                  emptyText="No changes in the working tree."
+                  onLineClick={(file, line, endLine, side) =>
+                    setDraft({ file, line, endLine, side, body: "" })
+                  }
+                  onDraftBody={(body) => setDraft((d) => (d ? { ...d, body } : d))}
+                  onAddComment={() => addComment().catch(() => undefined)}
+                  onCancelDraft={() => setDraft(null)}
+                  onRefresh={() => loadDiff(activeId)}
+                  threads={reviewAnchors}
+                  people={reviewPeople}
+                />
+              </div>
+              {reviewComments}
+            </>
+          )}
+          </div>
         ) : (
           <AgentGraph
             key={activeId ?? ""}
@@ -4769,420 +5136,6 @@ export default function App() {
             onSubmitGroup={sendGroup}
           />
         )}
-      </div>
-
-      <SplitHandle
-        side="right"
-        width={layout.asideW}
-        min={PANEL_BOUNDS.aside.min}
-        max={PANEL_BOUNDS.aside.max}
-        shellRef={shellRef}
-        disabled={asideCollapsed}
-        onCommit={(px) => setLayout((l) => ({ ...l, asideW: px }))}
-      />
-
-      <div className={`col aside${asideCollapsed && !drawers.asideDrawer ? " collapsed" : ""}`}>
-        <div className="aside-tabs" role="tablist" aria-label="Thread details">
-          <PanelToggle
-            side="right"
-            open={!asideCollapsed || drawers.asideDrawer}
-            onToggle={() => {
-              if (drawers.asideDrawer) drawers.close();
-              else if (!setupMode) setLayout((l) => ({ ...l, asideOpen: !l.asideOpen }));
-            }}
-          />
-          {asideTabs.map((id) => (
-            <div
-              key={id}
-              className={`tab ${asideActive === id ? "on" : ""}`}
-              {...tabProps(asideActive === id, () => setAsideActive(id))}
-            >
-              {id === "agents" ? (
-                <>
-                  Agents <span className="pill">{agents.length}</span>
-                </>
-              ) : (
-                ASIDE_META[id].label
-              )}
-              {!ASIDE_PINNED.includes(id) && (
-                <span
-                  className="tab-x"
-                  role="button"
-                  tabIndex={0}
-                  title={`Close ${ASIDE_META[id].label}`}
-                  aria-label={`Close ${ASIDE_META[id].label}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closePanel(id);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      closePanel(id);
-                    }
-                  }}
-                >
-                  ×
-                </span>
-              )}
-            </div>
-          ))}
-          <div
-            className="tab tab-add"
-            role="button"
-            tabIndex={0}
-            aria-label="Add panel"
-            title="Add panel"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setPanelMenu({ x: r.left, y: r.bottom + 4 });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                const r = e.currentTarget.getBoundingClientRect();
-                setPanelMenu({ x: r.left, y: r.bottom + 4 });
-              }
-            }}
-          >
-            +
-          </div>
-        </div>
-        {!setupMode && (
-          <AsideRail
-            running={activeSummary?.runningAgents ?? 0}
-            questions={activeSummary?.pendingQuestions ?? 0}
-            tokens={fmtTokens(totals.total)}
-            onAgents={() => openPanel("agents")}
-            onQuestions={() => setTab("chat")}
-            onUsage={() => openPanel("usage")}
-          />
-        )}
-        {panelMenu && (
-          <ContextMenu
-            x={panelMenu.x}
-            y={panelMenu.y}
-            items={(Object.keys(ASIDE_META) as AsideTabId[]).map((id) => ({
-              label: ASIDE_META[id].label,
-              hint: ASIDE_META[id].key,
-              onSelect: () => openPanel(id),
-            }))}
-            onClose={() => setPanelMenu(null)}
-          />
-        )}
-
-        <div className="aside-body">
-          {asideActive === "models" ? (
-            <div className="aside-models">
-              <ThreadSetup
-                settings={settings}
-                thread={thread}
-                toggle={toggle}
-                addLead={addLead}
-                addingLead={addingLead}
-                setLeadRuntime={setLeadRuntime}
-                setSolo={setSolo}
-                setAutoApprovedModels={setAutoApprovedModels}
-                harnessInfo={harnesses}
-                updateRole={updateRole}
-                persistRole={persistRole}
-                refreshModels={refreshModels}
-                addModel={addModel}
-                modelOptions={modelOptions}
-                harnessOptionsFor={harnessOptionsFor}
-                toggleRoleEnabled={toggleRoleEnabled}
-                setStatusPeriod={setStatusPeriod}
-                summary={activeSummary}
-                scheduleCandidates={scheduleCandidates}
-                threadTitle={threadTitle}
-                schedule={scheduleThread}
-                unschedule={unscheduleThread}
-              />
-            </div>
-          ) : asideActive === "agents" ? (
-            <>
-              <div className="section">
-                <h3>
-                  Team <span>Σ {fmtTokens(totals.total)} tok</span>
-                </h3>
-                <TeamProgress agents={agents} questions={thread?.questions} tasks={thread?.tasks} />
-                <AgentTree
-                  threadId={activeId ?? ""}
-                  agents={agents}
-                  questions={thread?.questions}
-                  usage={thread?.usage}
-                  roleNames={rolesById}
-                  onOpen={openAgent}
-                  onStop={stopAgentStable}
-                />
-              </div>
-              <div className="section">
-                <h3>
-                  Roles{" "}
-                  <span>
-                    {roleRows.filter((r) => r.running.length > 0).length} active
-                  </span>
-                </h3>
-                {!settings && <p className="hint">Loading roles…</p>}
-                <ul className="roles">
-                  {roleRows.map((r) => (
-                    <li
-                      key={r.id}
-                      className={r.latestId ? "clickable" : undefined}
-                      {...(r.latestId ? clickable(() => openAgent(r.latestId!)) : {})}
-                    >
-                      <div className="role-head">
-                        <span className={`dot ${r.running.length > 0 ? "running" : r.off ? "off" : r.latestStatus}`} />
-                        <span className="role-name">{r.name}</span>
-                        <span className="harness" title={`${r.harness} · ${r.model}`}>
-                          {r.harness}
-                          {r.model ? ` · ${r.model}` : ""}
-                        </span>
-                      </div>
-                      <div className="role-meta">
-                        {r.running.length > 0
-                          ? `${r.running.length} running`
-                          : r.off
-                            ? "off · enable Experimental roles in Settings"
-                            : r.latestId
-                              ? `last: ${r.latestStatus}`
-                              : "idle"}
-                        {r.mine.length > 0 &&
-                          ` · ${r.done}/${r.mine.length} done · ${fmtTokens(r.tokens)} tok`}
-                      </div>
-                      {r.current && (
-                        <div className="role-task" title={r.current.task}>
-                          {r.current.task}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {settings?.autoMode && (
-                  <p className="hint">Auto mode is on: the orchestrator picks each task's runtime.</p>
-                )}
-              </div>
-            </>
-          ) : asideActive === "usage" ? (
-          <>
-            <div className="section">
-              <h3>Token usage</h3>
-              <div className="usage-grid">
-                <div className="stat">
-                  <div className="k">Total tokens</div>
-                  <div className="v">{fmtTokens(totals.total)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Orchestrator tokens</div>
-                  <div className="v">{fmtTokens(totals.orchestrator)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Subagent tokens</div>
-                  <div className="v">{fmtTokens(totals.subagents)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Input tokens</div>
-                  <div className="v">{fmtTokens(totals.input)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Output tokens</div>
-                  <div className="v">{fmtTokens(totals.output)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Cached input</div>
-                  <div className="v">{fmtTokens(totals.cached)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Reasoning output</div>
-                  <div className="v">{fmtTokens(totals.reasoning)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Processed</div>
-                  <div className="v">{fmtTokens(totals.processed)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Cost</div>
-                  <div className="v">{fmtCost(totals.cost)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Agents</div>
-                  <div className="v">{agents.length}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="section">
-              <h3>By turn</h3>
-              {turns.length === 0 ? (
-                <p className="hint">No turns yet.</p>
-              ) : (
-                <div className="md-table-wrap">
-                  <table className="grid">
-                    <thead>
-                      <tr>
-                        <th>Turn</th>
-                        <th>When</th>
-                        <th>In</th>
-                        <th>Out</th>
-                        <th>Sub</th>
-                        <th>Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {turns.map((t) => {
-                        const usage = t.agents ?? {};
-                        let inTok = 0;
-                        let outTok = 0;
-                        let subTok = 0;
-                        for (const [id, u] of Object.entries(usage)) {
-                          inTok += u.inputTokens;
-                          outTok += u.outputTokens;
-                          const owner = thread?.agents?.[id];
-                          if (!owner || owner.parentAgentId) {
-                            subTok += u.inputTokens + u.outputTokens;
-                          }
-                        }
-                        return (
-                          <tr key={t.turn}>
-                            <td>#{t.turn}</td>
-                            <td>
-                              {t.at
-                                ? new Date(t.at).toLocaleTimeString([], {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })
-                                : ""}
-                            </td>
-                            <td>{fmtTokens(inTok)}</td>
-                            <td>{fmtTokens(outTok)}</td>
-                            <td>{fmtTokens(subTok)}</td>
-                            <td>{fmtTokens(inTok + outTok)}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <div className="section">
-              <h3>Agents</h3>
-              <div className="md-table-wrap">
-                <table className="grid">
-                  <thead>
-                    <tr>
-                      <th>Agent</th>
-                      <th>Model</th>
-                      <th>In</th>
-                      <th>Out</th>
-                      <th>Tools</th>
-                      <th>Cost</th>
-                      <th>Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {agents.map((a) => {
-                      const u = thread?.usage?.[a.id]?.usage;
-                      if (!u) return null;
-                      return (
-                        <tr key={a.id} className="rowlink" onClick={() => openAgent(a.id)}>
-                          <td>
-                            <span className={`dot ${a.status}`} />
-                            {a.name || rolesById[a.role] || a.role}
-                          </td>
-                          <td>{a.model || a.harness}</td>
-                          <td>{fmtTokens(u.inputTokens)}</td>
-                          <td>{fmtTokens(u.outputTokens)}</td>
-                          <td>{u.toolUses}</td>
-                          <td>{fmtCost(u.costUsd)}</td>
-                          <td>{fmtTokens(totalTokens(u))}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {globalUsage && (
-              <div className="section">
-                <h3>Environment</h3>
-                <div className="usage-grid">
-                  <div className="stat">
-                    <div className="k">Orchestrator tokens</div>
-                    <div className="v">{fmtTokens(totalTokens(globalUsage.orchestrator))}</div>
-                  </div>
-                  <div className="stat">
-                    <div className="k">Subagent tokens</div>
-                    <div className="v">{fmtTokens(totalTokens(globalUsage.subagents))}</div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </>
-        ) : asideActive === "inherited" ? (
-          <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
-        ) : asideActive === "stats" ? (
-          <div className="section stats-section">
-            <HarnessStatsView
-              key={activeId ?? ""}
-              rpc={rpcRef.current}
-              threadId={activeId}
-              projectId={projectId}
-            />
-          </div>
-        ) : asideActive === "pr" ? (
-          <div className="section pr-section">
-            <PRPanel
-              listing={prState?.threadId === activeId ? prState : null}
-              loading={prLoading}
-              error={prError}
-              onRefresh={() => loadPR(activeId).catch(() => undefined)}
-              onAttach={(url) => attachPR(activeId, url)}
-            />
-          </div>
-        ) : asideActive === "council" ? (
-          <CouncilPanel
-            activeId={activeId}
-            roles={roles}
-            busy={busy}
-            harnessOptionsFor={harnessOptionsFor}
-            modelOptions={modelOptions}
-            refreshModels={refreshModels}
-            onStart={startCouncil}
-          />
-        ) : (
-          <>
-            <div className="section diff-section">
-              {diffError ? (
-                <div className="empty-state err-text">Could not load changes: {diffError}</div>
-              ) : diff === null ? (
-                <div className="empty-state">Loading changes…</div>
-              ) : null}
-              <DiffView
-                diff={diff}
-                idPrefix="aside-"
-                title={thread?.title ?? "Working tree"}
-                comments={comments}
-                draft={draft}
-                emptyText="No changes in the working tree."
-                onLineClick={(file, line, endLine, side) =>
-                  setDraft({ file, line, endLine, side, body: "" })
-                }
-                onDraftBody={(body) => setDraft((d) => (d ? { ...d, body } : d))}
-                onAddComment={() => addComment().catch(() => undefined)}
-                onCancelDraft={() => setDraft(null)}
-                onRefresh={() => loadDiff(activeId)}
-                threads={reviewAnchors}
-                people={reviewPeople}
-              />
-            </div>
-            {reviewComments}
-          </>
-        )}
-        </div>
       </div>
 
       {detailAgent && (
