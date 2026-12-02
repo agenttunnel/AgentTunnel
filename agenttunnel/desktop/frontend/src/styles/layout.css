@@ -265,3 +265,120 @@
   }
 }
 
+/* --- split panes -------------------------------------------------------- */
+/* The thread view is one stable container; each pane is an absolutely placed
+ * cell (lib/panes paneRects). A cell is the column the single view used to be,
+ * so a lone pane lays out exactly as before. */
+.pane-root {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.pane-cell {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Only a split view needs opaque cells and dividers; a lone pane is unchanged. */
+.pane-root.split .pane-cell {
+  background: var(--bg);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+.pane-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+.pane-bar.on {
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane-x {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.pane-x:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+/* The drop zone: the half of the pane the drop would split off. */
+.pane-drop {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent-line);
+}
+.pane-drop.left { left: 0; top: 0; bottom: 0; width: 50%; }
+.pane-drop.right { right: 0; top: 0; bottom: 0; width: 50%; }
+.pane-drop.top { left: 0; right: 0; top: 0; height: 50%; }
+.pane-drop.bottom { left: 0; right: 0; bottom: 0; height: 50%; }
+
+/* A companion pane: a thread's messages, read live, with no composer. */
+.pane-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pane-msg {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--dim);
+}
+.pane-msg.user {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--hover);
+  color: var(--text);
+}
+.pane-msg.shell pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  color: var(--faint);
+}
+.pane-author {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  margin-bottom: 2px;
+}
+.pane-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+

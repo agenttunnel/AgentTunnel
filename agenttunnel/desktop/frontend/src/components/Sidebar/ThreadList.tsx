@@ -5,6 +5,7 @@
 import { memo, useMemo, useState, type MouseEvent } from "react";
 import type { ThreadSummary } from "../../App";
 import { soloHue } from "../../lib/soloIdentity";
+import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
 import { arrangeThreads, threadSearchScore, visibleThreadRows } from "../../lib/threads";
@@ -109,6 +110,9 @@ export const ThreadList = memo(function ThreadList({
             })}
             aria-current={t.id === activeId ? "true" : undefined}
             onContextMenu={(e) => onMenu(t, e)}
+            draggable
+            onDragStart={(e) => beginThreadDrag(e, t.id)}
+            onDragEnd={endThreadDrag}
           >
             {t.waiting && (
               <svg className="row-sched-ring" aria-hidden="true" focusable="false">

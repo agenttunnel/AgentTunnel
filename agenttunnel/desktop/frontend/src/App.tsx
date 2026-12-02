@@ -118,6 +118,8 @@ import {
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
 import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { PaneLayout } from "./components/PaneLayout";
+import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
 import {
   groupTurns,
@@ -1289,6 +1291,9 @@ export default function App() {
     setActiveId(id);
     if (projectId) lastThreadByProject.current[projectId] = id;
   };
+
+  /** The split panes. The open thread is the focused pane's; see lib/usePanes. */
+  const panes = usePanes(activeId, selectThread);
 
   /** The thread a project tab should reopen, unless it has since been deleted. */
   const rememberedThread = (id: string | null): string | null => {
@@ -3116,6 +3121,8 @@ export default function App() {
       newThread: () => newThread(),
       saveDefaults: () => saveThreadDefaults(),
       toggleCompact: () => setCompact((v) => !v),
+      splitPane: (side) => panes.split(side),
+      closePane: () => panes.close(panes.layout.focusedId),
       toggleVimKeys: () => {
         const next = !vimKeys;
         saveVimKeys(next);
@@ -3240,6 +3247,19 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [projectId, activeId]);
+  // Cmd/Ctrl+\ splits the focused pane to the right, Cmd/Ctrl+Shift+\ below. The
+  // key is matched by code: with Shift held the key reads "|".
+  useEffect(() => {
+    if (!activeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+      if (e.code !== "Backslash") return;
+      e.preventDefault();
+      panes.split(e.shiftKey ? "bottom" : "right");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeId, panes.split]);
   // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
   // Text fields keep their own undo, so the keystroke is ignored while typing.
   useEffect(() => {
@@ -4284,6 +4304,16 @@ export default function App() {
       />
 
       <div className="col">
+      <PaneLayout
+        layout={panes.layout}
+        threads={threads}
+        rpc={rpcRef.current}
+        resync={resync}
+        onFocus={panes.focus}
+        onClose={panes.close}
+        onDrop={panes.drop}
+        renderFocused={() => (
+        <>
         <div className="chat-head" hidden={reviewMode}>
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
           <div className="tabs" role="tablist" aria-label="Thread view">
@@ -5136,6 +5166,9 @@ export default function App() {
             onSubmitGroup={sendGroup}
           />
         )}
+        </>
+        )}
+      />
       </div>
 
       {detailAgent && (
