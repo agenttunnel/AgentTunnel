@@ -28,6 +28,11 @@ const askHelp = "Ask the human only when you are blocked on a decision only they
 	"  \"$AT_TOOL\" tool ask --kind choice|multi|text --question \"<question>\" [--option \"<answer>\" ...] [--notify <agent>]\n\n" +
 	"choice takes one option, multi takes several, text takes a free answer. The command blocks until the human answers and prints the answer, so run it as a normal foreground command. If it reports no answer, carry on on a stated assumption."
 
+// contextCardHelp documents the context tool for leads and subagents. A card is
+// how a finding reaches the user's context graph and every teammate's prompt.
+const contextCardHelp = "Save a small, reusable piece of context as a card in the thread's shared hub. Teammates see it in their prompts, and the user can compose cards into their next turn. One card is one fact, decision or constraint, with a short title and at most 2000 characters; saving a card with the same title replaces it:\n\n" +
+	"  \"$AT_TOOL\" tool context --name \"<short title>\" --text \"<the context>\"\n"
+
 // SplitPrompt is a prompt cut in two. Static holds the role instructions, the
 // tool documentation and the protocol rules: it is byte-identical across the
 // passes and turns of one thread and role, so a provider can cache it as a
@@ -69,6 +74,8 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString("A proposal only runs after the team lead approves it; keep working on your own task while you wait. Report progress and findings with ")
 	st.WriteString(ToolPrefix)
 	st.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
+	st.WriteString("\n")
+	st.WriteString(contextCardHelp)
 	st.WriteString("\n")
 	st.WriteString(askHelp)
 	st.WriteString("\n")
@@ -278,6 +285,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString("  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\"\n")
 	b.WriteString("  \"$AT_TOOL\" tool task-update --name <short-name> --status todo|doing|done\n")
 	b.WriteString("  \"$AT_TOOL\" tool task-list\n")
+	section(&b, "Context cards")
+	b.WriteString(contextCardHelp)
 	section(&b, "Other threads")
 	b.WriteString("You can see the other threads in this environment and delete one. Delete only when the user asks you to clean up:\n\n")
 	b.WriteString("  \"$AT_TOOL\" tool thread-list\n")

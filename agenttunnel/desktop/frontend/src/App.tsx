@@ -47,6 +47,7 @@ import { AgentGraph } from "./components/AgentGraph";
 import { DrawerToggle } from "./components/DrawerToggle";
 import { useDrawers } from "./lib/useDrawers";
 import { PeerChat } from "./components/PeerChat";
+import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { TaskList, type TaskItem } from "./components/TaskList";
@@ -151,7 +152,6 @@ import {
 import { useLatestCallback } from "./lib/store";
 import { TurnActivity } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
-import { ThreadContextPanel } from "./components/ThreadContextPanel";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
 import {
@@ -248,6 +248,9 @@ export type ThreadState = {
   turn: number;
   turns: TurnUsage[] | null;
   shared: Record<string, string> | null;
+  /** Who last wrote each shared key; empty means the orchestrator. Absent on older daemons. */
+  sharedAuthors?: Record<string, string> | null;
+  sharedOrder?: string[] | null;
   reviewComments: ReviewComment[] | null;
   /** Reviewer threads on diff lines. Absent on daemons that predate them. */
   reviewThreads?: ReviewThread[] | null;
@@ -1100,6 +1103,15 @@ export default function App() {
     setDrafts((prev) => ({ ...prev, [draftKeyRef.current]: text }));
     pendingCaret.current = text.length;
     taRef.current?.focus();
+  });
+  // A composed context group joins the draft, after anything already typed,
+  // and the chat opens so the user can add their ask and send.
+  const useContextBlock = useLatestCallback((text: string) => {
+    setDrafts((prev) => {
+      const cur = prev[draftKeyRef.current] ?? "";
+      return { ...prev, [draftKeyRef.current]: cur.trim() ? `${cur.trimEnd()}\n\n${text}\n\n` : `${text}\n\n` };
+    });
+    setTab("chat");
   });
   const openReview = useLatestCallback(() => setTab("review"));
   const messageActions = useMemo<MessageActions>(
@@ -4359,9 +4371,12 @@ export default function App() {
             <div
               className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "context", () => setTab("context"))}
-              title="Shared context the agents read on every dispatch"
+              title="Context cards and the shared notebook"
             >
               Context
+              {Object.keys(thread?.shared ?? {}).length > 0 && (
+                <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
+              )}
             </div>
             <div
               className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
@@ -4791,18 +4806,23 @@ export default function App() {
             />
           </>
         ) : tab === "context" ? (
-          <div className="stream context-view">
-            {activeId ? (
-              <ThreadContextPanel
-                key={activeId}
-                rpcRef={rpcRef}
-                activeId={activeId}
-                busy={busy}
-                shared={thread?.shared}
-                onError={setError}
-              />
-            ) : null}
-          </div>
+          activeId ? (
+            <ContextView
+              key={activeId}
+              rpcRef={rpcRef}
+              activeId={activeId}
+              busy={busy}
+              shared={thread?.shared}
+              sharedOrder={thread?.sharedOrder}
+              sharedAuthors={thread?.sharedAuthors}
+              agents={agents}
+              roleNames={rolesById}
+              onUse={useContextBlock}
+              onError={setError}
+            />
+          ) : (
+            <div className="stream" />
+          )
         ) : tab === "review" ? (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
             {running.length > 0 && activeId && (

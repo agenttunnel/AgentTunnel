@@ -240,7 +240,10 @@ Review mode (a PR interview thread): `review.open` (fetch a pull or merge reques
 Context: `context.save`, `context.inherited.get`, `context.inherited.save`,
 `context.inherited.rule.save`, `context.inherited.rule.delete`. A thread's shared
 notebook (what its orchestrator reads on each dispatch): `thread.context.get`,
-`thread.context.entry.save`, `thread.context.entry.delete`.
+`thread.context.entry.save`, `thread.context.entry.delete`. Agents save small
+titled cards into it with `tool context --name <title> --text <text>`; the
+desktop Context tab graphs them by owner and composes grouped cards into the
+next turn.
 
 Desktop handoff: `thread.open` (open a thread for a directory, creating the
 project when unknown), `app.open` (broadcast an open-thread/focus request to

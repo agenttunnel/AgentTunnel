@@ -2521,6 +2521,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := nb.Edit(p.Key, p.Index, p.Value, contextstore.UserAuthor); err != nil {
 			return nil, err
 		}
+		if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
+			return nil, err
+		}
 		d.auditLog("context.entry.save", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
 		return map[string]any{"ok": true}, nil
 
@@ -2534,6 +2537,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		if err := nb.Remove(p.Key, p.Index); err != nil {
+			return nil, err
+		}
+		if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
 			return nil, err
 		}
 		d.auditLog("context.entry.delete", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
