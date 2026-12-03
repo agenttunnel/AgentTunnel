@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -520,7 +521,20 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if len(s.Tasks) >= maxTasks {
 			return nil, fmt.Errorf("%w: a thread holds at most %d tasks", ErrInvalidCommand, maxTasks)
 		}
-		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title}}, nil
+		var deps []string
+		for _, dep := range cmd.TaskAdd.DependsOn {
+			dep = strings.TrimSpace(dep)
+			if dep == "" || slices.Contains(deps, dep) {
+				continue
+			}
+			// A dependency must already be on the list, which also rules out
+			// self-reference and cycles.
+			if s.taskIndex(dep) < 0 {
+				return nil, fmt.Errorf("%w: task %q depends on unknown task %q; create it first", ErrInvalidCommand, name, dep)
+			}
+			deps = append(deps, dep)
+		}
+		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title, DependsOn: deps}}, nil
 
 	case contracts.CmdTaskStatusSet:
 		if !s.Exists {

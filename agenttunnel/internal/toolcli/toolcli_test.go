@@ -128,6 +128,13 @@ func TestToolTaskCLI(t *testing.T) {
 	if code := Run([]string{"task-create", "--name", "db", "--task", "Schema"}); code != 0 {
 		t.Fatalf("create exit = %d, want 0", code)
 	}
+	// A dependency rides --depends-on; one that is not on the list yet is refused.
+	if code := Run([]string{"task-create", "--name", "ui", "--task", "Build the UI", "--depends-on", "api,db"}); code != 0 {
+		t.Fatalf("create with dependencies exit = %d, want 0", code)
+	}
+	if code := Run([]string{"task-create", "--name", "docs", "--task", "Docs", "--depends-on", "nope"}); code != 1 {
+		t.Fatalf("create with an unknown dependency exit = %d, want 1", code)
+	}
 	// A duplicate name is refused, and the refusal reaches the model.
 	if code := Run([]string{"task-create", "--name", "api", "--task", "Again"}); code != 1 {
 		t.Fatalf("duplicate create exit = %d, want 1", code)
@@ -141,9 +148,10 @@ func TestToolTaskCLI(t *testing.T) {
 
 	var listed struct {
 		Tasks []struct {
-			Name   string `json:"name"`
-			Title  string `json:"title"`
-			Status string `json:"status"`
+			Name      string   `json:"name"`
+			Title     string   `json:"title"`
+			Status    string   `json:"status"`
+			DependsOn []string `json:"dependsOn"`
 		} `json:"tasks"`
 	}
 	var code int
@@ -158,8 +166,11 @@ func TestToolTaskCLI(t *testing.T) {
 		{"api", "Design the API", "doing"},
 		{"db", "Schema", "todo"},
 	}
-	if len(listed.Tasks) != len(want) {
-		t.Fatalf("listed %+v, want %+v", listed.Tasks, want)
+	if len(listed.Tasks) != len(want)+1 {
+		t.Fatalf("listed %+v, want %+v plus ui", listed.Tasks, want)
+	}
+	if ui := listed.Tasks[2]; ui.Name != "ui" || strings.Join(ui.DependsOn, ",") != "api,db" {
+		t.Fatalf("ui = %+v, want it to depend on api,db", ui)
 	}
 	for i, w := range want {
 		got := listed.Tasks[i]

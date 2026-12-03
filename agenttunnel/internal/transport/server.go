@@ -376,7 +376,7 @@ func (s *Server) handleTaskCall(w http.ResponseWriter, r *http.Request, req tool
 	case toolbox.KindTaskCreate:
 		err = s.engine.Dispatch(ctx, contracts.Command{
 			ID: s.disp.nextID(), Type: contracts.CmdTaskAdd, ThreadID: req.ThreadID,
-			TaskAdd: &contracts.TaskAdded{Name: req.Name, Title: req.Task},
+			TaskAdd: &contracts.TaskAdded{Name: req.Name, Title: req.Task, DependsOn: req.DependsOn},
 		})
 	case toolbox.KindTaskUpdate:
 		err = s.engine.Dispatch(ctx, contracts.Command{

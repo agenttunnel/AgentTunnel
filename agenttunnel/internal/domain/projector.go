@@ -184,7 +184,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Subthreads = append(s.Subthreads, p.ThreadID)
 
 	case contracts.TaskAdded:
-		s.Tasks = append(s.Tasks, TaskItem{Name: p.Name, Title: p.Title, Status: contracts.TaskTodo})
+		s.Tasks = append(s.Tasks, TaskItem{Name: p.Name, Title: p.Title, Status: contracts.TaskTodo, DependsOn: p.DependsOn})
 
 	case contracts.TaskStatusChanged:
 		if i := s.taskIndex(p.Name); i >= 0 {

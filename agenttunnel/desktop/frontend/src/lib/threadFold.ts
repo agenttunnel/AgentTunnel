@@ -162,7 +162,15 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       return n;
     }
     case "thread.task-added":
-      n.tasks = [...(s.tasks ?? []), { name: str(p.name), title: str(p.title), status: "todo" }];
+      n.tasks = [
+        ...(s.tasks ?? []),
+        {
+          name: str(p.name),
+          title: str(p.title),
+          status: "todo",
+          ...(Array.isArray(p.dependsOn) && p.dependsOn.length > 0 ? { dependsOn: p.dependsOn as string[] } : {}),
+        },
+      ];
       return n;
     case "thread.task-status-changed":
       n.tasks = (s.tasks ?? []).map((t) => (t.name === p.name ? { ...t, status: str(p.status) } : t));

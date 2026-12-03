@@ -64,9 +64,10 @@ const maxMailboxEntries = 200
 
 // TaskItem is one task on a thread's agreed list.
 type TaskItem struct {
-	Name   string               `json:"name"`
-	Title  string               `json:"title"`
-	Status contracts.TaskStatus `json:"status"`
+	Name      string               `json:"name"`
+	Title     string               `json:"title"`
+	Status    contracts.TaskStatus `json:"status"`
+	DependsOn []string             `json:"dependsOn,omitempty"`
 }
 
 // maxTasks bounds the task list: the leads' plan, shipped whole by thread.get.

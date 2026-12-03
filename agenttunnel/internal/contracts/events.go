@@ -532,10 +532,12 @@ func (s TaskStatus) Valid() bool {
 }
 
 // TaskAdded puts a task on the thread's list. Name is the handle later status
-// changes use; it is unique within the thread.
+// changes use; it is unique within the thread. DependsOn names tasks already on
+// the list that must finish first, so the list is acyclic by construction.
 type TaskAdded struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
+	Name      string   `json:"name"`
+	Title     string   `json:"title"`
+	DependsOn []string `json:"dependsOn,omitempty"`
 }
 
 func (TaskAdded) eventType() EventType { return EvtTaskAdded }
