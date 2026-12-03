@@ -52,6 +52,7 @@ import { KanbanBoard } from "./components/KanbanBoard";
 import { TaskList, type TaskItem } from "./components/TaskList";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
+import { ReviewLive } from "./components/ReviewLive";
 import type { DropdownOption } from "./components/Dropdown";
 import { FileEditor } from "./components/FileEditor";
 import { PRPanel, type PRListing } from "./components/PRPanel";
@@ -526,6 +527,9 @@ const START_VERBS = [
   "Puzzling",
   "Dreaming",
 ];
+
+/** How long a visible diff waits after a finished tool call before it re-reads the working tree. */
+const DIFF_LIVE_MS = 1500;
 
 /** The activity log box is shown unless the viewer collapsed it; the choice persists. */
 function loadLogsOpen(): boolean {
@@ -1974,6 +1978,16 @@ export default function App() {
         if (stale) return;
         applyBuffered([]);
       });
+    // At most one diff read per second and a half while tool calls stream in;
+    // the trailing read lands after the last call of a burst.
+    let diffTimer = 0;
+    const scheduleDiffReload = () => {
+      if (diffTimer) return;
+      diffTimer = window.setTimeout(() => {
+        diffTimer = 0;
+        if (!stale && diffVisibleRef.current) loadDiff(activeId);
+      }, DIFF_LIVE_MS);
+    };
     const off = rpc.onThreadEvent((raw) => {
       const ev = parseThreadEvent(raw);
       if (!ev || stale) return;
@@ -1990,6 +2004,8 @@ export default function App() {
         };
         if (buffered) buffered.push(line);
         else appendLive(line);
+        // A finished tool call may have touched files: keep a visible diff current.
+        if (line.tool && line.tool.status !== "running" && diffVisibleRef.current) scheduleDiffReload();
         return;
       }
       // A thread visited earlier stays subscribed: fold into its cached
@@ -2027,6 +2043,7 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
     return () => {
       stale = true;
+      window.clearTimeout(diffTimer);
       off();
     };
   }, [activeId, resync, refresh, scheduleRefresh, scheduleBoardReload, scheduleUsageReload, loadDiff]);
@@ -4788,6 +4805,17 @@ export default function App() {
           </div>
         ) : tab === "review" ? (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
+            {running.length > 0 && activeId && (
+              <ReviewLive
+                threadId={activeId}
+                agents={agents}
+                questions={thread?.questions}
+                usage={thread?.usage}
+                roleNames={rolesById}
+                onOpen={openAgent}
+                onStop={stopAgentStable}
+              />
+            )}
             {diffError ? (
               <div className="empty-state err-text">Could not load changes: {diffError}</div>
             ) : diff === null ? (

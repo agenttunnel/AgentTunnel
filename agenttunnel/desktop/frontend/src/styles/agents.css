@@ -658,3 +658,12 @@ button.team-progress:hover {
 .graph-pair.dim {
   opacity: 0.25;
 }
+
+/* --- Review tab live panel ---------------------------------------------- */
+/* The team rows scroll on their own so a big team never pushes the diff out of reach. */
+.review-live-team {
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
