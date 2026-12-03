@@ -682,18 +682,14 @@ select {
  * chat column keeps room as the window narrows. Collapsing swaps in a rail. */
 .app {
   --sb-track: min(var(--sidebar-w, 264px), 30vw);
-  --as-track: min(var(--aside-w, 360px), 34vw);
   display: grid;
-  grid-template-columns: var(--sb-track) 6px minmax(0, 1fr) 6px var(--as-track);
+  grid-template-columns: var(--sb-track) 6px minmax(0, 1fr);
   grid-template-rows: 46px 40px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
 .app.sidebar-closed {
   --sb-track: 44px;
-}
-.app.aside-closed {
-  --as-track: 44px;
 }
 /* Compact mode (Cmd/Ctrl+S): the thread and its composer fill the window. The
  * titlebar keeps its row but turns into a bare drag strip, so the macOS traffic
@@ -709,7 +705,6 @@ select {
 .app.compact .titlebar > *,
 .app.compact .project-tabs,
 .app.compact .sidebar,
-.app.compact .aside,
 .app.compact .split,
 .app.compact .chat-head {
   display: none;
@@ -863,8 +858,7 @@ select {
   display: flex;
   flex-direction: column;
 }
-.sidebar,
-.aside {
+.sidebar {
   background: var(--bg-elev);
 }
 
@@ -922,21 +916,15 @@ body.is-resizing * {
 
 /* A collapsed panel keeps its DOM mounted (state and scroll survive) and shows
  * only its header row, centred in a 44px rail. */
-.col.collapsed > :not(.col-head):not(.aside-tabs) {
+.col.collapsed > :not(.col-head) {
   display: none;
 }
 .col.collapsed .col-head {
   justify-content: center;
   padding: 10px 0;
 }
-.col.collapsed .col-head > :not(.panel-toggle),
-.col.collapsed .aside-tabs > :not(.panel-toggle) {
+.col.collapsed .col-head > :not(.panel-toggle) {
   display: none;
-}
-.col.collapsed .aside-tabs {
-  justify-content: center;
-  padding: 9px 0;
-  overflow: hidden;
 }
 .col-head {
   display: flex;
@@ -987,6 +975,9 @@ body.is-resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* A lane for the delete button, held whether or not it is showing, so
+     revealing it never re-wraps the title. */
+  padding-right: 20px;
 }
 .thread-row .m {
   color: var(--faint);
@@ -1008,6 +999,45 @@ body.is-resizing * {
   font-size: var(--fs-2xs);
   margin-left: auto;
   white-space: nowrap;
+}
+/* Delete, revealed on the row that is under the pointer. Absolutely
+   positioned so the row's height never changes with the hover state. */
+.row-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.thread-row:hover .row-del,
+.thread-row:focus-within .row-del,
+.row-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.row-del:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
+  border-color: var(--err-line);
+}
+/* Touch screens have no hover to reveal the row action. */
+@media (hover: none) {
+  .row-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .thread-row.stale .t {
   color: var(--muted);
@@ -1760,7 +1790,7 @@ body.is-resizing * {
   padding: 1px 7px;
   font-family: inherit;
 }
-/* Models live in the right pane; the summary sits above the role rows. */
+/* Models live in the detail panel; the summary sits above the role rows. */
 .aside-models {
   padding: 12px 14px;
 }
@@ -1837,7 +1867,7 @@ body.is-resizing * {
 }
 .setup-mode-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin: 0 0 8px;
 }
@@ -2549,24 +2579,11 @@ body.is-resizing * {
   border-radius: 12px;
   background: var(--panel);
 }
-.aside-tabs {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 5px 6px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg);
-  flex: none;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.aside-tabs::-webkit-scrollbar {
-  display: none;
-}
-.aside-tabs .tab {
-  padding: 3px 8px;
-  font-size: var(--fs-xs);
-  border-radius: var(--r-sm);
+/* Context as a center tab: the notebook reads as a column, not a 360px strip. */
+.context-view .context-section {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px 24px;
 }
 .aside-body {
   flex: 1;
@@ -2893,20 +2910,14 @@ table.grid tr.rowlink:active td {
 }
 
 /* --- context / inherited ------------------------------------------------ */
-.ctx-entry {
-  margin-bottom: 12px;
-}
-.ctx-key {
+.ctx-meta {
   font-family: var(--mono);
-  font-size: 11px;
-  color: var(--accent);
-  margin-bottom: 2px;
-}
-.ctx-val {
-  font-size: 12px;
+  font-size: 10.5px;
   color: var(--muted);
-  white-space: pre-wrap;
-  word-break: break-word;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inherited-section {
   display: flex;
@@ -6219,66 +6230,11 @@ button.danger-text {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The agreed plan above the board: a checklist, styled apart from agent cards. */
 .board-view {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-.task-list {
-  flex: 0 1 auto;
-  max-height: 40%;
-  display: flex;
-  flex-direction: column;
-  margin: 14px 14px 0;
-  border: 1px dashed var(--border-strong);
-  border-radius: 10px;
-  min-height: 0;
-}
-.task-list-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
-  color: var(--muted);
-  font-size: 12px;
-  border-bottom: 1px dashed var(--border-soft);
-}
-.task-rows {
-  list-style: none;
-  margin: 0;
-  padding: 4px 0;
-  overflow-y: auto;
-}
-.task-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
-  font-size: 13px;
-}
-.task-glyph {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1.5px solid var(--faint);
-}
-.task-row.doing .task-glyph {
-  border-color: var(--accent);
-  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%);
-}
-.task-row.done .task-glyph {
-  border-color: var(--ok);
-  background: var(--ok);
-}
-.task-title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .pr-comments li {
   border-left: 2px solid var(--border-soft);
@@ -6289,15 +6245,172 @@ button.danger-text {
   overflow-wrap: anywhere;
   user-select: text;
 }
-.task-row.done .task-title {
+
+/* The thread's plan, docked on the composer. Glyph color is the state; only a
+   running task animates (one small transform spin, off under reduced motion). */
+.task-dock {
+  margin: 0 0 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.task-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-dock-head:hover {
+  color: var(--text);
+}
+.task-dock-chev {
+  flex: none;
+  font: 600 14px/1 var(--mono);
+  color: var(--faint);
+  transition: transform var(--dur) ease;
+}
+.task-dock.open .task-dock-chev {
+  transform: rotate(90deg);
+}
+.task-dock-tag {
+  font-family: var(--mono);
+  color: var(--accent-2);
+}
+.task-dock-bar {
+  flex: none;
+  width: 56px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.task-dock-fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transform-origin: left;
+  transition: transform 0.35s ease;
+}
+.task-dock-now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+}
+.task-dock-now.running {
+  color: var(--accent-2);
+}
+.task-dock-rows {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0 4px;
+  max-height: 30vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-soft);
+  animation: task-dock-in 0.16s ease-out;
+}
+.task-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.task-dock-glyph {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  transition:
+    background-color var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.task-dock-row.waiting .task-dock-glyph {
+  border: 1.5px dashed var(--warn);
+}
+.task-dock-row.running .task-dock-glyph {
+  border-color: var(--accent-line);
+  border-top-color: var(--accent);
+  animation: task-spin 0.9s linear infinite;
+}
+.task-dock-row.done .task-dock-glyph {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.task-dock-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-dock-row.running .task-dock-title {
+  color: var(--accent-2);
+}
+.task-dock-row.waiting .task-dock-title {
+  color: var(--faint);
+}
+.task-dock-row.done .task-dock-title {
   color: var(--faint);
   text-decoration: line-through;
 }
-.task-name {
+.task-dock-deps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: 11px/1.4 var(--mono);
+}
+.task-dock-after {
   color: var(--faint);
-  font-family: var(--mono);
-  font-size: 11px;
-  white-space: nowrap;
+}
+.task-dock-dep {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  color: var(--muted);
+}
+.task-dock-dep.waiting {
+  color: var(--warn);
+  border-color: var(--warn-line);
+}
+.task-dock-dep.running {
+  color: var(--accent-2);
+  border-color: var(--accent-line);
+}
+.task-dock-dep.done {
+  color: var(--ok);
+  border-color: var(--ok-line);
+  text-decoration: line-through;
+}
+@keyframes task-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes task-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-dock-row.running .task-dock-glyph,
+  .task-dock-rows {
+    animation: none;
+  }
 }
 
 /* Task board: one column per status, cards open the agent detail. */

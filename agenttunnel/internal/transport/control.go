@@ -523,7 +523,7 @@ func (d *Dispatcher) ControlTurn(ctx context.Context, id contracts.ThreadID, tex
 	// The start gate runs before the reply too. The ctx is the bridge's, not a
 	// request's, so shutdown cancels the turn and its RunTurn instead of being
 	// detached from it.
-	if err := d.ensureWorktree(turnCtx, id); err != nil {
+	if err := d.ensureWorktree(turnCtx, id, text); err != nil {
 		done()
 		return err
 	}
@@ -580,7 +580,7 @@ func (d *Dispatcher) LaunchThreadTurn(ctx context.Context, target contracts.Thre
 		// running — a worktree that cannot be restored, or the turn itself
 		// failing — the controller's claim is released with the slot.
 		defer finish(turnCtx)
-		if err := d.ensureWorktree(base, target); err != nil {
+		if err := d.ensureWorktree(base, target, text); err != nil {
 			d.auditLog("thread.relaunch.worktree.failed", map[string]any{
 				"threadId": string(target), "error": err.Error(),
 			})

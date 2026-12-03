@@ -2,12 +2,16 @@ package contextstore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Entry is one value in the shared notebook, attributed to its author.
@@ -63,6 +67,69 @@ func (n *Notebook) Append(key, value, author string) {
 	e := Entry{Author: author, Value: value, At: n.clock()}
 	n.place(key, e, false)
 	n.persist(opAppend, key, e)
+}
+
+// UserAuthor attributes entries a person edits in the notebook.
+const UserAuthor = "user"
+
+// ErrNoEntry reports a key with no entry at that index.
+var ErrNoEntry = errors.New("notebook entry not found")
+
+// Edit replaces one entry's value and restamps it as written by author now. The
+// thread file is rewritten from memory, so the superseded value is not kept.
+func (n *Notebook) Edit(key string, index int, value, author string) error {
+	value, author = clean(value), clean(author)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entries := n.entries[key]
+	if index < 0 || index >= len(entries) {
+		return ErrNoEntry
+	}
+	prev := entries[index]
+	entries[index] = Entry{Author: author, Value: value, At: n.clock()}
+	if err := n.rewrite(); err != nil {
+		entries[index] = prev
+		return err
+	}
+	return nil
+}
+
+// Remove drops one entry. A key left with no entries leaves Keys as well.
+func (n *Notebook) Remove(key string, index int) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entries := n.entries[key]
+	if index < 0 || index >= len(entries) {
+		return ErrNoEntry
+	}
+	order := n.order
+	n.entries[key] = append(append([]Entry(nil), entries[:index]...), entries[index+1:]...)
+	if len(n.entries[key]) == 0 {
+		delete(n.entries, key)
+		n.order = slices.DeleteFunc(slices.Clone(n.order), func(k string) bool { return k == key })
+	}
+	if err := n.rewrite(); err != nil {
+		n.entries[key] = entries
+		n.order = order
+		return err
+	}
+	return nil
+}
+
+// rewrite mirrors an edit to the thread file by rewriting it from memory. The
+// caller holds n.mu and reverts its memory change when rewrite fails.
+func (n *Notebook) rewrite() error {
+	if n.file == "" || n.removed {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(n.file), 0o755); err != nil {
+		return err
+	}
+	if err := n.compact(); err != nil {
+		return err
+	}
+	n.torn = false
+	return nil
 }
 
 // clean replaces invalid UTF-8 before the write. json.Marshal would substitute
@@ -163,8 +230,36 @@ func (n *Notebook) Snapshot() map[string][]Entry {
 	return out
 }
 
+// Render bounds. A prompt carries the whole notebook, once per agent, so an
+// unbounded one costs every agent in the thread. One entry is clipped to its
+// head and tail, and when the entries together exceed the budget the oldest
+// drop; the curated context key never does.
+const (
+	renderEntryBytes  = 8192
+	renderBudgetBytes = 32768
+	// ContextKey is the key the context manager curates into.
+	ContextKey = "context"
+)
+
+// ClipMiddle keeps a quarter of max from the head of s and the rest from the
+// tail, with a marker between. An agent's verdict is usually its last line, so
+// the tail matters as much as the opening.
+func ClipMiddle(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	head, tailAt := max/4, len(s)-(max-max/4)
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	for tailAt < len(s) && !utf8.RuneStart(s[tailAt]) {
+		tailAt++
+	}
+	return fmt.Sprintf("%s\n[… %d bytes clipped …]\n%s", s[:head], tailAt-head, s[tailAt:])
+}
+
 // Render produces a markdown block for prompt injection. With no keys, every key
-// is rendered in insertion order.
+// is rendered in insertion order. The block is bounded by renderBudgetBytes.
 func (n *Notebook) Render(keys ...string) string {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -172,16 +267,48 @@ func (n *Notebook) Render(keys ...string) string {
 	if len(selected) == 0 {
 		selected = n.order
 	}
-	var b strings.Builder
-	b.WriteString("## Shared context\n")
+	type line struct {
+		key  string
+		at   time.Time
+		text string
+		keep bool
+	}
+	perKey := make(map[string][]*line, len(selected))
+	var newest []*line
 	for _, k := range selected {
-		entries := n.entries[k]
-		if len(entries) == 0 {
+		for _, e := range n.entries[k] {
+			l := &line{key: k, at: e.At, text: fmt.Sprintf("- [%s] %s\n", e.Author, ClipMiddle(e.Value, renderEntryBytes))}
+			perKey[k] = append(perKey[k], l)
+			newest = append(newest, l)
+		}
+	}
+	// The newest entries win the budget, whichever key they sit under.
+	sort.SliceStable(newest, func(i, j int) bool { return newest[i].at.After(newest[j].at) })
+	total, omitted := 0, 0
+	for _, l := range newest {
+		if l.key != ContextKey && total+len(l.text) > renderBudgetBytes {
+			omitted++
 			continue
 		}
-		fmt.Fprintf(&b, "\n### %s\n", k)
-		for _, e := range entries {
-			fmt.Fprintf(&b, "- [%s] %s\n", e.Author, e.Value)
+		total += len(l.text)
+		l.keep = true
+	}
+	var b strings.Builder
+	b.WriteString("## Shared context\n")
+	if omitted > 0 {
+		fmt.Fprintf(&b, "(%d older entries omitted to keep this section short)\n", omitted)
+	}
+	for _, k := range selected {
+		wrote := false
+		for _, l := range perKey[k] {
+			if !l.keep {
+				continue
+			}
+			if !wrote {
+				fmt.Fprintf(&b, "\n### %s\n", k)
+				wrote = true
+			}
+			b.WriteString(l.text)
 		}
 	}
 	return b.String()

@@ -202,6 +202,10 @@ func teaKeys(msg tea.KeyPressMsg) []tuiKey {
 			return one(keyCtrlK)
 		case 'b':
 			return one(keyCtrlB)
+		case 'r':
+			return one(keyCtrlR)
+		case 'o':
+			return one(keyCtrlO)
 		case 'g':
 			return one(keyEditor)
 		case 'j':

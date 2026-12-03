@@ -158,9 +158,10 @@ func TestRenderHistoryKeepsNewestWithinBudget(t *testing.T) {
 	if strings.Contains(got, "m00 ") {
 		t.Fatalf("oldest message kept past the budget")
 	}
-	newest := fmt.Sprintf("m39 %s", long)
-	if !strings.HasSuffix(got, "- user: "+newest[:historyMessageClip]+"…") {
-		t.Fatalf("newest message not clipped to %d chars", historyMessageClip)
+	// The newest message is clipped to its head and tail, not cut off.
+	last := got[strings.LastIndex(got, "- user: m39 "):]
+	if !strings.HasPrefix(last, "- user: m39 ") || !strings.Contains(last, "bytes clipped") || len(last) > historyMessageClip+100 {
+		t.Fatalf("newest message not clipped to %d chars: %d bytes", historyMessageClip, len(last))
 	}
 }
 

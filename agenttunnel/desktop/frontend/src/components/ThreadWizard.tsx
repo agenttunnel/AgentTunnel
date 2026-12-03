@@ -15,6 +15,11 @@ export type ThreadWizardProps = ThreadSetupProps & {
   onStart: () => void;
   /** Label for the start button. */
   startLabel: string;
+  /** Turns the PR interview on or off; it needs solo mode on to turn on. */
+  setInterview: (on: boolean) => Promise<void>;
+  /** Fetches a pull or merge request link into the review's own worktree.
+   * Rejects with the reason when the link cannot be opened. */
+  openReview: (url: string) => Promise<void>;
 };
 
 type WizardStep = 1 | 2 | 3;
@@ -43,7 +48,7 @@ function initialWizardStep(thread: ThreadState | null, summary: ThreadSummary | 
 }
 
 const STEPS: { step: WizardStep; label: string; sub: string }[] = [
-  { step: 1, label: "Mode", sub: "Team, solo or plan" },
+  { step: 1, label: "Mode", sub: "Team, solo, plan or PR review" },
   { step: 2, label: "Models", sub: "Who runs it" },
   { step: 3, label: "Schedule", sub: "Optional" },
 ];
@@ -52,11 +57,16 @@ const STEPS: { step: WizardStep; label: string; sub: string }[] = [
  * flow whose defaults are ready, so Start works from any step. A fresh thread
  * starts in the mode the user last started with. Rendered with key={thread id}
  * so switching threads re-derives the step. */
-export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
-  const soloOn = !!thread?.soloRuntime;
   const planOn = !!thread?.planRuntimes?.length;
+  const [reviewUrl, setReviewUrl] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState("");
+  const interviewOn = !!thread?.interview;
+  const soloOn = !!thread?.soloRuntime && !interviewOn;
+  const solo = !!thread?.soloRuntime;
   // Mirrors ThreadSetup's solo toggle: pinning solo on needs a harness — the
   // thread's current one, else the Orchestrator role's, else the first found.
   const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
@@ -76,7 +86,22 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
     // Once per mounted thread; the setup handlers are re-created every render.
   }, [thread?.id]);
 
-  const start = () => {
+  const start = async () => {
+    // A review opened on a link must have the request's head checked out before
+    // the first pass reads it; a link that cannot be opened keeps the wizard here.
+    if (interviewOn && reviewUrl.trim() && !thread?.reviewUrl) {
+      setOpening(true);
+      setOpenError("");
+      try {
+        await openReview(reviewUrl.trim());
+      } catch (e) {
+        setOpenError(e instanceof Error ? e.message : String(e));
+        setStep(1);
+        return;
+      } finally {
+        setOpening(false);
+      }
+    }
     setPref(LAST_MODE_KEY, thread?.soloRuntime ? JSON.stringify(thread.soloRuntime) : JSON.stringify("team"));
     onStart();
   };
@@ -112,9 +137,9 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
           <div className="setup-mode-cards">
             <button
               type="button"
-              className={`setup-mode-card${!soloOn && !planOn ? " on" : ""}`}
-              aria-pressed={!soloOn && !planOn}
-              onClick={() => (soloOn && setup.setSolo(null)) || (planOn && setup.setPlan(null))}
+              className={`setup-mode-card${!solo && !planOn ? " on" : ""}`}
+              aria-pressed={!solo && !planOn}
+              onClick={() => (solo && setup.setSolo(null)) || (planOn && setup.setPlan(null))}
             >
               <span className="setup-mode-title">Multi-agent</span>
               <span className="setup-mode-sub">
@@ -127,7 +152,10 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
               aria-pressed={soloOn}
               disabled={!firstSoloHarness}
               title={firstSoloHarness ? undefined : "No harness available yet"}
-              onClick={() => !soloOn && firstSoloHarness && setup.setSolo({ harness: firstSoloHarness })}
+              onClick={() => {
+                if (interviewOn) void setInterview(false);
+                else if (!solo && firstSoloHarness) void setup.setSolo({ harness: firstSoloHarness });
+              }}
             >
               <span className="setup-mode-title">Solo</span>
               <span className="setup-mode-sub">
@@ -151,11 +179,54 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
                   : "Needs a provider CLI — none detected yet."}
               </span>
             </button>
+            <button
+              type="button"
+              className={`setup-mode-card${interviewOn ? " on" : ""}`}
+              aria-pressed={interviewOn}
+              disabled={!firstSoloHarness}
+              title={firstSoloHarness ? undefined : "No harness available yet"}
+              onClick={() => {
+                if (interviewOn || !firstSoloHarness) return;
+                void (solo ? Promise.resolve() : setup.setSolo({ harness: firstSoloHarness })).then(() => setInterview(true));
+              }}
+            >
+              <span className="setup-mode-title">PR review</span>
+              <span className="setup-mode-sub">
+                Review a pull request on its own screen: the diff, the findings, and fixes you can hand to threads.
+              </span>
+            </button>
           </div>
+        )}
+        {step === 1 && interviewOn && (
+          <label className="wizard-link">
+            <span>Pull request or merge request link</span>
+            <input
+              type="url"
+              value={thread?.reviewUrl ?? reviewUrl}
+              disabled={opening || !!thread?.reviewUrl}
+              placeholder="https://github.com/owner/repo/pull/123"
+              spellCheck={false}
+              onChange={(e) => {
+                setReviewUrl(e.target.value);
+                setOpenError("");
+              }}
+              onKeyDown={(e) => e.key === "Enter" && void start()}
+            />
+            {openError ? (
+              <span className="hint err-text" role="alert">
+                {openError}
+              </span>
+            ) : (
+              <span className="hint">
+                The branch is fetched from origin into a worktree of its own. Leave it empty to review the branch this
+                project is on.
+              </span>
+            )}
+          </label>
         )}
 
         {step === 2 && !settings && <p className="hint">Loading roles…</p>}
-        {step === 2 && settings && soloOn && (
+        {step === 2 && settings && solo && (
           <>
             <SoloPickers
               thread={thread}
@@ -165,7 +236,11 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
               modelOptions={setup.modelOptions}
               harnessOptionsFor={setup.harnessOptionsFor}
             />
-            <p className="hint">One agent runs the whole turn. Switch modes in step 1.</p>
+            <p className="hint">
+              {interviewOn
+                ? "One agent reads the PR and answers as it. Switch modes in step 1."
+                : "One agent runs the whole turn. Switch modes in step 1."}
+            </p>
           </>
         )}
         {step === 2 && settings && planOn && (
@@ -178,7 +253,7 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
             harnessOptionsFor={setup.harnessOptionsFor}
           />
         )}
-        {step === 2 && settings && !soloOn && !planOn && (
+        {step === 2 && settings && !solo && !planOn && (
           <TeamSettings
             settings={settings}
             thread={thread}
@@ -230,8 +305,8 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
             Next: {STEPS[step].label}
           </button>
         )}
-        <button type="button" className="primary wizard-start" onClick={start}>
-          {startLabel}
+        <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
+          {opening ? "Fetching the request..." : startLabel}
         </button>
       </div>
     </div>

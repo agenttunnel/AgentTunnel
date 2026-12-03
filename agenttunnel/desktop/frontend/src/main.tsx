@@ -6,6 +6,7 @@ import "./styles/agents.css";
 import "./styles/conversation.css";
 import "./styles/navigation.css";
 import "./styles/layout.css";
+import "./styles/review.css";
 import { inDesktopShell, installExternalLinks } from "./lib/rpc";
 
 installExternalLinks();

@@ -93,7 +93,7 @@ func newScheduleDaemon(t *testing.T, stateDir string) *scheduleDaemonFixture {
 printf '{"type":"text","text":"report-%s"}\n' "$AT_THREAD_ID"`
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
 		f.promptsMu.Lock()
-		f.prompts[spec.ThreadID] = append(f.prompts[spec.ThreadID], spec.Prompt)
+		f.prompts[spec.ThreadID] = append(f.prompts[spec.ThreadID], harnessPrompt(spec))
 		f.promptsMu.Unlock()
 		script := runScript
 		f.parkMu.Lock()
@@ -463,4 +463,13 @@ func TestDaemonRecoversArmedSchedulesOnRestart(t *testing.T) {
 	if len(st.TriggeredFrom) != 1 || st.TriggeredFrom[0] != "restart-b" {
 		t.Fatalf("triggeredFrom = %v, want the restarted dep", st.TriggeredFrom)
 	}
+}
+
+// harnessPrompt is the prompt a run's model reads: the static half the session
+// carries in front of the dynamic one, as providers join them for every harness.
+func harnessPrompt(spec providers.SessionSpec) string {
+	if spec.SystemPrompt == "" {
+		return spec.Prompt
+	}
+	return spec.SystemPrompt + "\n\n" + spec.Prompt
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
@@ -67,6 +68,17 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}()
 
+	// A PR interview reads its branch once per turn. Only the ingestion turn
+	// fetches, so the base does not move under the questions that follow.
+	var branch gitdiff.BranchView
+	ingest := state.Interview && ingesting(state)
+	if state.Interview {
+		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), state.ReviewBase(), interviewDiffBudget, ingest)
+		if err != nil {
+			return fmt.Errorf("pr interview: %w", err)
+		}
+	}
+
 	var finalText string
 	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
@@ -87,7 +99,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		prompt := BuildSoloPrompt(renderHistory(priorMessages(state, userMessage)), userMessage, steering, subthreadsOffered(state))
+		history := renderHistory(priorMessages(state, userMessage))
+		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state))
+		if state.Interview {
+			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil)
+		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.
@@ -166,10 +182,15 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 	}
 	b.WriteString("\n\n## Request\n")
 	b.WriteString(userMessage)
+	b.WriteString("\n\n## Plan stage\n")
+	b.WriteString(planStageHelp)
 	if len(steering) > 0 {
 		b.WriteString("\n\n")
 		b.WriteString(soloSteeringSection(steering))
 	}
+	b.WriteString("\n\n## Pull requests\n")
+	b.WriteString("When you open a pull or merge request for this work, attach it to this thread so it shows in the thread's Pull Requests panel. Attach each one you open:\n\n")
+	b.WriteString("  \"$AT_TOOL\" tool pr-attach --url <pull or merge request link>\n")
 	if subthreads {
 		b.WriteString("\n\n## Subthreads\n")
 		b.WriteString("Start a subthread only for work that is genuinely unrelated to this request and better kept in its own context. ")

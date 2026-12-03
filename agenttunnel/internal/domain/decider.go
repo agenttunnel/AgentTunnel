@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -453,6 +454,17 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			}
 		}
 		return append(events, set), nil
+	case contracts.CmdInterviewSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Interview == nil {
+			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if *cmd.Interview && !s.Solo() {
+			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
 
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
@@ -544,7 +556,20 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if len(s.Tasks) >= maxTasks {
 			return nil, fmt.Errorf("%w: a thread holds at most %d tasks", ErrInvalidCommand, maxTasks)
 		}
-		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title}}, nil
+		var deps []string
+		for _, dep := range cmd.TaskAdd.DependsOn {
+			dep = strings.TrimSpace(dep)
+			if dep == "" || slices.Contains(deps, dep) {
+				continue
+			}
+			// A dependency must already be on the list, which also rules out
+			// self-reference and cycles.
+			if s.taskIndex(dep) < 0 {
+				return nil, fmt.Errorf("%w: task %q depends on unknown task %q; create it first", ErrInvalidCommand, name, dep)
+			}
+			deps = append(deps, dep)
+		}
+		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title, DependsOn: deps}}, nil
 
 	case contracts.CmdTaskStatusSet:
 		if !s.Exists {
@@ -878,6 +903,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Every assistant frame repeats the model; only a change is an event.
 		if obs.Model == "" || a.Model == obs.Model {
+			return nil, nil
+		}
+		return []contracts.EventPayload{obs}, nil
+
+	case contracts.CmdAgentSessionObserve:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.SessionObserved == nil {
+			return nil, fmt.Errorf("%w: session payload is required", ErrInvalidCommand)
+		}
+		obs := *cmd.SessionObserved
+		a, ok := s.Agents[obs.AgentID]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, obs.AgentID)
+		}
+		// Every frame of a run repeats its session. Only a new session, or the
+		// same one under a new harness, model or static prompt, is an event.
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
 			return nil, nil
 		}
 		return []contracts.EventPayload{obs}, nil

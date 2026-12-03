@@ -29,6 +29,7 @@ const (
 	CmdLeadRuntimeSet       CommandType = "thread.leads.runtime.set"
 	CmdSoloRuntimeSet       CommandType = "thread.solo.set"
 	CmdPlanRuntimeSet       CommandType = "thread.plan.set"
+	CmdInterviewSet         CommandType = "thread.interview.set"
 	CmdRoleRuntimeSet       CommandType = "thread.role.runtime.set"
 	CmdSubthreadSpawn       CommandType = "thread.subthread.spawn"
 	CmdThreadSchedule       CommandType = "thread.schedule"
@@ -40,6 +41,7 @@ const (
 	CmdAgentStatusSet       CommandType = "agent.status.set"
 	CmdUsageRecord          CommandType = "agent.usage.record"
 	CmdAgentModelObserve    CommandType = "agent.model.observe"
+	CmdAgentSessionObserve  CommandType = "agent.session.observe"
 	CmdSharedContextSet     CommandType = "context.shared.set"
 	CmdMailboxPost          CommandType = "mailbox.post"
 	CmdMessageAppend        CommandType = "thread.message.append"
@@ -89,6 +91,12 @@ type DispatchTask struct {
 	// explicit user choice (council membership) rather than an orchestrator
 	// pick, so it does not persist and never crosses a client boundary.
 	Override bool `json:"-"`
+
+	// Resume is the finished run a revived task continues. A run on the same
+	// harness and model resumes its session with ResumePrompt; otherwise it runs
+	// Task. Neither reaches the TaskDispatched event: they live for one run.
+	Resume       *AgentSession `json:"-"`
+	ResumePrompt string        `json:"-"`
 }
 
 // ScheduleSpec is what a scheduled thread runs once its dependencies finish:
@@ -121,6 +129,8 @@ type Command struct {
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`
 	PlanRuntime     *PlanRuntimeSet            `json:"planRuntime,omitempty"`
+	Interview       *bool                      `json:"interview,omitempty"`
+	ReviewURL       string                     `json:"reviewUrl,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`
 	ParentThreadID  ThreadID                   `json:"parentThreadId,omitempty"`
 	Owner           ThreadOwner                `json:"owner,omitempty"`
@@ -133,6 +143,7 @@ type Command struct {
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`
 	Usage           *UsageRecorded             `json:"usage,omitempty"`
 	ModelObserved   *AgentModelObserved        `json:"modelObserved,omitempty"`
+	SessionObserved *AgentSessionObserved      `json:"sessionObserved,omitempty"`
 	Status          *AgentStatusChanged        `json:"status,omitempty"`
 	SharedContext   *SharedContextSet          `json:"sharedContext,omitempty"`
 	Mailbox         *MailboxPosted             `json:"mailbox,omitempty"`
