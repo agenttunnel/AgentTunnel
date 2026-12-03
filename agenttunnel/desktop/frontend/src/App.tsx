@@ -235,6 +235,8 @@ export type ThreadState = {
   leadRuntimes?: LeadRuntimeView[];
   /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
   soloRuntime?: LeadRuntimeView;
+  /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
+  planRuntimes?: LeadRuntimeView[];
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
@@ -296,6 +298,8 @@ export type ThreadSummary = {
   issue?: { provider: string; iid: number; title: string; url: string } | null;
   /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
   soloRuntime?: LeadRuntimeView;
+  /** Plan panel; absent means not a plan thread. */
+  planRuntimes?: LeadRuntimeView[];
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */
@@ -2244,10 +2248,10 @@ export default function App() {
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
-  const replyAuthor = thread?.soloRuntime ? "Solo" : "Orchestrator";
+  const replyAuthor = thread?.soloRuntime ? "Solo" : thread?.planRuntimes?.length ? "Plan" : "Orchestrator";
   const lastTurn = turnBlocks[turnBlocks.length - 1];
   const replySince =
-    lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo")
+    lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo" || m.author === "plan")
       ? lastTurn[0].at
       : undefined;
   // A last turn that ended with no reply says how it ended, so a Stop or a
@@ -2938,6 +2942,26 @@ export default function App() {
     if (!rpc || !activeId) return;
     try {
       await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
+  /** Turns plan mode on (a non-empty panel) or off (null); from the next turn
+   * the thread's planners draft a plan and change nothing. */
+  const setPlan = async (rts: LeadRuntimeView[] | null) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setPlan", {
+        threadId: activeId,
+        runtimes: (rts ?? []).map((rt) => ({
+          harness: rt.harness ?? "",
+          model: rt.model ?? "",
+          variant: rt.variant ?? "",
+        })),
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -4648,6 +4672,7 @@ export default function App() {
                     addingLead={addingLead}
                     setLeadRuntime={setLeadRuntime}
                     setSolo={setSolo}
+                    setPlan={setPlan}
                     setAutoApprovedModels={setAutoApprovedModels}
                     harnessInfo={harnesses}
                     updateRole={updateRole}
@@ -4676,7 +4701,10 @@ export default function App() {
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
-                <EmptyChat solo={!!thread.soloRuntime} interview={!!thread.interview} onStarter={pickStarter} />
+                <EmptyChat
+                  mode={thread.interview ? "interview" : thread.soloRuntime ? "solo" : thread.planRuntimes?.length ? "plan" : "team"}
+                  onStarter={pickStarter}
+                />
               )}
               <MessageActionsContext.Provider value={messageActions}>
                 <MessageImageContext.Provider value={messageImages}>
@@ -4898,6 +4926,7 @@ export default function App() {
                   addingLead={addingLead}
                   setLeadRuntime={setLeadRuntime}
                   setSolo={setSolo}
+                  setPlan={setPlan}
                   setAutoApprovedModels={setAutoApprovedModels}
                   harnessInfo={harnesses}
                   updateRole={updateRole}

@@ -167,6 +167,8 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.SoloRuntime = &rt
 		}
 
+	case contracts.PlanRuntimeSet:
+		s.PlanRuntimes = append([]contracts.LeadRuntime(nil), p.Runtimes...)
 	case contracts.InterviewSet:
 		s.Interview = p.Enabled
 		s.ReviewURL = ""

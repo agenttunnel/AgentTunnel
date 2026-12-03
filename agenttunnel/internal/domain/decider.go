@@ -417,11 +417,43 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			if s.Leads > 1 {
 				events = append(events, contracts.LeadsSet{Count: 1})
 			}
+			// Solo and plan are exclusive modes; the newer choice wins.
+			if s.Planning() {
+				events = append(events, contracts.PlanRuntimeSet{})
+			}
 		}
 		// A zero runtime clears solo mode; the projector reads an empty
 		// Harness as "off".
 		return append(events, set), nil
 
+	case contracts.CmdPlanRuntimeSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.PlanRuntime == nil {
+			return nil, fmt.Errorf("%w: plan runtime is required", ErrInvalidCommand)
+		}
+		set := *cmd.PlanRuntime
+		if len(set.Runtimes) > contracts.MaxPlanners {
+			return nil, fmt.Errorf("%w: a plan has at most %d planners", ErrInvalidCommand, contracts.MaxPlanners)
+		}
+		for _, rt := range set.Runtimes {
+			if !rt.Harness.Valid() {
+				return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidCommand, rt.Harness)
+			}
+		}
+		events := []contracts.EventPayload{}
+		if len(set.Runtimes) > 0 {
+			// A plan thread has no orchestrator team, and solo is the other
+			// exclusive mode: the newer choice wins.
+			if s.Leads > 1 {
+				events = append(events, contracts.LeadsSet{Count: 1})
+			}
+			if s.Solo() {
+				events = append(events, contracts.SoloRuntimeSet{})
+			}
+		}
+		return append(events, set), nil
 	case contracts.CmdInterviewSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -468,6 +500,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// solo mode away behind the caller's back.
 		if *cmd.Leads > 1 && s.SoloRuntime != nil {
 			return nil, fmt.Errorf("%w: a solo thread runs one agent; turn solo mode off first", ErrInvalidCommand)
+		}
+		if *cmd.Leads > 1 && s.Planning() {
+			return nil, fmt.Errorf("%w: a plan thread has no team; turn plan mode off first", ErrInvalidCommand)
 		}
 		events := []contracts.EventPayload{contracts.LeadsSet{Count: *cmd.Leads}}
 		// A team of leads agrees through peer messages, so a multi-lead thread

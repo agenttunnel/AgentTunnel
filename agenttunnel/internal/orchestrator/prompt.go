@@ -436,7 +436,12 @@ func renderHistory(messages []domain.Message) string {
 	total := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
-		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), historyMessageClip)
+		// A posted plan is the one message a later build needs whole.
+		keep := historyMessageClip
+		if m.Author == planAuthor {
+			keep = planMessageClip
+		}
+		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), keep)
 		if total+len(line)+1 > historyBudget {
 			break
 		}

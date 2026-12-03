@@ -476,6 +476,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		return err
 	}
 
+	// A plan thread drafts a plan and changes nothing; see runPlanTurn.
+	if state.Planning() {
+		return o.runPlanTurn(ctx, threadID, userMessage, images, state.PlanRuntimes)
+	}
+
 	// A solo thread takes its own turn shape: one agent on the thread's solo
 	// runtime works the request directly, with no orchestrator team behind it.
 	if state.SoloRuntime != nil {

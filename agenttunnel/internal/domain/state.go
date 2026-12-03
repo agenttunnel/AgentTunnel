@@ -123,6 +123,10 @@ type ThreadState struct {
 	// SoloRuntime is the thread's solo override: one agent on one harness, no
 	// orchestrator team. Nil means orchestrator mode. Read through Solo.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// PlanRuntimes is the thread's plan panel: planners that draft a plan and
+	// never change the repository. One entry is a solo plan, several a
+	// multi-model plan. Empty means not a plan thread. Read through Planning.
+	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// Interview marks a solo thread as a PR interview: the agent speaks as the
 	// pull request the thread's branch makes against the default branch. Only a
 	// solo thread can hold it; clearing solo mode clears it.
@@ -285,6 +289,10 @@ func (s *ThreadState) LastTurnEndedAt() time.Time {
 // harness, no orchestrator team.
 func (s *ThreadState) Solo() bool { return s.SoloRuntime != nil }
 
+// Planning reports whether the thread is a plan thread: its turns draft a plan
+// and change nothing.
+func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
+
 // NewThreadState returns an empty read model for a thread.
 func NewThreadState(id contracts.ThreadID) *ThreadState {
 	return &ThreadState{
@@ -385,6 +393,7 @@ func (s *ThreadState) Clone() *ThreadState {
 		rt := *s.SoloRuntime
 		c.SoloRuntime = &rt
 	}
+	c.PlanRuntimes = append([]contracts.LeadRuntime(nil), s.PlanRuntimes...)
 	c.RoleRuntimes = make(map[string]contracts.LeadRuntime, len(s.RoleRuntimes))
 	for k, v := range s.RoleRuntimes {
 		c.RoleRuntimes[k] = v

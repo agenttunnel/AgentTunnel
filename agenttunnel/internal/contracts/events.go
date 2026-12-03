@@ -31,6 +31,7 @@ const (
 	EvtLeadsSet                EventType = "thread.leads-set"
 	EvtLeadRuntimeSet          EventType = "thread.lead-runtime-set"
 	EvtSoloRuntimeSet          EventType = "thread.solo-runtime-set"
+	EvtPlanRuntimeSet          EventType = "thread.plan-runtime-set"
 	EvtInterviewSet            EventType = "thread.interview-set"
 	EvtRoleRuntimeSet          EventType = "thread.role-runtime-set"
 	EvtSubthreadSpawned        EventType = "thread.subthread-spawned"
@@ -160,6 +161,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[LeadRuntimeSet](data)
 	case EvtSoloRuntimeSet:
 		return decodePayload[SoloRuntimeSet](data)
+	case EvtPlanRuntimeSet:
+		return decodePayload[PlanRuntimeSet](data)
 	case EvtInterviewSet:
 		return decodePayload[InterviewSet](data)
 	case EvtRoleRuntimeSet:
@@ -439,6 +442,19 @@ type SoloRuntimeSet struct {
 }
 
 func (SoloRuntimeSet) eventType() EventType { return EvtSoloRuntimeSet }
+
+// MaxPlanners bounds a plan thread's panel of planning models.
+const MaxPlanners = 4
+
+// PlanRuntimeSet sets a thread's plan panel. Plan mode produces a plan and
+// never changes the repository: one runtime is a solo plan, several are a
+// multi-model plan whose planners draft independently before one merge. An
+// empty list clears plan mode and returns the thread to orchestrator mode.
+type PlanRuntimeSet struct {
+	Runtimes []LeadRuntime `json:"runtimes"`
+}
+
+func (PlanRuntimeSet) eventType() EventType { return EvtPlanRuntimeSet }
 
 // InterviewSet turns a solo thread's PR interview on or off. In an interview
 // the agent speaks as the pull request: its first turn ingests the branch

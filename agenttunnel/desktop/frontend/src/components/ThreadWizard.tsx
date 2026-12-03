@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
 import {
+  PlanPickers,
   ScheduleSection,
   SoloPickers,
   StatusReportsSection,
@@ -41,13 +42,13 @@ function loadLastSolo(): LeadRuntimeView | null {
  * persists immediately through its usual RPC, so a remount loses nothing. */
 function initialWizardStep(thread: ThreadState | null, summary: ThreadSummary | null): WizardStep {
   if (summary?.waiting) return 3;
-  const soloChosen = !!thread?.soloRuntime;
+  const soloChosen = !!thread?.soloRuntime || !!thread?.planRuntimes?.length;
   const leadTouched = (thread?.leadRuntimes ?? []).some((rt) => rt.harness || rt.model);
   return soloChosen || leadTouched ? 2 : 1;
 }
 
 const STEPS: { step: WizardStep; label: string; sub: string }[] = [
-  { step: 1, label: "Mode", sub: "Team, solo or PR review" },
+  { step: 1, label: "Mode", sub: "Team, solo, plan or PR review" },
   { step: 2, label: "Models", sub: "Who runs it" },
   { step: 3, label: "Schedule", sub: "Optional" },
 ];
@@ -59,6 +60,7 @@ const STEPS: { step: WizardStep; label: string; sub: string }[] = [
 export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
+  const planOn = !!thread?.planRuntimes?.length;
   const [reviewUrl, setReviewUrl] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
@@ -75,7 +77,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   // one started with. Applied once, through the same RPC a click would use.
   const applied = useRef(false);
   useEffect(() => {
-    if (applied.current || !thread || initialWizardStep(thread, summary) !== 1 || thread.soloRuntime) return;
+    if (applied.current || !thread || initialWizardStep(thread, summary) !== 1 || thread.soloRuntime || planOn) return;
     applied.current = true;
     const last = loadLastSolo();
     if (last && setup.harnessOptionsFor("").some((o) => o.value === last.harness)) {
@@ -135,9 +137,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <div className="setup-mode-cards">
             <button
               type="button"
-              className={`setup-mode-card${!solo ? " on" : ""}`}
-              aria-pressed={!solo}
-              onClick={() => solo && setup.setSolo(null)}
+              className={`setup-mode-card${!solo && !planOn ? " on" : ""}`}
+              aria-pressed={!solo && !planOn}
+              onClick={() => (solo && setup.setSolo(null)) || (planOn && setup.setPlan(null))}
             >
               <span className="setup-mode-title">Multi-agent</span>
               <span className="setup-mode-sub">
@@ -159,6 +161,21 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
               <span className="setup-mode-sub">
                 {firstSoloHarness
                   ? `One agent runs the whole turn on ${firstSoloHarness}.`
+                  : "Needs a provider CLI — none detected yet."}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`setup-mode-card${planOn ? " on" : ""}`}
+              aria-pressed={planOn}
+              disabled={!firstSoloHarness}
+              title={firstSoloHarness ? undefined : "No harness available yet"}
+              onClick={() => !planOn && firstSoloHarness && setup.setPlan([{ harness: firstSoloHarness }])}
+            >
+              <span className="setup-mode-title">Plan</span>
+              <span className="setup-mode-sub">
+                {firstSoloHarness
+                  ? "Planners read the repo and draft a plan. Nothing is changed."
                   : "Needs a provider CLI — none detected yet."}
               </span>
             </button>
@@ -226,7 +243,17 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
             </p>
           </>
         )}
-        {step === 2 && settings && !solo && (
+        {step === 2 && settings && planOn && (
+          <PlanPickers
+            thread={thread}
+            setPlan={setup.setPlan}
+            refreshModels={setup.refreshModels}
+            addModel={setup.addModel}
+            modelOptions={setup.modelOptions}
+            harnessOptionsFor={setup.harnessOptionsFor}
+          />
+        )}
+        {step === 2 && settings && !solo && !planOn && (
           <TeamSettings
             settings={settings}
             thread={thread}
