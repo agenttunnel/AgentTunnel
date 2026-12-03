@@ -79,3 +79,17 @@ func TestSoloPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
 		t.Fatalf("a solo thread that cannot start subthreads must not mention them:\n%s", without)
 	}
 }
+
+// Every thread shape is told to plan first: the solo prompt, the lead prompt and
+// the council facilitator all document the task-list tools the composer shows.
+func TestPlanStageIsPromptedForEveryThreadShape(t *testing.T) {
+	o := &Orchestrator{}
+	for name, prompt := range map[string]string{
+		"solo":        BuildSoloPrompt("", "x", nil, false),
+		"facilitator": o.councilFacilitatorPrompt(CouncilSpec{Topic: "q"}, nil),
+	} {
+		if !strings.Contains(prompt, "tool task-create --name") || !strings.Contains(prompt, "--depends-on") {
+			t.Errorf("%s prompt should document task-create with dependencies:\n%s", name, prompt)
+		}
+	}
+}

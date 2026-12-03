@@ -49,7 +49,7 @@ import { useDrawers } from "./lib/useDrawers";
 import { PeerChat } from "./components/PeerChat";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
-import { TaskList, type TaskItem } from "./components/TaskList";
+import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
 import type { DropdownOption } from "./components/Dropdown";
@@ -2171,7 +2171,6 @@ export default function App() {
     [thread?.agents, rolesById],
   );
   const pendingComments = useMemo(() => comments.filter((c) => !c.submitted), [comments]);
-  const tasks = thread?.tasks ?? [];
   const running = useMemo(() => agents.filter((a) => a.status === "running"), [agents]);
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
@@ -4528,6 +4527,7 @@ export default function App() {
               slashCommands={composerSlashCommands}
               onPickSlash={composerPickSlash}
               userPrompts={composerUserPrompts}
+              tasks={thread?.tasks}
             />
           </>
         ) : tab === "review" ? (
@@ -4558,7 +4558,6 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <div className="board-view">
-            {tasks.length > 0 && <TaskList tasks={tasks} />}
             <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
           </div>
         ) : tab === "doc" && docPath !== null ? (

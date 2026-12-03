@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -90,8 +91,46 @@ func TestProjectTasksFollowsAddAndStatus(t *testing.T) {
 		t.Fatalf("tasks = %+v, want %+v", s.Tasks, want)
 	}
 	for i := range want {
-		if s.Tasks[i] != want[i] {
+		if !reflect.DeepEqual(s.Tasks[i], want[i]) {
 			t.Fatalf("tasks[%d] = %+v, want %+v", i, s.Tasks[i], want[i])
 		}
+	}
+}
+
+func TestDecideTaskAddKeepsOnlyKnownDependencies(t *testing.T) {
+	s := existingThread()
+	s.Tasks = []TaskItem{{Name: "api", Title: "Design the API", Status: contracts.TaskTodo}}
+
+	cmd := taskAdd("ui", "Build the UI")
+	cmd.TaskAdd.DependsOn = []string{" api ", "api", ""}
+	evs, err := Decide(cmd, s)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := evs[0].(contracts.TaskAdded).DependsOn; !reflect.DeepEqual(got, []string{"api"}) {
+		t.Fatalf("dependsOn = %v, want [api]", got)
+	}
+
+	for _, deps := range [][]string{{"missing"}, {"self"}} {
+		bad := taskAdd("self", "Depends on a task that is not there yet")
+		bad.TaskAdd.DependsOn = deps
+		if _, err := Decide(bad, s); err == nil {
+			t.Fatalf("dependsOn %v should be rejected: a dependency must already be on the list", deps)
+		}
+	}
+}
+
+func TestProjectTasksCarryDependencies(t *testing.T) {
+	s := existingThread()
+	for _, p := range []contracts.EventPayload{
+		contracts.TaskAdded{Name: "api", Title: "Design the API"},
+		contracts.TaskAdded{Name: "ui", Title: "Build the UI", DependsOn: []string{"api"}},
+	} {
+		if err := Project(s, contracts.Event{ThreadID: "t1", Payload: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.Tasks[1].DependsOn; !reflect.DeepEqual(got, []string{"api"}) {
+		t.Fatalf("ui dependsOn = %v, want [api]", got)
 	}
 }

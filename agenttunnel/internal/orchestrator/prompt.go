@@ -27,6 +27,19 @@ const askHelp = "Ask the human only when you are blocked on a decision only they
 	"  \"$AT_TOOL\" tool ask --kind choice|multi|text --question \"<question>\" [--option \"<answer>\" ...] [--notify <agent>]\n\n" +
 	"choice takes one option, multi takes several, text takes a free answer. The command blocks until the human answers and prints the answer, so run it as a normal foreground command. If it reports no answer, carry on on a stated assumption."
 
+// planStageHelp documents the plan stage for every thread shape. The task list
+// it builds is what the user watches beside the composer, so it is the plan's
+// single record: tasks are created before work starts and moved as it goes.
+const planStageHelp = "Before any other work, write the plan as the thread's task list, which the user watches update live: " +
+	"one task per concrete step, in order, with --depends-on naming the earlier tasks that must finish first " +
+	"(tasks that do not depend on each other can run in parallel). A dependency must already be on the list, so create it first. " +
+	"Then move each task to doing when it starts and to done once it is verified. " +
+	"Skip the list only when the request is a single step.\n\n" +
+	"  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\" [--depends-on <name>,<name>]\n" +
+	"  \"$AT_TOOL\" tool task-update --name <short-name> --status todo|doing|done\n" +
+	"  \"$AT_TOOL\" tool task-list\n\n" +
+	"Keep the list current: add a task when new work turns up, and end the turn with every task done."
+
 // BuildSubagentPrompt assembles a subagent's prompt from its role prompt, its
 // task, the user's request the task serves (omitted when empty, clipped when
 // long, so the agent can judge its slice against what was asked), the inherited context, the shared notebook and the open review threads,
@@ -259,11 +272,8 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 		b.WriteString("  \"$AT_TOOL\" tool revive --to <agent name or id> --text \"<question>\"\n\n")
 		b.WriteString("The revived run sees its original task, its previous log, and your question, so ask as if continuing the same conversation. Only finished agents can be revived; a running one reads a message instead.")
 	}
-	b.WriteString("\n\n## Tracking the plan\n")
-	b.WriteString("Keep the thread's task list in step with the plan you agreed. Add each task once, then move it as it progresses:\n\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\"\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-update --name <short-name> --status todo|doing|done\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-list\n")
+	b.WriteString("\n\n## Plan stage\n")
+	b.WriteString(planStageHelp)
 	b.WriteString("\n\n## Other threads\n")
 	b.WriteString("You can see the other threads in this environment and delete one. Delete only when the user asks you to clean up:\n\n")
 	b.WriteString("  \"$AT_TOOL\" tool thread-list\n")

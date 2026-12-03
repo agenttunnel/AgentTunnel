@@ -163,6 +163,8 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 	}
 	b.WriteString("\n\n## Request\n")
 	b.WriteString(userMessage)
+	b.WriteString("\n\n## Plan stage\n")
+	b.WriteString(planStageHelp)
 	if len(steering) > 0 {
 		b.WriteString("\n\n")
 		b.WriteString(soloSteeringSection(steering))
