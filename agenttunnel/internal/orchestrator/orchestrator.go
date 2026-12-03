@@ -538,6 +538,13 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// Pending spawn requests never outlive their turn, whatever the exit path.
 	defer o.runner.spawns.clear(threadID)
+	// Nor do tool calls: a last-wave subagent's spawn request, or anything the
+	// closing pass printed, would otherwise be adopted by the next turn.
+	defer func() { o.runner.DrainTools(threadID) }()
+	// Subagents judge their slice against this turn's request, not whatever
+	// message the user sent last.
+	o.runner.setTurnRequest(threadID, userMessage)
+	defer o.runner.clearTurnRequest(threadID)
 
 	// Each lead keeps the last non-empty thing it said, so a later quiet pass
 	// does not erase an earlier report.

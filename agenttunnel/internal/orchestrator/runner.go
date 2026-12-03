@@ -100,6 +100,11 @@ type Runner struct {
 
 	spawns *spawnStore
 
+	// turnRequests holds each running turn's request, so its subagents see what
+	// this turn was asked even after the user steers or another message lands.
+	turnMu       sync.Mutex
+	turnRequests map[contracts.ThreadID]string
+
 	// steers holds the team lead's steers to subagents, read when each
 	// subagent's next run prompt is built.
 	steers *steerQueue
@@ -721,8 +726,11 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 		if werr != nil {
 			stored = "[failed: " + werr.Error() + "] " + stored
 		}
+		// A rerun under the same name (revive, retry) supersedes the old
+		// result; keeping both would put a stale or failed one in every later
+		// prompt.
 		key := "result_" + t.Name
-		r.notebookFor(threadID).Append(key, stored, string(t.AgentID))
+		r.notebookFor(threadID).Set(key, stored, string(t.AgentID))
 		r.setSharedContext(ctx, threadID, key, stored, t.AgentID)
 	}
 	return summary, werr
@@ -1286,10 +1294,32 @@ func (r *Runner) autoModeFor(ctx context.Context, threadID contracts.ThreadID) b
 	return st.AutoMode
 }
 
-// userRequestFor is the thread's latest user-authored message, which the
-// subagent prompt carries so a task is judged against what was asked. "" when
-// there is none.
+func (r *Runner) setTurnRequest(threadID contracts.ThreadID, text string) {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turnRequests == nil {
+		r.turnRequests = map[contracts.ThreadID]string{}
+	}
+	r.turnRequests[threadID] = text
+}
+
+func (r *Runner) clearTurnRequest(threadID contracts.ThreadID) {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	delete(r.turnRequests, threadID)
+}
+
+// userRequestFor is the request a subagent's task is judged against: the
+// running turn's own request, else the thread's latest user-authored message,
+// else its controller's (a relaunched thread's opener has no user author). ""
+// when there is none.
 func (r *Runner) userRequestFor(ctx context.Context, threadID contracts.ThreadID) string {
+	r.turnMu.Lock()
+	text, ok := r.turnRequests[threadID]
+	r.turnMu.Unlock()
+	if ok && strings.TrimSpace(text) != "" {
+		return text
+	}
 	if r.engine == nil {
 		return ""
 	}
@@ -1298,7 +1328,7 @@ func (r *Runner) userRequestFor(ctx context.Context, threadID contracts.ThreadID
 		return ""
 	}
 	for i := len(st.Messages) - 1; i >= 0; i-- {
-		if st.Messages[i].Author == "user" {
+		if a := st.Messages[i].Author; a == "user" || (st.ControlledBy != "" && a == string(st.ControlledBy)) {
 			return st.Messages[i].Text
 		}
 	}
