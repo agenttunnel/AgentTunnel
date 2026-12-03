@@ -7,7 +7,7 @@
 
 import { fuzzyScore } from "./fuzzy";
 
-export type CenterTab = "chat" | "review" | "files" | "graph" | "board" | "p2p";
+export type CenterTab = "chat" | "review" | "files" | "graph" | "board" | "p2p" | "context";
 
 export type SlashCommand = {
   name: string;
@@ -42,6 +42,7 @@ const CENTER_TABS: { tab: CenterTab; description: string }[] = [
   { tab: "graph", description: "Show the agent graph" },
   { tab: "board", description: "Show the task board" },
   { tab: "p2p", description: "Show the agent-to-agent chat" },
+  { tab: "context", description: "Compose context cards into your next turn" },
 ];
 
 export function buildCommands<P extends string>(a: SlashActions<P>): SlashCommand[] {

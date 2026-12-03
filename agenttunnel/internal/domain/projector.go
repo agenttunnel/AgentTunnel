@@ -256,6 +256,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.SharedOrder = append(s.SharedOrder, p.Key)
 		}
 		s.Shared[p.Key] = p.Value
+		s.SharedAuthors[p.Key] = p.AuthorID
 
 	case contracts.MailboxPosted:
 		s.Mailbox = append(s.Mailbox, MailboxMessage{From: p.From, To: p.To, Kind: p.Kind, Body: p.Body, At: e.At, Turn: s.Turn})

@@ -59,6 +59,7 @@ const CENTER_TABS: { tab: CenterTab; label: string }[] = [
   { tab: "graph", label: "Show agent graph" },
   { tab: "p2p", label: "Show agent chat" },
   { tab: "board", label: "Show task board" },
+  { tab: "context", label: "Show context composer" },
 ];
 
 const PAGES = [

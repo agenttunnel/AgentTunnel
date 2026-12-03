@@ -17,6 +17,7 @@ export const CENTER_TAB_KEYS: { tab: CenterTab; label: string }[] = [
   { tab: "graph", label: "Graph" },
   { tab: "p2p", label: "P2P" },
   { tab: "board", label: "Board" },
+  { tab: "context", label: "Context" },
 ];
 
 /** The key cap of a center tab's shortcut, e.g. "⌥2". */

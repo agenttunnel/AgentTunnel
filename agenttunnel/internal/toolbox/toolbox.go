@@ -84,6 +84,11 @@ const (
 	// queued in the tool inbox and drained by the orchestrator's toolTasks
 	// after the pass, not answered at once.
 	KindRevive Kind = "revive"
+	// KindContext saves a context card — a title and a short text — to the
+	// thread's shared hub, attributed to the caller. Answered at once so the
+	// card is on screen and in teammates' next prompts without waiting for a
+	// pass to end; see Runner.SaveContext.
+	KindContext Kind = "context"
 )
 
 // IsReview reports whether a kind is a review-thread call.

@@ -47,6 +47,7 @@ import { AgentGraph } from "./components/AgentGraph";
 import { DrawerToggle } from "./components/DrawerToggle";
 import { useDrawers } from "./lib/useDrawers";
 import { PeerChat } from "./components/PeerChat";
+import { ContextComposer } from "./components/ContextComposer";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { TaskList, type TaskItem } from "./components/TaskList";
@@ -237,6 +238,9 @@ export type ThreadState = {
   turn: number;
   turns: TurnUsage[] | null;
   shared: Record<string, string> | null;
+  /** Who last wrote each shared key; empty means the orchestrator. Absent on older daemons. */
+  sharedAuthors?: Record<string, string> | null;
+  sharedOrder?: string[] | null;
   reviewComments: ReviewComment[] | null;
   /** Reviewer threads on diff lines. Absent on daemons that predate them. */
   reviewThreads?: ReviewThread[] | null;
@@ -850,7 +854,7 @@ export default function App() {
   };
 
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p"
+    "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p" | "context"
   >(activeId, "chat", "at.tab");
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
@@ -1085,6 +1089,15 @@ export default function App() {
     setDrafts((prev) => ({ ...prev, [draftKeyRef.current]: text }));
     pendingCaret.current = text.length;
     taRef.current?.focus();
+  });
+  // A composed context group joins the draft, after anything already typed,
+  // and the chat opens so the user can add their ask and send.
+  const useContextBlock = useLatestCallback((text: string) => {
+    setDrafts((prev) => {
+      const cur = prev[draftKeyRef.current] ?? "";
+      return { ...prev, [draftKeyRef.current]: cur.trim() ? `${cur.trimEnd()}\n\n${text}\n\n` : `${text}\n\n` };
+    });
+    setTab("chat");
   });
   const openReview = useLatestCallback(() => setTab("review"));
   const messageActions = useMemo<MessageActions>(
@@ -4221,6 +4234,16 @@ export default function App() {
                 <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
               )}
             </div>
+            <div
+              className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+              {...tabProps(tab === "context", () => setTab("context"))}
+              title={`Context cards (${centerTabHint("context")})`}
+            >
+              Context
+              {Object.keys(thread?.shared ?? {}).length > 0 && (
+                <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
+              )}
+            </div>
             {docPath !== null && (
               <div
                 className={`tab ${tab === "doc" ? "on" : ""}`}
@@ -4572,6 +4595,17 @@ export default function App() {
               onClose={closeDoc}
             />
           </Suspense>
+        ) : tab === "context" ? (
+          <ContextComposer
+            key={activeId ?? ""}
+            threadId={activeId ?? ""}
+            shared={thread?.shared}
+            sharedOrder={thread?.sharedOrder}
+            sharedAuthors={thread?.sharedAuthors}
+            agents={agents}
+            roleNames={rolesById}
+            onUse={useContextBlock}
+          />
         ) : tab === "p2p" ? (
           <PeerChat
             key={activeId ?? ""}
