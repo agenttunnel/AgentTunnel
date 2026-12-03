@@ -153,3 +153,24 @@ test("a live context event keeps its owner, so a new card shows who saved it", (
   expect(s.shared).toEqual({ Schema: "ids are UUIDs" });
   expect(s.sharedAuthors).toEqual({ Schema: "agent-other" });
 });
+
+test("a removed card leaves the folded hub", () => {
+  const base = {
+    version: 1,
+    shared: { Goal: "ship it", Schema: "ids are ULIDs" },
+    sharedOrder: ["Goal", "Schema"],
+    sharedAuthors: { Goal: "", Schema: "agent-impl" },
+  } as unknown as ThreadState;
+  const r = foldThreadEvent(base, {
+    seq: 2,
+    type: "context.shared-set",
+    threadId: "t1",
+    at: "2026-01-01T00:00:00Z",
+    payload: { key: "Schema", value: "", authorId: "agent-impl", removed: true },
+  });
+  if (r.kind !== "applied") throw new Error("not applied");
+  const s = r.state as ThreadState & { sharedOrder: string[]; sharedAuthors: Record<string, string> };
+  expect(s.shared).toEqual({ Goal: "ship it" });
+  expect(s.sharedOrder).toEqual(["Goal"]);
+  expect(s.sharedAuthors).toEqual({ Goal: "" });
+});

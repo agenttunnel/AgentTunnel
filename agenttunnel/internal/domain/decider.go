@@ -421,6 +421,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// Harness as "off".
 		return append(events, set), nil
 
+	case contracts.CmdInterviewSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Interview == nil {
+			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if *cmd.Interview && !s.Solo() {
+			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
+
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -842,6 +854,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Every assistant frame repeats the model; only a change is an event.
 		if obs.Model == "" || a.Model == obs.Model {
+			return nil, nil
+		}
+		return []contracts.EventPayload{obs}, nil
+
+	case contracts.CmdAgentSessionObserve:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.SessionObserved == nil {
+			return nil, fmt.Errorf("%w: session payload is required", ErrInvalidCommand)
+		}
+		obs := *cmd.SessionObserved
+		a, ok := s.Agents[obs.AgentID]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, obs.AgentID)
+		}
+		// Every frame of a run repeats its session. Only a new session, or the
+		// same one under a new harness, model or static prompt, is an event.
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
 			return nil, nil
 		}
 		return []contracts.EventPayload{obs}, nil

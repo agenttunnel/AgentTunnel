@@ -171,19 +171,23 @@ func tuiMarkdownRows(text string, width int, base tuiInk) []tuiRow {
 		out = append(out, rows...)
 	}
 	inCode := false
+	var lexer *tuiLexer // the open fence's highlighter, nil when unknown
 	for _, raw := range strings.Split(text, "\n") {
 		line := tuiSanitize(strings.ReplaceAll(raw, "\t", "    "))
 		trim := strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(trim, "```"):
 			inCode = !inCode
+			lexer = nil
 			if inCode {
-				if lang := strings.TrimSpace(trim[3:]); lang != "" {
-					emit(tuiText(lang, tuiInk{fg: tuiColFaint}).fit(width))
+				tag := strings.TrimSpace(trim[3:])
+				lexer = tuiLexerFor(tag)
+				if tag != "" {
+					emit(tuiText(tag, tuiInk{fg: tuiColFaint}).fit(width))
 				}
 			}
 		case inCode:
-			emit(tuiCodeRows(line, width)...)
+			emit(tuiCodeRows(line, width, lexer)...)
 		case trim == "":
 			pendingBlank = true
 		default:
@@ -193,13 +197,15 @@ func tuiMarkdownRows(text string, width int, base tuiInk) []tuiRow {
 	return out
 }
 
-// tuiCodeRows is one line of a fenced block as a panel row exactly width wide.
-// Code is never reflowed or styled inline.
-func tuiCodeRows(line string, width int) []tuiRow {
+// tuiCodeRows is one line of a fenced block as panel rows exactly width wide.
+// lexer colors the tokens (nil leaves the line plain). Code is never reflowed;
+// highlighting happens before the hard split, so a token cut by a wrap keeps
+// its ink and no escape is ever cut.
+func tuiCodeRows(line string, width int, lexer *tuiLexer) []tuiRow {
 	pad := min(2, width-1)
 	ink := tuiInk{fg: tuiColText, bg: tuiColBar}
 	prefix := tuiText(strings.Repeat(" ", pad), ink)
-	rows := tuiHardSplit(tuiText(line, ink), width-pad)
+	rows := tuiHardSplit(tuiHighlightRow(line, ink, lexer), width-pad)
 	for i, r := range rows {
 		rows[i] = prefix.join(r).padTo(width, tuiInk{bg: tuiColBar})
 	}

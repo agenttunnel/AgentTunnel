@@ -31,6 +31,7 @@ const (
 	EvtLeadsSet                EventType = "thread.leads-set"
 	EvtLeadRuntimeSet          EventType = "thread.lead-runtime-set"
 	EvtSoloRuntimeSet          EventType = "thread.solo-runtime-set"
+	EvtInterviewSet            EventType = "thread.interview-set"
 	EvtRoleRuntimeSet          EventType = "thread.role-runtime-set"
 	EvtSubthreadSpawned        EventType = "thread.subthread-spawned"
 	EvtThreadScheduled         EventType = "thread.scheduled"
@@ -43,6 +44,7 @@ const (
 	EvtAgentStatusChanged      EventType = "agent.status-changed"
 	EvtUsageRecorded           EventType = "agent.usage-recorded"
 	EvtAgentModelObserved      EventType = "agent.model-observed"
+	EvtAgentSessionObserved    EventType = "agent.session-observed"
 	EvtSharedContextSet        EventType = "context.shared-set"
 	EvtMailboxPosted           EventType = "mailbox.posted"
 	EvtReviewCommentAdded      EventType = "review.comment-added"
@@ -158,6 +160,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[LeadRuntimeSet](data)
 	case EvtSoloRuntimeSet:
 		return decodePayload[SoloRuntimeSet](data)
+	case EvtInterviewSet:
+		return decodePayload[InterviewSet](data)
 	case EvtRoleRuntimeSet:
 		return decodePayload[RoleRuntimeSet](data)
 	case EvtSubthreadSpawned:
@@ -182,6 +186,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[UsageRecorded](data)
 	case EvtAgentModelObserved:
 		return decodePayload[AgentModelObserved](data)
+	case EvtAgentSessionObserved:
+		return decodePayload[AgentSessionObserved](data)
 	case EvtSharedContextSet:
 		return decodePayload[SharedContextSet](data)
 	case EvtMailboxPosted:
@@ -434,6 +440,19 @@ type SoloRuntimeSet struct {
 
 func (SoloRuntimeSet) eventType() EventType { return EvtSoloRuntimeSet }
 
+// InterviewSet turns a solo thread's PR interview on or off. In an interview
+// the agent speaks as the pull request: its first turn ingests the branch
+// against the latest origin default branch, later turns answer questions about it.
+//
+// URL is the pull or merge request the thread was opened on, empty when it
+// reviews the branch the project is on.
+type InterviewSet struct {
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url,omitempty"`
+}
+
+func (InterviewSet) eventType() EventType { return EvtInterviewSet }
+
 // RoleRuntimeSet sets a role's runtime override on one thread, so a job
 // template can pin executor=tester harness/model for a single thread without
 // changing the daemon-wide settings every other thread reads. An empty field
@@ -570,10 +589,26 @@ type AgentModelObserved struct {
 
 func (AgentModelObserved) eventType() EventType { return EvtAgentModelObserved }
 
+// AgentSessionObserved records the harness session an agent's run reported,
+// with the harness, model and static prompt fingerprint that run used. A later
+// run resumes the session only when all of them still match. Harnesses that
+// keep no session (command code) never send one.
+type AgentSessionObserved struct {
+	AgentID    AgentID `json:"agentId"`
+	Session    string  `json:"session"`
+	Harness    Harness `json:"harness,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	StaticHash string  `json:"staticHash,omitempty"`
+}
+
+func (AgentSessionObserved) eventType() EventType { return EvtAgentSessionObserved }
+
 type SharedContextSet struct {
 	Key      string  `json:"key"`
 	Value    string  `json:"value"`
 	AuthorID AgentID `json:"authorId"`
+	// Removed drops the key from the shared context; Value is then empty.
+	Removed bool `json:"removed,omitempty"`
 }
 
 func (SharedContextSet) eventType() EventType { return EvtSharedContextSet }

@@ -7,7 +7,7 @@
 
 import { fuzzyScore } from "./fuzzy";
 
-export type CenterTab = "chat" | "review" | "files" | "graph" | "board" | "p2p" | "context";
+export type CenterTab = "chat" | "review" | "files" | "context" | "graph" | "board" | "p2p";
 
 export type SlashCommand = {
   name: string;
@@ -33,16 +33,19 @@ export type SlashActions<P extends string> = {
   saveDefaults: () => void;
   toggleCompact: () => void;
   toggleVimKeys: () => void;
+  /** Splits the focused pane; the new pane shows the same thread. */
+  splitPane: (side: "right" | "bottom") => void;
+  closePane: () => void;
 };
 
 const CENTER_TABS: { tab: CenterTab; description: string }[] = [
   { tab: "chat", description: "Show the chat" },
   { tab: "review", description: "Show the review view" },
   { tab: "files", description: "Browse and edit this thread's files" },
+  { tab: "context", description: "Show the thread's shared context" },
   { tab: "graph", description: "Show the agent graph" },
   { tab: "board", description: "Show the task board" },
   { tab: "p2p", description: "Show the agent-to-agent chat" },
-  { tab: "context", description: "Compose context cards into your next turn" },
 ];
 
 export function buildCommands<P extends string>(a: SlashActions<P>): SlashCommand[] {
@@ -75,6 +78,13 @@ export function buildCommands<P extends string>(a: SlashActions<P>): SlashComman
       description: "Hide the side panes and top bar for a clean composer",
       run: () => a.toggleCompact(),
     },
+    {
+      name: "split",
+      description: "Split this view into two panes: right (default) or down",
+      args: "right|down",
+      run: (arg) => a.splitPane(arg.trim() === "down" ? "bottom" : "right"),
+    },
+    { name: "close-pane", description: "Close the focused pane; the other panes keep their threads", run: () => a.closePane() },
     { name: "vim", description: "Turn Vimium-style keys on or off (f hints, j/k scroll, g/G)", run: () => a.toggleVimKeys() },
     { name: "defaults", description: "Save this view as the default for new threads", run: () => a.saveDefaults() },
     { name: "settings", description: "Open settings", run: () => a.openSettings() },

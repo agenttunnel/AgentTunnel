@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 )
 
 func TestSaveContextKeepsOwnerAndReachesPrompts(t *testing.T) {
@@ -51,6 +53,9 @@ func TestSaveContextRefusesBadCards(t *testing.T) {
 		"no text":    {"title", "  "},
 		"long title": {strings.Repeat("t", maxCardTitle+1), "text"},
 		"long text":  {"title", strings.Repeat("x", maxCardText+1)},
+		"notes key":  {"notes", "text"},
+		"summary":    {ContextKey, "text"},
+		"result key": {"result_impl", "text"},
 	}
 	for name, c := range cases {
 		if err := r.SaveContext(ctx, "t1", "agent-a", c[0], c[1]); !errors.Is(err, ErrInvalidCard) {
@@ -79,5 +84,51 @@ func TestSaveContextUnknownThread(t *testing.T) {
 	r, _, ctx := newHarness(t, `true`)
 	if err := r.SaveContext(ctx, "nope", "agent-a", "t", "x"); err == nil {
 		t.Fatal("saved a card on a thread that does not exist")
+	}
+}
+
+func TestSyncCardFollowsNotebookEditsAndDeletes(t *testing.T) {
+	r, eng, ctx := newHarness(t, `true`)
+	if err := r.SaveContext(ctx, "t1", "agent-a", "Plan", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveContext(ctx, "t1", "agent-b", "Goal", "ship"); err != nil {
+		t.Fatal(err)
+	}
+	nb := r.Notebook("t1")
+
+	if err := nb.Edit("Plan", 0, "v2", contextstore.UserAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncCard(ctx, "t1", "Plan"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := eng.State(ctx, "t1")
+	if st.Shared["Plan"] != "v2" || st.SharedAuthors["Plan"] != "agent-a" {
+		t.Fatalf("edited card = %q by %q, want v2 still owned by agent-a", st.Shared["Plan"], st.SharedAuthors["Plan"])
+	}
+
+	if err := nb.Remove("Plan", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncCard(ctx, "t1", "Plan"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = eng.State(ctx, "t1")
+	if _, ok := st.Shared["Plan"]; ok || st.SharedAuthors["Plan"] != "" {
+		t.Fatalf("removed card is still shared: %v", st.Shared)
+	}
+	if len(st.SharedOrder) != 1 || st.SharedOrder[0] != "Goal" {
+		t.Fatalf("order = %v, want only Goal", st.SharedOrder)
+	}
+
+	// A notebook key that never was a card is left alone.
+	nb.Append("notes", "a note", "orchestrator")
+	if err := r.SyncCard(ctx, "t1", "notes"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = eng.State(ctx, "t1")
+	if _, ok := st.Shared["notes"]; ok {
+		t.Fatal("syncing a note created a card")
 	}
 }

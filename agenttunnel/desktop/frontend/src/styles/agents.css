@@ -349,6 +349,12 @@ button.team-progress:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ad-resume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
 .ad-summary {
   display: flex;
   flex-wrap: wrap;
@@ -866,4 +872,18 @@ button.team-progress:hover {
   padding: 32px 24px;
   color: var(--dim);
   max-width: 560px;
+}
+.cx-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.cx-switch {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+}
+.cx-switch button[aria-pressed="true"] {
+  border-color: var(--accent);
 }

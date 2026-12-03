@@ -125,6 +125,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindAgentLogs:
 		s.handleAgentLogsCall(w, r, req)
 		return
+	case toolbox.KindPRAttach:
+		s.handlePRAttachCall(w, r, req)
+		return
 	}
 
 	// Peer messages are delivered immediately rather than queued in the tool
@@ -310,6 +313,8 @@ type toolCallRequest struct {
 	Path    string `json:"path"`
 	Command string `json:"command"`
 	Cwd     string `json:"cwd"`
+	// URL is the pull or merge request link a pr-attach call attaches.
+	URL string `json:"url"`
 	// QuestionKind, Options and TimeoutSec shape an ask.
 	QuestionKind string   `json:"questionKind"`
 	Options      []string `json:"options"`

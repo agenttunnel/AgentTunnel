@@ -31,7 +31,7 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|revive|context> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context> [flags]")
 		return 2
 	}
 	kind := args[0]
@@ -67,6 +67,7 @@ func Run(args []string) int {
 	command := fs.String("command", "", "shell command to run in the worktree (for shell)")
 	cwd := fs.String("cwd", "", "directory to run the command in, relative to the worktree (for shell)")
 	fromStdin := fs.Bool("stdin", false, "read the file's content from stdin instead of --text (for write-file)")
+	prURL := fs.String("url", "", "pull or merge request link to attach to the thread (for pr-attach)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -96,6 +97,7 @@ func Run(args []string) int {
 		"path":           *filePath,
 		"command":        *command,
 		"cwd":            *cwd,
+		"url":            *prURL,
 	}
 	if *summary != "" {
 		payload["text"] = *summary

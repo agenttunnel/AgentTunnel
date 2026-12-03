@@ -214,6 +214,13 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       n.agents = { ...s.agents, [id]: { ...prev, model: str(p.model) } };
       return n;
     }
+    case "agent.session-observed": {
+      const id = str(p.agentId);
+      const prev = s.agents?.[id];
+      if (!prev) return null;
+      n.agents = { ...s.agents, [id]: { ...prev, harnessSession: str(p.session) } };
+      return n;
+    }
     case "agent.usage-recorded": {
       const id = str(p.agentId);
       const usage = { ...zeroUsage, ...(p.usage as Partial<TokenUsage> | undefined) };
@@ -233,6 +240,14 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     }
     case "context.shared-set": {
       const key = str(p.key);
+      if (p.removed) {
+        const { [key]: _value, ...shared } = s.shared ?? {};
+        const { [key]: _author, ...authors } = s.sharedAuthors ?? {};
+        n.shared = shared;
+        n.sharedAuthors = authors;
+        n.sharedOrder = (s.sharedOrder ?? []).filter((k) => k !== key);
+        return n;
+      }
       if (!s.shared || !(key in s.shared)) n.sharedOrder = [...(s.sharedOrder ?? []), key];
       n.shared = { ...s.shared, [key]: str(p.value) };
       n.sharedAuthors = { ...s.sharedAuthors, [key]: str(p.authorId) };

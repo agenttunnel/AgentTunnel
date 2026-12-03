@@ -67,28 +67,45 @@ func Resolve(ref *contracts.WorktreeRef, fallback string) string {
 }
 
 // Create cuts a fresh branch off the repository's default branch and checks it
-// out in a new worktree for threadID. The repo must be a repository root, and
-// the default branch must already have a commit.
-func Create(ctx context.Context, repo, title, threadID string) (contracts.WorktreeRef, error) {
+// out in a new worktree for threadID. The branch and directory are named from
+// text, usually the thread's title or its first prompt. The repo must be a
+// repository root, and the default branch must already have a commit.
+func Create(ctx context.Context, repo, text, threadID string) (contracts.WorktreeRef, error) {
+	return CreateFrom(ctx, repo, text, threadID, "", "")
+}
+
+// CreateFrom is Create with the starting point named: the new branch begins at
+// start (a commit or branch, e.g. a fetched pull request head) and base is the
+// branch the work is meant to land on. An empty start or base means the
+// repository's default branch.
+func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (contracts.WorktreeRef, error) {
 	if err := checkRepoRoot(ctx, repo); err != nil {
 		return contracts.WorktreeRef{}, err
 	}
-	base, baseRef, err := defaultBase(ctx, repo)
-	if err != nil {
-		return contracts.WorktreeRef{}, err
+	if start == "" || base == "" {
+		name, ref, err := defaultBase(ctx, repo)
+		if err != nil {
+			return contracts.WorktreeRef{}, err
+		}
+		if start == "" {
+			start = ref
+		}
+		if base == "" {
+			base = name
+		}
 	}
 	if err := os.MkdirAll(Dir(repo), 0o755); err != nil {
 		return contracts.WorktreeRef{}, err
 	}
 
-	name := slug(title) + "-" + shortID(threadID)
+	name := slug(text) + "-" + shortID(threadID)
 	branch, path := "agenttunnel/"+name, filepath.Join(Dir(repo), name)
 	for i := 2; exists(ctx, repo, branch) || pathExists(path); i++ {
 		branch = fmt.Sprintf("agenttunnel/%s-%d", name, i)
 		path = filepath.Join(Dir(repo), fmt.Sprintf("%s-%d", name, i))
 	}
 
-	if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, baseRef); err != nil {
+	if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, start); err != nil {
 		// Drop the sibling directory we may have just made. Remove only succeeds
 		// on an empty directory, so a populated one is left alone.
 		_ = os.Remove(Dir(repo))
@@ -348,11 +365,16 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
-// slug turns a thread title into a branch-safe fragment.
-func slug(title string) string {
+// slugMax bounds the words-and-dashes fragment of a branch name.
+const slugMax = 40
+
+// slug turns a thread's title or first prompt into a branch-safe fragment. A
+// cut at slugMax keeps only whole words, so the name never ends mid-word.
+func slug(text string) string {
 	var b strings.Builder
 	dash := true
-	for _, r := range strings.ToLower(title) {
+	truncated := false
+	for _, r := range strings.ToLower(text) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			dash = false
@@ -360,11 +382,17 @@ func slug(title string) string {
 			b.WriteByte('-')
 			dash = true
 		}
-		if b.Len() >= 40 {
+		if b.Len() >= slugMax {
+			truncated = true
 			break
 		}
 	}
 	s := strings.Trim(b.String(), "-")
+	if truncated {
+		if i := strings.LastIndexByte(s, '-'); i > 0 {
+			s = s[:i]
+		}
+	}
 	if s == "" {
 		return "thread"
 	}

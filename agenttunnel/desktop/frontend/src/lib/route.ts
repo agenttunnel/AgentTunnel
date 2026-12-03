@@ -12,7 +12,7 @@ export type Route =
   | { kind: "project"; id: string }
   | { kind: "home" };
 
-const TABS = ["chat", "review", "files", "graph", "board", "p2p", "context"] as const;
+const TABS = ["chat", "review", "files", "context", "graph", "board", "p2p"] as const;
 export type RouteTab = (typeof TABS)[number];
 
 /** parseRoute reads /threads/<id>[?tab=…] and /projects/<id>; anything else is home. */

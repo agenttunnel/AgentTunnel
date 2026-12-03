@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 )
 
@@ -17,6 +18,13 @@ const (
 	maxCardText  = 2000
 	// maxCards bounds the hub the desktop ships whole with the thread.
 	maxCards = 200
+)
+
+// The notebook keys the runner writes itself. A card replaces its key, so it
+// must not take one of these (or ContextKey).
+const (
+	notesKey        = "notes"
+	resultKeyPrefix = "result_"
 )
 
 // ErrInvalidCard is a refused card: the agent sees why and can retry.
@@ -38,6 +46,9 @@ func (r *Runner) SaveContext(ctx context.Context, threadID contracts.ThreadID, a
 	if len([]rune(text)) > maxCardText {
 		return fmt.Errorf("%w: the text is over %d characters; keep a card to one small piece of context", ErrInvalidCard, maxCardText)
 	}
+	if title == notesKey || title == ContextKey || strings.HasPrefix(title, resultKeyPrefix) {
+		return fmt.Errorf("%w: the title %q is reserved for the thread's own notes and results", ErrInvalidCard, title)
+	}
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil {
 		return err
@@ -54,5 +65,39 @@ func (r *Runner) SaveContext(ctx context.Context, threadID contracts.ThreadID, a
 		Type:          contracts.CmdSharedContextSet,
 		ThreadID:      threadID,
 		SharedContext: &contracts.SharedContextSet{Key: title, Value: text, AuthorID: author},
+	})
+}
+
+// SyncCard brings a card up to date after the user edited or removed one of its
+// notebook entries, so the context graph never offers text agents no longer
+// read. The card keeps its owner through a user's edit, and goes when its last
+// entry does. A key that is not in the shared context is left alone.
+func (r *Runner) SyncCard(ctx context.Context, threadID contracts.ThreadID, key string) error {
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	current, ok := st.Shared[key]
+	if !ok {
+		return nil
+	}
+	set := contracts.SharedContextSet{Key: key, AuthorID: st.SharedAuthors[key]}
+	if entries := r.notebookFor(threadID).Get(key); len(entries) == 0 {
+		set.Removed = true
+	} else {
+		last := entries[len(entries)-1]
+		if last.Value == current {
+			return nil
+		}
+		set.Value = last.Value
+		if last.Author != contextstore.UserAuthor {
+			set.AuthorID = contracts.AgentID(last.Author)
+		}
+	}
+	return r.engine.Dispatch(ctx, contracts.Command{
+		ID:            r.nextID(),
+		Type:          contracts.CmdSharedContextSet,
+		ThreadID:      threadID,
+		SharedContext: &set,
 	})
 }
