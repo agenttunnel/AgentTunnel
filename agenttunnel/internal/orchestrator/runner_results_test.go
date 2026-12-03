@@ -85,8 +85,8 @@ func TestLaterPassCancelsDependentOfEarlierFailure(t *testing.T) {
 	runBatch(t, r, []contracts.DispatchTask{{AgentID: "agent-r", Name: "review", Role: contracts.RoleExecutor, Task: "review", DependsOn: []string{"impl"}}})
 	state, _ := eng.State(ctx, "t1")
 	got := state.Agents["agent-r"]
-	if got.Status != contracts.AgentCancelled || got.Reason != "unsatisfied dependencies" {
-		t.Fatalf("review = %s (%q), want cancelled: unsatisfied dependencies", got.Status, got.Reason)
+	if got.Status != contracts.AgentCancelled || got.Reason != "dependency impl failed" {
+		t.Fatalf("review = %s (%q), want cancelled: dependency impl failed", got.Status, got.Reason)
 	}
 }
 

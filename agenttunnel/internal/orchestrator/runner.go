@@ -320,10 +320,6 @@ func (r *Runner) dispatchHarness(ctx context.Context, threadID contracts.ThreadI
 	return h
 }
 
-// Run executes the tasks with wave-based dependency scheduling: each wave starts
-// every task whose dependencies have succeeded, runs them with bounded
-// concurrency, and then proceeds. Blocked tasks (dependency cycles) are
-// cancelled.
 // Run executes dispatched tasks and reports error only. Collect results with
 // RunCollect when the caller needs what each agent produced.
 func (r *Runner) Run(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) error {
@@ -331,9 +327,19 @@ func (r *Runner) Run(ctx context.Context, threadID contracts.ThreadID, tasks []c
 	return err
 }
 
-// RunCollect executes waved tasks with bounded concurrency and returns each
-// task's final text, keyed by task name. Tasks whose agent produced no text
-// are absent from the map.
+// taskDone is one finished task, handed from its goroutine to the scheduler.
+type taskDone struct {
+	task     contracts.DispatchTask
+	findings string
+	err      error
+}
+
+// RunCollect executes the tasks with dependency-aware, bounded concurrency and
+// returns each task's final text, keyed by task name. A task starts the moment
+// its dependencies have succeeded, not when its whole wave has finished. A task
+// whose dependency failed or was cancelled is cancelled at once, saying which;
+// tasks left blocked (a dependency cycle) are cancelled too. Tasks whose agent
+// produced no text are absent from the map.
 func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) (map[string]string, error) {
 	results := map[string]string{}
 	if len(tasks) == 0 {
@@ -343,81 +349,98 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 	for _, t := range tasks {
 		status[t.Name] = contracts.AgentPending
 	}
+	tasks = resolveDependencies(tasks, status)
 
-	var mu sync.Mutex
+	cancelPending := func(reason func(contracts.DispatchTask) string) {
+		for _, t := range tasks {
+			if status[t.Name] == contracts.AgentPending {
+				status[t.Name] = contracts.AgentCancelled
+				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, reason(t))
+			}
+		}
+	}
+	finish := func(d taskDone) {
+		t := d.task
+		switch {
+		case errors.Is(d.err, context.Canceled):
+			status[t.Name] = contracts.AgentCancelled
+			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "stopped")
+		case d.err != nil:
+			status[t.Name] = contracts.AgentFailed
+			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, d.err.Error())
+		default:
+			status[t.Name] = contracts.AgentSucceeded
+			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
+			if d.findings != "" {
+				results[t.Name] = d.findings
+			}
+		}
+		if d.err == nil && t.Role != contracts.RoleContextManager {
+			r.requestCuration(ctx, threadID)
+		}
+	}
+
+	done := make(chan taskDone)
+	sem := make(chan struct{}, r.concurrency())
+	inflight := 0
 	for {
-		// A stopped turn must not start new waves; mark the rest cancelled.
+		// A stopped turn must not start new work; mark the rest cancelled and
+		// let what is running end.
 		if ctx.Err() != nil {
-			for _, t := range tasks {
-				if status[t.Name] == contracts.AgentPending {
-					status[t.Name] = contracts.AgentCancelled
-					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "turn stopped")
-				}
+			cancelPending(func(contracts.DispatchTask) string { return "turn stopped" })
+			for ; inflight > 0; inflight-- {
+				finish(<-done)
 			}
 			return results, ctx.Err()
 		}
-		ready := make([]contracts.DispatchTask, 0, len(tasks))
-		pending := 0
-		for _, t := range tasks {
-			if status[t.Name] != contracts.AgentPending {
-				continue
-			}
-			if d, ok := unknownDependency(t.DependsOn, status); ok {
-				status[t.Name] = contracts.AgentCancelled
-				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "unknown dependency "+d)
-				continue
-			}
-			pending++
-			if depsSucceeded(t.DependsOn, status) {
-				ready = append(ready, t)
-			}
-		}
-		if len(ready) == 0 {
-			if pending > 0 {
-				for _, t := range tasks {
-					if status[t.Name] == contracts.AgentPending {
-						r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "unsatisfied dependencies")
-					}
+		// Settle every pending task that can no longer run, then start the ones
+		// that can. Cancelling one task can strand its own dependents, so this
+		// repeats until nothing changes.
+		var ready []contracts.DispatchTask
+		for changed := true; changed; {
+			changed, ready = false, ready[:0]
+			for _, t := range tasks {
+				if status[t.Name] != contracts.AgentPending {
+					continue
+				}
+				if d, ok := unknownDependency(t.DependsOn, status); ok {
+					status[t.Name] = contracts.AgentCancelled
+					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "unknown dependency "+d)
+					changed = true
+					continue
+				}
+				if d, s, ok := brokenDependency(t.DependsOn, status); ok {
+					status[t.Name] = contracts.AgentCancelled
+					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, fmt.Sprintf("dependency %s %s", d, s))
+					changed = true
+					continue
+				}
+				if depsSucceeded(t.DependsOn, status) {
+					ready = append(ready, t)
 				}
 			}
-			break
 		}
 		for _, t := range ready {
 			status[t.Name] = contracts.AgentRunning
-		}
-
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, r.concurrency())
-		for _, t := range ready {
-			wg.Add(1)
-			sem <- struct{}{}
+			inflight++
 			go func(t contracts.DispatchTask) {
-				defer wg.Done()
+				sem <- struct{}{}
 				defer func() { <-sem }()
 				findings, err := r.runTask(ctx, threadID, t, false)
-				mu.Lock()
-				if errors.Is(err, context.Canceled) {
-					status[t.Name] = contracts.AgentCancelled
-					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentCancelled, "stopped")
-				} else if err != nil {
-					status[t.Name] = contracts.AgentFailed
-					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, err.Error())
-				} else {
-					status[t.Name] = contracts.AgentSucceeded
-					r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
-					if findings != "" {
-						results[t.Name] = findings
-					}
-				}
-				mu.Unlock()
-				if err == nil && t.Role != contracts.RoleContextManager {
-					r.requestCuration(ctx, threadID)
-				}
+				done <- taskDone{task: t, findings: findings, err: err}
 			}(t)
 		}
-		wg.Wait()
+		if inflight == 0 {
+			// Nothing running and nothing startable: what is left waits on a
+			// dependency that will never succeed.
+			cancelPending(func(t contracts.DispatchTask) string {
+				return "blocked: " + blockedBy(t.DependsOn, status)
+			})
+			return results, nil
+		}
+		finish(<-done)
+		inflight--
 	}
-	return results, nil
 }
 
 // trackedCancel is heap-allocated per registration so identity survives the
@@ -1743,6 +1766,58 @@ func unknownDependency(deps []string, status map[string]contracts.AgentStatus) (
 		}
 	}
 	return "", false
+}
+
+// resolveDependencies maps each dependency to the task name it means. A task's
+// own name goes through safeName ("Build API" is named "Build-API"), so the
+// model's spelling of a dependency must too, or the dependent is cancelled as
+// unknown. An exact match wins, so names that were never sanitised (protocol
+// task ids) still resolve. The caller's tasks are not changed.
+func resolveDependencies(tasks []contracts.DispatchTask, known map[string]contracts.AgentStatus) []contracts.DispatchTask {
+	out := make([]contracts.DispatchTask, len(tasks))
+	copy(out, tasks)
+	for i, t := range out {
+		if len(t.DependsOn) == 0 {
+			continue
+		}
+		deps := make([]string, 0, len(t.DependsOn))
+		for _, d := range t.DependsOn {
+			d = strings.TrimSpace(d)
+			if d == "" {
+				continue
+			}
+			if _, ok := known[d]; !ok {
+				if _, ok := known[safeName(d)]; ok {
+					d = safeName(d)
+				}
+			}
+			deps = append(deps, d)
+		}
+		out[i].DependsOn = deps
+	}
+	return out
+}
+
+// brokenDependency names the first dependency that ended failed or cancelled,
+// so its dependents are cancelled at once instead of waiting for the batch to
+// stall.
+func brokenDependency(deps []string, status map[string]contracts.AgentStatus) (string, contracts.AgentStatus, bool) {
+	for _, d := range deps {
+		if s := status[d]; s == contracts.AgentFailed || s == contracts.AgentCancelled {
+			return d, s, true
+		}
+	}
+	return "", "", false
+}
+
+// blockedBy names the first dependency that has not succeeded, with its state.
+func blockedBy(deps []string, status map[string]contracts.AgentStatus) string {
+	for _, d := range deps {
+		if status[d] != contracts.AgentSucceeded {
+			return fmt.Sprintf("dependency %s is %s (a cycle, or an agent that never ran)", d, status[d])
+		}
+	}
+	return "unsatisfied dependencies"
 }
 
 func depsSucceeded(deps []string, status map[string]contracts.AgentStatus) bool {

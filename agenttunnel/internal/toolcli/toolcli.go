@@ -139,7 +139,13 @@ func Run(args []string) int {
 		}
 	}
 	if *dependsOn != "" {
-		payload["dependsOn"] = strings.Split(*dependsOn, ",")
+		var deps []string
+		for _, d := range strings.Split(*dependsOn, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				deps = append(deps, d)
+			}
+		}
+		payload["dependsOn"] = deps
 	}
 	if payload["threadId"] == "" {
 		fmt.Fprintln(os.Stderr, "tool: AT_THREAD_ID is not set; run this from inside an agent session")
