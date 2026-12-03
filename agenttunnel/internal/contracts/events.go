@@ -609,6 +609,8 @@ type SharedContextSet struct {
 	Key      string  `json:"key"`
 	Value    string  `json:"value"`
 	AuthorID AgentID `json:"authorId"`
+	// Removed drops the key from the shared context; Value is then empty.
+	Removed bool `json:"removed,omitempty"`
 }
 
 func (SharedContextSet) eventType() EventType { return EvtSharedContextSet }

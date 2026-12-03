@@ -280,10 +280,17 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Steps[p.AgentID] = steps
 
 	case contracts.SharedContextSet:
+		if p.Removed {
+			delete(s.Shared, p.Key)
+			delete(s.SharedAuthors, p.Key)
+			s.SharedOrder = slices.DeleteFunc(slices.Clone(s.SharedOrder), func(k string) bool { return k == p.Key })
+			break
+		}
 		if _, exists := s.Shared[p.Key]; !exists {
 			s.SharedOrder = append(s.SharedOrder, p.Key)
 		}
 		s.Shared[p.Key] = p.Value
+		s.SharedAuthors[p.Key] = p.AuthorID
 
 	case contracts.MailboxPosted:
 		s.Mailbox = append(s.Mailbox, MailboxMessage{From: p.From, To: p.To, Kind: p.Kind, Body: p.Body, At: e.At, Turn: s.Turn})

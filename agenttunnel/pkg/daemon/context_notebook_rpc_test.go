@@ -18,6 +18,9 @@ func TestThreadContextViewEditAndDelete(t *testing.T) {
 	}
 	json.Unmarshal(call(t, c, "1", "thread.create", map[string]any{"title": "context"}), &created)
 
+	if err := d.Runner.SaveContext(t.Context(), created.ThreadID, "agent-a", "Card", "card text"); err != nil {
+		t.Fatal(err)
+	}
 	nb := d.Runner.Notebook(created.ThreadID)
 	nb.Set("context", "summary v1", "agent-context-1")
 	nb.Append("notes", "first note", "orchestrator")
@@ -35,11 +38,11 @@ func TestThreadContextViewEditAndDelete(t *testing.T) {
 	}
 	var got view
 	json.Unmarshal(call(t, c, "2", "thread.context.get", map[string]any{"threadId": created.ThreadID}), &got)
-	if len(got.Keys) != 2 || got.Keys[0].Key != "context" || got.Keys[1].Key != "notes" {
-		t.Fatalf("keys = %+v, want context then notes", got.Keys)
+	if len(got.Keys) != 3 || got.Keys[1].Key != "context" || got.Keys[2].Key != "notes" {
+		t.Fatalf("keys = %+v, want Card, context, notes", got.Keys)
 	}
-	if got.Keys[1].Entries[1].Index != 1 || got.Keys[1].Entries[1].Value != "second note" {
-		t.Fatalf("notes = %+v", got.Keys[1].Entries)
+	if got.Keys[2].Entries[1].Index != 1 || got.Keys[2].Entries[1].Value != "second note" {
+		t.Fatalf("notes = %+v", got.Keys[2].Entries)
 	}
 
 	call(t, c, "3", "thread.context.entry.save", map[string]any{
@@ -48,6 +51,18 @@ func TestThreadContextViewEditAndDelete(t *testing.T) {
 	call(t, c, "4", "thread.context.entry.delete", map[string]any{
 		"threadId": created.ThreadID, "key": "context", "index": 0,
 	})
+
+	// Deleting a card's entry takes the card out of the shared context too.
+	call(t, c, "4b", "thread.context.entry.delete", map[string]any{
+		"threadId": created.ThreadID, "key": "Card", "index": 0,
+	})
+	st, err := d.Engine.State(t.Context(), created.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Shared["Card"]; ok {
+		t.Fatalf("deleted card is still shared: %v", st.Shared)
+	}
 
 	json.Unmarshal(call(t, c, "5", "thread.context.get", map[string]any{"threadId": created.ThreadID}), &got)
 	if len(got.Keys) != 1 || got.Keys[0].Key != "notes" {

@@ -729,7 +729,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 		// A rerun under the same name (revive, retry) supersedes the old
 		// result; keeping both would put a stale or failed one in every later
 		// prompt.
-		key := "result_" + t.Name
+		key := resultKeyPrefix + t.Name
 		r.notebookFor(threadID).Set(key, stored, string(t.AgentID))
 		r.setSharedContext(ctx, threadID, key, stored, t.AgentID)
 	}

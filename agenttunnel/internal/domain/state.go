@@ -186,8 +186,12 @@ type ThreadState struct {
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
 
-	Shared      map[string]string `json:"shared"`
-	SharedOrder []string          `json:"sharedOrder"`
+	// Shared is the thread's context hub: each key is a card's title and each
+	// value its text. SharedAuthors names the agent that last wrote a key; an
+	// empty author is the orchestrator.
+	Shared        map[string]string            `json:"shared"`
+	SharedOrder   []string                     `json:"sharedOrder"`
+	SharedAuthors map[string]contracts.AgentID `json:"sharedAuthors"`
 
 	Version int64 `json:"version"`
 }
@@ -284,12 +288,13 @@ func (s *ThreadState) Solo() bool { return s.SoloRuntime != nil }
 // NewThreadState returns an empty read model for a thread.
 func NewThreadState(id contracts.ThreadID) *ThreadState {
 	return &ThreadState{
-		ID:           id,
-		Agents:       make(map[contracts.AgentID]contracts.Agent),
-		Usage:        make(map[contracts.AgentID]contracts.AgentUsage),
-		Steps:        make(map[contracts.AgentID][]UsageStep),
-		Shared:       make(map[string]string),
-		RoleRuntimes: make(map[string]contracts.LeadRuntime),
+		ID:            id,
+		Agents:        make(map[contracts.AgentID]contracts.Agent),
+		Usage:         make(map[contracts.AgentID]contracts.AgentUsage),
+		Steps:         make(map[contracts.AgentID][]UsageStep),
+		Shared:        make(map[string]string),
+		SharedAuthors: make(map[string]contracts.AgentID),
+		RoleRuntimes:  make(map[string]contracts.LeadRuntime),
 	}
 }
 
@@ -414,6 +419,10 @@ func (s *ThreadState) Clone() *ThreadState {
 	c.Shared = make(map[string]string, len(s.Shared))
 	for k, v := range s.Shared {
 		c.Shared[k] = v
+	}
+	c.SharedAuthors = make(map[string]contracts.AgentID, len(s.SharedAuthors))
+	for k, v := range s.SharedAuthors {
+		c.SharedAuthors[k] = v
 	}
 	return &c
 }

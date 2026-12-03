@@ -47,6 +47,7 @@ type Wire = ThreadState & {
   controlledBy?: string;
   model?: unknown;
   sharedOrder?: string[] | null;
+  sharedAuthors?: Record<string, string> | null;
   subthreads?: string[] | null;
 };
 
@@ -247,8 +248,17 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     }
     case "context.shared-set": {
       const key = str(p.key);
+      if (p.removed) {
+        const { [key]: _value, ...shared } = s.shared ?? {};
+        const { [key]: _author, ...authors } = s.sharedAuthors ?? {};
+        n.shared = shared;
+        n.sharedAuthors = authors;
+        n.sharedOrder = (s.sharedOrder ?? []).filter((k) => k !== key);
+        return n;
+      }
       if (!s.shared || !(key in s.shared)) n.sharedOrder = [...(s.sharedOrder ?? []), key];
       n.shared = { ...s.shared, [key]: str(p.value) };
+      n.sharedAuthors = { ...s.sharedAuthors, [key]: str(p.authorId) };
       return n;
     }
     case "mailbox.posted": {
