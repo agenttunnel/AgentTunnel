@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
@@ -13,7 +14,7 @@ import (
 )
 
 // Bounds on the earlier conversation the lead sees. A single long message is
-// clipped; when the whole history exceeds the budget the oldest lines drop.
+// clipped to its head and tail (a report ends with its conclusion); when the whole history exceeds the budget the oldest lines drop.
 const (
 	historyMessageClip = 2000
 	historyBudget      = 24000
@@ -408,7 +409,7 @@ func renderHistory(messages []domain.Message) string {
 	total := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
-		line := "- " + m.Author + ": " + clip(m.Text, historyMessageClip)
+		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), historyMessageClip)
 		if total+len(line)+1 > historyBudget {
 			break
 		}
