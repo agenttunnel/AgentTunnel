@@ -934,14 +934,21 @@ func (d *Dispatcher) CancelStaleAgents(ctx context.Context) error {
 			return err
 		}
 		for _, id := range st.AgentOrder {
-			if s := st.Agents[id].Status; s != contracts.AgentRunning && s != contracts.AgentPending {
+			a := st.Agents[id]
+			if a.Status != contracts.AgentRunning && a.Status != contracts.AgentPending {
 				continue
 			}
 			if err := d.engine.Dispatch(ctx, contracts.Command{
 				ID: d.nextID(), Type: contracts.CmdAgentStatusSet, ThreadID: threadID,
-				Status: &contracts.AgentStatusChanged{AgentID: id, Status: contracts.AgentCancelled, Reason: "daemon restarted"},
+				Status: &contracts.AgentStatusChanged{AgentID: id, Status: contracts.AgentCancelled, Reason: orchestrator.RestartReason},
 			}); err != nil {
 				return fmt.Errorf("cancel stale agent %s: %w", id, err)
+			}
+			// A subagent that was running leaves a result saying so; one still
+			// pending never started and has nothing to report, and a lead's
+			// text is not kept as a result.
+			if a.Status == contracts.AgentRunning && !a.IsOrchestrator() && d.runner != nil {
+				d.runner.RecordInterrupted(ctx, threadID, a)
 			}
 		}
 	}

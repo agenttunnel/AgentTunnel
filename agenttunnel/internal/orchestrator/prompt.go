@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
@@ -13,7 +14,7 @@ import (
 )
 
 // Bounds on the earlier conversation the lead sees. A single long message is
-// clipped; when the whole history exceeds the budget the oldest lines drop.
+// clipped to its head and tail (a report ends with its conclusion); when the whole history exceeds the budget the oldest lines drop.
 const (
 	historyMessageClip = 2000
 	historyBudget      = 24000
@@ -161,10 +162,13 @@ type OrchestratorPrompt struct {
 	UserMessage string
 	// History is the thread's earlier conversation, oldest first, rendered by
 	// renderHistory. Empty renders no section.
-	History       string
-	Inherited     string
-	Shared        string
-	Roster        string
+	History   string
+	Inherited string
+	Shared    string
+	Roster    string
+	// Tasks is the thread's agreed task list, rendered by renderTasks. Empty
+	// renders no section.
+	Tasks         string
 	PendingSpawns string
 	PeerMessages  string
 	PeerMailbox   bool
@@ -267,7 +271,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString("A result summary can be missing detail the full run had. Read a dispatched agent's whole output log — its text, tool lines and errors — capped at the newest ")
 		b.WriteString(strconv.Itoa(files.MaxReadBytes / 1024))
 		b.WriteString(" KB:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name or id>\n")
+		b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name or id>\n\n")
+		b.WriteString("An agent that failed or was stopped leaves at most a partial result, and one cut off by a daemon restart leaves none; whatever it printed before then is in its log.\n")
 	}
 	if in.Revive && !in.Final {
 		section(&b, "Reviving subagents")
@@ -325,7 +330,7 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString(visualNote)
 		return strings.TrimPrefix(b.String(), "\n\n")
 	}
-	b.WriteString("\n\nDispatch the work first, then summarise the outcome. ")
+	b.WriteString("\n\nDispatch the work first. If the request needs no dispatch, answer it directly. Until the results are in, say only what you dispatched and why: you read the results on a later pass, so do not report outcomes you have not read. ")
 	b.WriteString(visualNote)
 	return strings.TrimPrefix(b.String(), "\n\n")
 }
@@ -344,6 +349,10 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 	if strings.TrimSpace(in.Roster) != "" {
 		section(&b, "Agents already dispatched")
 		b.WriteString(in.Roster)
+	}
+	if strings.TrimSpace(in.Tasks) != "" {
+		section(&b, "Task list")
+		b.WriteString(in.Tasks)
 	}
 	if strings.TrimSpace(in.Team) != "" {
 		section(&b, "Your team")
@@ -417,7 +426,7 @@ func renderHistory(messages []domain.Message) string {
 	total := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
-		line := "- " + m.Author + ": " + clip(m.Text, historyMessageClip)
+		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), historyMessageClip)
 		if total+len(line)+1 > historyBudget {
 			break
 		}
