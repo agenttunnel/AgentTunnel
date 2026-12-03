@@ -403,6 +403,8 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
+	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 
 	// Staleness is derived: a thread with running agents never goes stale.
 	RunningAgents     int  `json:"runningAgents"`
@@ -506,6 +508,12 @@ type (
 		Harness  contracts.Harness  `json:"harness,omitempty"`
 		Model    string             `json:"model,omitempty"`
 		Variant  string             `json:"variant,omitempty"`
+	}
+	// setPlanParams sets or clears a thread's plan panel. An empty list clears
+	// it: the decider and projector define that semantics.
+	setPlanParams struct {
+		ThreadID contracts.ThreadID      `json:"threadId"`
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
 	}
 	setRoleRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
@@ -1243,7 +1251,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
 					ParentThreadID: st.ParentThreadID, Owner: st.Owner, Worktree: st.Worktree,
-					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime,
+					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					Waiting: st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
 					LastSeenAt: st.LastSeenAt, Unseen: unseen,
@@ -1397,6 +1405,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if st.SoloRuntime != nil {
 			return nil, errors.New("turn solo mode off to submit review comments")
+		}
+		if st.Planning() {
+			return nil, errors.New("turn plan mode off to submit review comments")
 		}
 		var pending []contracts.ReviewCommentAdded
 		var ids []string
@@ -1869,6 +1880,19 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			SoloRuntime: &contracts.SoloRuntimeSet{
 				Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
 			},
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.setPlan":
+		var p setPlanParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdPlanRuntimeSet, ThreadID: p.ThreadID,
+			PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: p.Runtimes},
 		}); err != nil {
 			return nil, err
 		}

@@ -203,6 +203,15 @@ Agents coordinate beyond the turn loop:
   that command waits; a turn that ends or a daemon that restarts closes it.
 - **Council** — `thread.council.start` runs a set of roles through parallel
   rounds of debate and synthesizes an outcome.
+- **Plan threads** — `thread.setPlan` turns a thread into a planning thread:
+  its turns draft a plan and change nothing. One planner is a solo plan; two to
+  four planners on different models draft independently, each from its own
+  angle, and the first merges the drafts into one plan that records where they
+  differed. The plan (goal, findings, approach, numbered steps with
+  verification, risks, open questions with recommended answers, out of scope)
+  is kept in shared context as `plan`, and the next turn revises it instead of
+  starting over. Planners are confined to read-only git; turn plan mode off and
+  ask for the build in the same thread, and the plan comes along in the history.
 
 ## Where features live
 
@@ -230,7 +239,7 @@ Threads: `thread.create`, `thread.list`, `thread.get`, `thread.rename`,
 `thread.delete`, `thread.subscribe`, `thread.turn.start`, `thread.turn.stop`,
 `thread.steer`, `thread.btw` (side question: answered from a snapshot, never recorded or steering; follow-ups on the same thread carry the previous exchanges in memory, reset when the thread advances to the next turn),
 `thread.setAutoMode`, `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-`thread.council.start`.
+`thread.setSolo`, `thread.setPlan`, `thread.council.start`.
 
 Agents and usage: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`.
 

@@ -8,28 +8,38 @@ const STARTERS = [
   "Review the uncommitted changes and suggest improvements.",
 ];
 
+const PLAN_STARTERS = [
+  "Plan how to add a feature to this project: what it touches, in what order, and how to verify each step.",
+  "Plan a refactor of the module that hurts most to change. Keep every step shippable on its own.",
+  "Plan how to find and fix the root cause of a flaky test.",
+  "Plan a migration to a newer version of our main dependency, with a rollback path.",
+];
+
 /**
  * The empty chat: what to do first. A starter fills the composer (it never
  * sends); the keys are the few worth knowing on day one.
  */
 export const EmptyChat = memo(function EmptyChat({
-  solo,
+  mode,
   onStarter,
 }: {
-  solo: boolean;
+  mode: "team" | "solo" | "plan";
   onStarter: (text: string) => void;
 }) {
+  const starters = mode === "plan" ? PLAN_STARTERS : STARTERS;
   return (
     <div className="stream-empty empty-chat">
       <img src="/brand-mark.svg" alt="" />
-      <div className="stream-empty-title">What should we work on?</div>
+      <div className="stream-empty-title">{mode === "plan" ? "What should we plan?" : "What should we work on?"}</div>
       <div className="stream-empty-sub">
-        {solo
+        {mode === "solo"
           ? "Describe the task. One agent runs the whole turn."
-          : "Describe the task. The orchestrator plans it and dispatches your team."}
+          : mode === "plan"
+            ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
+            : "Describe the task. The orchestrator plans it and dispatches your team."}
       </div>
       <div className="starters" role="list" aria-label="Starter prompts">
-        {STARTERS.map((s) => (
+        {starters.map((s) => (
           <button key={s} type="button" role="listitem" className="starter" onClick={() => onStarter(s)}>
             {s}
           </button>

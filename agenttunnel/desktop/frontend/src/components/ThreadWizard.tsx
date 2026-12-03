@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
 import {
+  PlanPickers,
   ScheduleSection,
   SoloPickers,
   StatusReportsSection,
@@ -36,13 +37,13 @@ function loadLastSolo(): LeadRuntimeView | null {
  * persists immediately through its usual RPC, so a remount loses nothing. */
 function initialWizardStep(thread: ThreadState | null, summary: ThreadSummary | null): WizardStep {
   if (summary?.waiting) return 3;
-  const soloChosen = !!thread?.soloRuntime;
+  const soloChosen = !!thread?.soloRuntime || !!thread?.planRuntimes?.length;
   const leadTouched = (thread?.leadRuntimes ?? []).some((rt) => rt.harness || rt.model);
   return soloChosen || leadTouched ? 2 : 1;
 }
 
 const STEPS: { step: WizardStep; label: string; sub: string }[] = [
-  { step: 1, label: "Mode", sub: "Team or solo" },
+  { step: 1, label: "Mode", sub: "Team, solo or plan" },
   { step: 2, label: "Models", sub: "Who runs it" },
   { step: 3, label: "Schedule", sub: "Optional" },
 ];
@@ -55,6 +56,7 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
   const { settings, thread, summary } = setup;
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
   const soloOn = !!thread?.soloRuntime;
+  const planOn = !!thread?.planRuntimes?.length;
   // Mirrors ThreadSetup's solo toggle: pinning solo on needs a harness — the
   // thread's current one, else the Orchestrator role's, else the first found.
   const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
@@ -65,7 +67,7 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
   // one started with. Applied once, through the same RPC a click would use.
   const applied = useRef(false);
   useEffect(() => {
-    if (applied.current || !thread || initialWizardStep(thread, summary) !== 1 || thread.soloRuntime) return;
+    if (applied.current || !thread || initialWizardStep(thread, summary) !== 1 || thread.soloRuntime || planOn) return;
     applied.current = true;
     const last = loadLastSolo();
     if (last && setup.harnessOptionsFor("").some((o) => o.value === last.harness)) {
@@ -110,9 +112,9 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
           <div className="setup-mode-cards">
             <button
               type="button"
-              className={`setup-mode-card${!soloOn ? " on" : ""}`}
-              aria-pressed={!soloOn}
-              onClick={() => soloOn && setup.setSolo(null)}
+              className={`setup-mode-card${!soloOn && !planOn ? " on" : ""}`}
+              aria-pressed={!soloOn && !planOn}
+              onClick={() => (soloOn && setup.setSolo(null)) || (planOn && setup.setPlan(null))}
             >
               <span className="setup-mode-title">Multi-agent</span>
               <span className="setup-mode-sub">
@@ -134,6 +136,21 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
                   : "Needs a provider CLI — none detected yet."}
               </span>
             </button>
+            <button
+              type="button"
+              className={`setup-mode-card${planOn ? " on" : ""}`}
+              aria-pressed={planOn}
+              disabled={!firstSoloHarness}
+              title={firstSoloHarness ? undefined : "No harness available yet"}
+              onClick={() => !planOn && firstSoloHarness && setup.setPlan([{ harness: firstSoloHarness }])}
+            >
+              <span className="setup-mode-title">Plan</span>
+              <span className="setup-mode-sub">
+                {firstSoloHarness
+                  ? "Planners read the repo and draft a plan. Nothing is changed."
+                  : "Needs a provider CLI — none detected yet."}
+              </span>
+            </button>
           </div>
         )}
 
@@ -151,7 +168,17 @@ export function ThreadWizard({ onStart, startLabel, ...setup }: ThreadWizardProp
             <p className="hint">One agent runs the whole turn. Switch modes in step 1.</p>
           </>
         )}
-        {step === 2 && settings && !soloOn && (
+        {step === 2 && settings && planOn && (
+          <PlanPickers
+            thread={thread}
+            setPlan={setup.setPlan}
+            refreshModels={setup.refreshModels}
+            addModel={setup.addModel}
+            modelOptions={setup.modelOptions}
+            harnessOptionsFor={setup.harnessOptionsFor}
+          />
+        )}
+        {step === 2 && settings && !soloOn && !planOn && (
           <TeamSettings
             settings={settings}
             thread={thread}

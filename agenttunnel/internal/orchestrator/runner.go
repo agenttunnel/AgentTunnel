@@ -793,12 +793,22 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 // AT_* environment at all — the solo agent has lead git parity and the
 // process adapter scrubs ambient AT_* regardless.
 func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int) (string, error) {
+	return r.runSession(ctx, threadID, agentID, contracts.RoleOrchestrator, soloName, rt, prompt, images, pass)
+}
+
+// runSession is the one-shot session behind solo passes and plan drafts: an
+// agent on an explicit runtime that runs outside the orchestrator protocol.
+// The role names the agent's standing — the orchestrator role is a lead with
+// full git and steering hooks, any other role is confined to read-only git.
+// label is how the session reads in the audit log.
+func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, role contracts.RoleID, label string, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	tc := r.trackCancel(agentID, cancel)
 	defer r.untrackCancel(agentID, tc)
 
+	lead := role == contracts.RoleOrchestrator
 	if !rt.Harness.Valid() {
-		return "", fmt.Errorf("solo harness %q is not set", rt.Harness)
+		return "", fmt.Errorf("%s harness %q is not set", label, rt.Harness)
 	}
 	if !r.harnessAllowed(rt.Harness) {
 		return "", fmt.Errorf("harness %q is disabled", rt.Harness)
@@ -806,7 +816,7 @@ func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, a
 	spec := providers.SessionSpec{
 		AgentID:  agentID,
 		ThreadID: threadID,
-		Role:     contracts.RoleOrchestrator,
+		Role:     role,
 		Harness:  rt.Harness,
 		Model:    rt.Model,
 		Variant:  rt.Variant,
@@ -815,10 +825,12 @@ func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, a
 		Workdir:  r.workdirFor(ctx, threadID),
 		Env:      r.toolEnv(threadID, agentID),
 	}
+	if !lead {
+		spec.Env = append(spec.Env, gitguard.Env()...)
+	}
 	// Steering between tool calls needs the hook's call-back environment, so a
-	// pass gets that environment only when the daemon can answer the hook.
-	if r.toolPath != "" && r.endpoint != nil && r.steering != nil {
-		spec.Env = r.toolEnv(threadID, agentID)
+	// lead's pass gets that environment only when the daemon can answer the hook.
+	if lead && r.toolPath != "" && r.endpoint != nil && r.steering != nil {
 		spec.ToolSteering = true
 	}
 	adapter, err := r.registry.NewAdapter(spec)
@@ -826,7 +838,7 @@ func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, a
 		return "", err
 	}
 	r.auditLog("agent.spawn", map[string]any{
-		"agentId": string(agentID), "role": soloName, "pass": pass,
+		"agentId": string(agentID), "role": label, "pass": pass,
 		"harness": string(rt.Harness), "model": spec.Model, "workdir": spec.Workdir,
 	})
 	if err := adapter.Start(ctx, spec); err != nil {
@@ -844,13 +856,13 @@ func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, a
 		emitted = true
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, agentID, contracts.RoleOrchestrator, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage)
 		}
 		text.add(ev)
 	}
 	werr := adapter.Wait(ctx)
 	r.auditLog("agent.exit", map[string]any{
-		"agentId": string(agentID), "role": soloName, "pass": pass,
+		"agentId": string(agentID), "role": label, "pass": pass,
 		"status": statusWord(werr), "error": errString(werr),
 	})
 
@@ -1449,12 +1461,20 @@ func (r *Runner) HasSteering(threadID contracts.ThreadID) bool {
 
 // titleRuntimeFor is generateTitle's runtime resolution: the thread's solo
 // runtime when set — a solo thread names itself on its own harness instead of
-// quietly running the orchestrator role's — falling back to the role's.
+// quietly running the orchestrator role's — or its first planner's, falling
+// back to the role's.
 func (r *Runner) titleRuntimeFor(ctx context.Context, threadID contracts.ThreadID, role contracts.Role) (contracts.Harness, string, string) {
 	if r.engine != nil {
-		if st, err := r.engine.State(ctx, threadID); err == nil && st != nil && st.SoloRuntime != nil {
-			rt := *st.SoloRuntime
-			return rt.Harness, rt.Model, rt.Variant
+		if st, err := r.engine.State(ctx, threadID); err == nil && st != nil {
+			if st.SoloRuntime != nil {
+				rt := *st.SoloRuntime
+				return rt.Harness, rt.Model, rt.Variant
+			}
+			// A plan thread names itself on its first planner's runtime.
+			if st.Planning() {
+				rt := st.PlanRuntimes[0]
+				return rt.Harness, rt.Model, rt.Variant
+			}
 		}
 	}
 	return r.roleRuntimeFor(ctx, threadID, role)

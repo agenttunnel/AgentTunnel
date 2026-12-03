@@ -165,6 +165,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.SoloRuntime = &rt
 		}
 
+	case contracts.PlanRuntimeSet:
+		s.PlanRuntimes = append([]contracts.LeadRuntime(nil), p.Runtimes...)
+
 	case contracts.RoleRuntimeSet:
 		if s.RoleRuntimes == nil {
 			s.RoleRuntimes = make(map[string]contracts.LeadRuntime)
