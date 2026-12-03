@@ -160,9 +160,18 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.SoloRuntimeSet:
 		if p.Runtime.Harness == "" {
 			s.SoloRuntime = nil
+			s.Interview = false
+			s.ReviewURL = ""
 		} else {
 			rt := p.Runtime
 			s.SoloRuntime = &rt
+		}
+
+	case contracts.InterviewSet:
+		s.Interview = p.Enabled
+		s.ReviewURL = ""
+		if p.Enabled {
+			s.ReviewURL = p.URL
 		}
 
 	case contracts.RoleRuntimeSet:
@@ -186,6 +195,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 		if _, exists := s.Agents[p.AgentID]; !exists {
 			s.AgentOrder = append(s.AgentOrder, p.AgentID)
 		}
+		// A lead is dispatched again every turn under the same id: its harness
+		// session carries over, and the run decides whether to resume it.
+		prev := s.Agents[p.AgentID]
 		s.Agents[p.AgentID] = contracts.Agent{
 			ID:            p.AgentID,
 			ParentAgentID: p.ParentAgentID,
@@ -199,6 +211,11 @@ func Project(s *ThreadState, e contracts.Event) error {
 			DependsOn:     p.DependsOn,
 			Status:        contracts.AgentPending,
 			StartedAt:     e.At,
+
+			HarnessSession:    prev.HarnessSession,
+			SessionHarness:    prev.SessionHarness,
+			SessionModel:      prev.SessionModel,
+			SessionStaticHash: prev.SessionStaticHash,
 		}
 
 	case contracts.AgentStatusChanged:
@@ -228,6 +245,17 @@ func Project(s *ThreadState, e contracts.Event) error {
 			return fmt.Errorf("project: model for unknown agent %q", p.AgentID)
 		}
 		a.Model = p.Model
+		s.Agents[p.AgentID] = a
+
+	case contracts.AgentSessionObserved:
+		a, ok := s.Agents[p.AgentID]
+		if !ok {
+			return fmt.Errorf("project: session for unknown agent %q", p.AgentID)
+		}
+		a.HarnessSession = p.Session
+		a.SessionHarness = p.Harness
+		a.SessionModel = p.Model
+		a.SessionStaticHash = p.StaticHash
 		s.Agents[p.AgentID] = a
 
 	case contracts.UsageRecorded:

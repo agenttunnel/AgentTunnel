@@ -535,6 +535,15 @@
 .wizard-body {
   min-height: 0;
 }
+/* PR review's link field, under the mode cards. */
+.wizard-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
 .wizard-foot {
   flex-wrap: wrap;
   justify-content: flex-end;

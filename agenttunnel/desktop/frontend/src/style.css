@@ -682,18 +682,14 @@ select {
  * chat column keeps room as the window narrows. Collapsing swaps in a rail. */
 .app {
   --sb-track: min(var(--sidebar-w, 264px), 30vw);
-  --as-track: min(var(--aside-w, 360px), 34vw);
   display: grid;
-  grid-template-columns: var(--sb-track) 6px minmax(0, 1fr) 6px var(--as-track);
+  grid-template-columns: var(--sb-track) 6px minmax(0, 1fr);
   grid-template-rows: 46px 40px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
 .app.sidebar-closed {
   --sb-track: 44px;
-}
-.app.aside-closed {
-  --as-track: 44px;
 }
 /* Compact mode (Cmd/Ctrl+S): the thread and its composer fill the window. The
  * titlebar keeps its row but turns into a bare drag strip, so the macOS traffic
@@ -709,7 +705,6 @@ select {
 .app.compact .titlebar > *,
 .app.compact .project-tabs,
 .app.compact .sidebar,
-.app.compact .aside,
 .app.compact .split,
 .app.compact .chat-head {
   display: none;
@@ -863,8 +858,7 @@ select {
   display: flex;
   flex-direction: column;
 }
-.sidebar,
-.aside {
+.sidebar {
   background: var(--bg-elev);
 }
 
@@ -922,21 +916,15 @@ body.is-resizing * {
 
 /* A collapsed panel keeps its DOM mounted (state and scroll survive) and shows
  * only its header row, centred in a 44px rail. */
-.col.collapsed > :not(.col-head):not(.aside-tabs) {
+.col.collapsed > :not(.col-head) {
   display: none;
 }
 .col.collapsed .col-head {
   justify-content: center;
   padding: 10px 0;
 }
-.col.collapsed .col-head > :not(.panel-toggle),
-.col.collapsed .aside-tabs > :not(.panel-toggle) {
+.col.collapsed .col-head > :not(.panel-toggle) {
   display: none;
-}
-.col.collapsed .aside-tabs {
-  justify-content: center;
-  padding: 9px 0;
-  overflow: hidden;
 }
 .col-head {
   display: flex;
@@ -987,6 +975,9 @@ body.is-resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* A lane for the delete button, held whether or not it is showing, so
+     revealing it never re-wraps the title. */
+  padding-right: 20px;
 }
 .thread-row .m {
   color: var(--faint);
@@ -1008,6 +999,45 @@ body.is-resizing * {
   font-size: var(--fs-2xs);
   margin-left: auto;
   white-space: nowrap;
+}
+/* Delete, revealed on the row that is under the pointer. Absolutely
+   positioned so the row's height never changes with the hover state. */
+.row-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.thread-row:hover .row-del,
+.thread-row:focus-within .row-del,
+.row-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.row-del:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
+  border-color: var(--err-line);
+}
+/* Touch screens have no hover to reveal the row action. */
+@media (hover: none) {
+  .row-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .thread-row.stale .t {
   color: var(--muted);
@@ -1760,7 +1790,7 @@ body.is-resizing * {
   padding: 1px 7px;
   font-family: inherit;
 }
-/* Models live in the right pane; the summary sits above the role rows. */
+/* Models live in the detail panel; the summary sits above the role rows. */
 .aside-models {
   padding: 12px 14px;
 }
@@ -1837,7 +1867,7 @@ body.is-resizing * {
 }
 .setup-mode-cards {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   margin: 0 0 8px;
 }
@@ -2549,24 +2579,11 @@ body.is-resizing * {
   border-radius: 12px;
   background: var(--panel);
 }
-.aside-tabs {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 5px 6px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg);
-  flex: none;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.aside-tabs::-webkit-scrollbar {
-  display: none;
-}
-.aside-tabs .tab {
-  padding: 3px 8px;
-  font-size: var(--fs-xs);
-  border-radius: var(--r-sm);
+/* Context as a center tab: the notebook reads as a column, not a 360px strip. */
+.context-view .context-section {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px 24px;
 }
 .aside-body {
   flex: 1;
@@ -2893,20 +2910,14 @@ table.grid tr.rowlink:active td {
 }
 
 /* --- context / inherited ------------------------------------------------ */
-.ctx-entry {
-  margin-bottom: 12px;
-}
-.ctx-key {
+.ctx-meta {
   font-family: var(--mono);
-  font-size: 11px;
-  color: var(--accent);
-  margin-bottom: 2px;
-}
-.ctx-val {
-  font-size: 12px;
+  font-size: 10.5px;
   color: var(--muted);
-  white-space: pre-wrap;
-  word-break: break-word;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inherited-section {
   display: flex;

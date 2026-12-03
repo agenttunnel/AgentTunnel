@@ -22,6 +22,18 @@ func TestOrchestratorPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
 	}
 }
 
+// The lead is told to prefer a subthread for separable work, and to keep work
+// that shares the plan's results as dispatched tasks.
+func TestOrchestratorPromptPrefersViableSubthreads(t *testing.T) {
+	role := contracts.Role{SystemPrompt: "SYS"}
+	with := BuildOrchestratorPrompt(OrchestratorPrompt{Role: role, UserMessage: "x", Subthreads: true})
+	for _, want := range []string{"prefer a subthread", "--depends-on it", "tool subthread --task"} {
+		if !strings.Contains(with, want) {
+			t.Fatalf("lead prompt missing %q:\n%s", want, with)
+		}
+	}
+}
+
 // Each thread's notebook is its own: a subthread running beside its parent must
 // not read the parent's notes, or write its own into them.
 func TestNotebooksArePerThread(t *testing.T) {

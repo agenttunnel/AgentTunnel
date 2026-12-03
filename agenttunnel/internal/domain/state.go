@@ -123,6 +123,13 @@ type ThreadState struct {
 	// SoloRuntime is the thread's solo override: one agent on one harness, no
 	// orchestrator team. Nil means orchestrator mode. Read through Solo.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// Interview marks a solo thread as a PR interview: the agent speaks as the
+	// pull request the thread's branch makes against the default branch. Only a
+	// solo thread can hold it; clearing solo mode clears it.
+	Interview bool `json:"interview,omitempty"`
+	// ReviewURL is the pull or merge request an interview was opened on; its
+	// head is checked out in the thread's worktree. Empty for the project's branch.
+	ReviewURL string `json:"reviewUrl,omitempty"`
 	// RoleRuntimes holds thread-scoped runtime overrides keyed by role id. They
 	// win over the daemon-wide settings.RoleConfig for this thread only, so two
 	// concurrent turns can run different runtimes. Read through RoleRuntimeFor.
@@ -324,6 +331,16 @@ func (s *ThreadState) HasPullRequest(url string) bool {
 		}
 	}
 	return false
+}
+
+// ReviewBase is the branch an interview compares against: the one its worktree
+// was cut to land on, so a pull request targeting "release" is read against
+// release. Empty means the remote default branch.
+func (s *ThreadState) ReviewBase() string {
+	if s.Worktree == nil {
+		return ""
+	}
+	return s.Worktree.Base
 }
 
 // Clone returns a deep copy so readers cannot race the engine's worker.

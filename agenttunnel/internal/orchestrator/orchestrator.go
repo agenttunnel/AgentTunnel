@@ -142,7 +142,7 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 					o.refuseDispatch(threadID, call.AgentID, "dispatch refused: role \"wildcard\" needs --brief")
 					continue
 				}
-				if task, ok := o.dispatchTask(owner, call, taken); ok {
+				if task, ok := o.dispatchTask(owner, call, taken, func(n string) bool { return names[n] }); ok {
 					names[task.Name] = true
 					tasks = append(tasks, task)
 				}
@@ -206,8 +206,10 @@ func (o *Orchestrator) refuseDispatch(threadID contracts.ThreadID, agentID contr
 
 // dispatchTask converts one lead dispatch or spawn call into a task, skipping
 // empty ones. An unnamed dispatch gets a docker-style name that `taken` reports
-// as unused; a named one keeps the lead's name, which dependencies refer to.
-func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken func(string) bool) (contracts.DispatchTask, bool) {
+// as unused; a named one keeps the lead's name, which dependencies refer to. A
+// name the batch already holds gets a numeric suffix: wave bookkeeping is
+// keyed by name, so two tasks under one name would read as one.
+func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken, inBatch func(string) bool) (contracts.DispatchTask, bool) {
 	if strings.TrimSpace(call.Task) == "" {
 		return contracts.DispatchTask{}, false
 	}
@@ -218,7 +220,11 @@ func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Cal
 	if name == "" {
 		name = generateAgentName(fmt.Sprintf("agent-%d", seq), taken)
 	} else {
-		name = safeName(name)
+		base := safeName(name)
+		name = base
+		for i := 2; inBatch(name); i++ {
+			name = fmt.Sprintf("%s-%d", base, i)
+		}
 	}
 	role := call.Role
 	if role == "" {
@@ -532,6 +538,13 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// Pending spawn requests never outlive their turn, whatever the exit path.
 	defer o.runner.spawns.clear(threadID)
+	// Nor do tool calls: a last-wave subagent's spawn request, or anything the
+	// closing pass printed, would otherwise be adopted by the next turn.
+	defer func() { o.runner.DrainTools(threadID) }()
+	// Subagents judge their slice against this turn's request, not whatever
+	// message the user sent last.
+	o.runner.setTurnRequest(threadID, userMessage)
+	defer o.runner.clearTurnRequest(threadID)
 
 	// Each lead keeps the last non-empty thing it said, so a later quiet pass
 	// does not erase an earlier report.
@@ -812,21 +825,43 @@ func (o *Orchestrator) runLeadRound(ctx context.Context, t turn, pass int, steer
 			first = err
 		}
 	}
-	return passes, first
+	// The leads' tasks run as one batch once every pass has spoken, so a task
+	// can depend on a peer lead's task: separate batches would each see the
+	// other's agents as pending and cancel the dependent.
+	var all []contracts.DispatchTask
+	for _, p := range passes {
+		all = append(all, p.tasks...)
+	}
+	if first != nil {
+		// Registered but never started: do not leave them pending.
+		for _, task := range all {
+			o.runner.setStatus(ctx, t.threadID, task.AgentID, contracts.AgentCancelled, "turn failed before this task started")
+		}
+		return passes, first
+	}
+	if len(all) > 0 {
+		if err := o.runner.Run(ctx, t.threadID, all); err != nil {
+			return passes, err
+		}
+	}
+	return passes, nil
 }
 
-// runLeadPass runs one pass of lead i and executes whatever that pass
-// dispatched. It returns the lead's text and the tasks it dispatched.
+// runLeadPass runs one pass of lead i and registers whatever it dispatched. It
+// returns the lead's text and those tasks; the round runs them together.
 func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, steering []string, steeringImages []providers.ImageInput) (string, []contracts.DispatchTask, error) {
 	orchID := t.leads[i]
 	// Calls that arrived while the previous wave ran — a subagent proposing a
 	// spawn, a late note, a printed peer message — fold in before the prompt is
 	// built so the lead sees them this pass rather than the next.
-	var carried []contracts.DispatchTask
-	if !t.final {
-		t.mu.Lock()
-		carried = o.toolTasks(ctx, t.threadID, orchID, nil, nil)
-		t.mu.Unlock()
+	// The closing pass drains too — notes and messages from the last wave belong
+	// in its prompt — but it dispatches nothing.
+	t.mu.Lock()
+	carried := o.toolTasks(ctx, t.threadID, orchID, nil, nil)
+	t.mu.Unlock()
+	if t.final {
+		o.refuseClosingDispatches(t.threadID, orchID, carried)
+		carried = nil
 	}
 	inherited, _ := o.runner.inherited.Render()
 	state, err := o.runner.engine.State(ctx, t.threadID)
@@ -844,7 +879,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 	peerMailbox := o.runner.peerMailboxFor(ctx, t.threadID)
 	roleChoices, disabledRoles := o.runner.roleChoices()
-	prompt := BuildOrchestratorPrompt(OrchestratorPrompt{
+	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
 		Wildcard:          o.runner.experimentalRoles(),
@@ -855,7 +890,8 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		Shared:            o.runner.notebookFor(t.threadID).Render(),
 		Roster:            o.runner.Roster(state),
 		Final:             t.final,
-		PendingSpawns:     renderPendingSpawns(state, o.runner.spawns.list(t.threadID)),
+		Tasks:             renderTasks(state),
+		PendingSpawns:     pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
 		Subthreads:        subthreadsOffered(state),
@@ -876,7 +912,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	images := append(append([]providers.ImageInput(nil), t.images...), steeringImages...)
 	harness, _, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
 	if o.runner.registry != nil && o.runner.registry.ImageSupport(harness) != providers.ImagesSupported {
-		prompt += imagesNote(images)
+		prompt.Dynamic += imagesNote(images)
 	}
 
 	text, calls, err := o.runner.runOrchestratorPass(ctx, t.threadID, i, orchID, t.role, prompt, pass, images)
@@ -885,19 +921,50 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 
 	if t.final {
+		// What the closing pass wrote through the tool still lands (a note, a
+		// message); anything it tried to dispatch is refused.
+		t.mu.Lock()
+		late := o.toolTasks(ctx, t.threadID, orchID, nil, nil)
+		t.mu.Unlock()
+		o.refuseClosingDispatches(t.threadID, orchID, late)
 		return text, nil, nil
 	}
 	tasks, err := o.settlePass(ctx, t, orchID, calls, carried)
 	if err != nil {
 		return "", nil, err
 	}
-	if len(tasks) == 0 {
-		return text, nil, nil
-	}
-	if err := o.runner.Run(ctx, t.threadID, tasks); err != nil {
-		return "", nil, err
-	}
 	return text, tasks, nil
+}
+
+// pendingForPass renders the spawn requests a pass must decide. The closing
+// pass decides nothing, so it is shown none; the turn's outcome note still
+// reports requests nobody decided.
+func pendingForPass(t turn, state *domain.ThreadState, reqs []spawnRequest) string {
+	if t.final {
+		return ""
+	}
+	return renderPendingSpawns(state, reqs)
+}
+
+// refuseClosingDispatches tells the lead why work it printed in the closing
+// pass did not run.
+func (o *Orchestrator) refuseClosingDispatches(threadID contracts.ThreadID, lead contracts.AgentID, tasks []contracts.DispatchTask) {
+	for _, task := range tasks {
+		o.refuseDispatch(threadID, lead, fmt.Sprintf("dispatch refused: %q was printed in the closing pass, which cannot dispatch", task.Name))
+	}
+}
+
+// renderTasks lists the thread's agreed task list for the lead's prompt, so the
+// plan it recorded with task-create survives a fresh process. "" when empty.
+func renderTasks(state *domain.ThreadState) string {
+	if len(state.Tasks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, task := range state.Tasks {
+		fmt.Fprintf(&b, "- [%s] %s: %s\n", task.Status, task.Name, clip(task.Title, rosterTaskBytes))
+	}
+	return b.String()
 }
 
 // settlePass turns a pass's tool calls into dispatch tasks and registers them

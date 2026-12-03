@@ -336,6 +336,18 @@ func (e *Engine) State(ctx context.Context, id contracts.ThreadID) (*ThreadState
 	return s.Clone(), nil
 }
 
+// Turn returns a thread's turn counter without cloning its read model; callers
+// that need one field on a hot path (usage recording) use this, not State.
+func (e *Engine) Turn(ctx context.Context, id contracts.ThreadID) (int, error) {
+	s, err := e.stateFor(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return s.Turn, nil
+}
+
 // Threads lists every thread with a durable event log, plus provisional ones
 // still open in memory, minus tombstoned ones: loading each state is O(n) once
 // and cached thereafter.

@@ -349,6 +349,12 @@ button.team-progress:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ad-resume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
 .ad-summary {
   display: flex;
   flex-wrap: wrap;
@@ -651,4 +657,13 @@ button.team-progress:hover {
 .graph-depends.dim,
 .graph-pair.dim {
   opacity: 0.25;
+}
+
+/* --- Review tab live panel ---------------------------------------------- */
+/* The team rows scroll on their own so a big team never pushes the diff out of reach. */
+.review-live-team {
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-soft);
 }
