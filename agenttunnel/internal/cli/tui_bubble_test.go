@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func press(code rune, mod tea.KeyMod, text string) tea.KeyPressMsg {
@@ -127,4 +129,28 @@ func TestTUIBubbleKeyForwardStopsOnCancel(t *testing.T) {
 	}
 	cancel()
 	ui.Update(press(tea.KeyTab, 0, "")) // channel full: returns instead of blocking
+}
+
+// A drag copies the cells it covers in reading order, whichever way it
+// went, as plain text; a click alone selects nothing.
+func TestTUISelectionCopiesDraggedText(t *testing.T) {
+	frame := "\x1b[1mhello\x1b[m world  \nsecond line\nthird"
+	down := tuiSelection{on: true, ax: 6, ay: 0, bx: 2, by: 2}
+	up := tuiSelection{on: true, ax: 2, ay: 2, bx: 6, by: 0}
+	for _, s := range []tuiSelection{down, up} {
+		if got := s.text(frame); got != "world\nsecond line\nthi" {
+			t.Fatalf("selection copied %q", got)
+		}
+	}
+	if got := (tuiSelection{on: true, ax: 1, ay: 0, bx: 3, by: 0}).text(frame); got != "ell" {
+		t.Fatalf("one-line selection copied %q", got)
+	}
+	click := tuiSelection{on: true, ax: 3, ay: 1, bx: 3, by: 1}
+	if click.text(frame) != "" || click.paint(frame) != frame {
+		t.Fatal("a click without a drag selected text")
+	}
+	painted := (tuiSelection{on: true, ax: 1, ay: 0, bx: 3, by: 0}).paint(frame)
+	if ansi.Strip(painted) != ansi.Strip(frame) || !strings.Contains(painted, "\x1b[7mell\x1b[m") {
+		t.Fatalf("selection painted %q", painted)
+	}
 }

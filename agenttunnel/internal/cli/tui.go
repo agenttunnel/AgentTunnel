@@ -755,6 +755,14 @@ func tuiThreadKey(m *tuiModel, tracker **turnTracker, k tuiKey, rows int, submit
 		if m.completeMention() {
 			return
 		}
+		// A half-typed /command is never sent as a message: Enter takes the
+		// highlighted hint, and runs it unless it still needs its argument.
+		if _, _, known := tuiSlashCommand(m.input.string()); !known && len(m.slashMatches()) > 0 {
+			m.completeSlash()
+			if strings.HasSuffix(m.input.string(), " ") {
+				return
+			}
+		}
 		submit(m.takeInput())
 	case keyNewline:
 		m.typeRune('\n')
