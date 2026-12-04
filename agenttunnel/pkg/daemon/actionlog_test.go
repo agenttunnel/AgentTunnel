@@ -59,6 +59,10 @@ func TestDaemonWritesAnActionLog(t *testing.T) {
 		}
 		kind, _ := rec["kind"].(string)
 		kinds[kind]++
+		// Prompt size is what context growth shows up as.
+		if n, _ := rec["promptBytes"].(float64); kind == "agent.spawn" && n <= 0 {
+			t.Errorf("agent.spawn record without a prompt size: %s", raw)
+		}
 		if _, ok := rec["at"]; !ok {
 			t.Fatalf("record missing a timestamp: %s", raw)
 		}

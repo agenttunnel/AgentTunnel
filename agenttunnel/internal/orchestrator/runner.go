@@ -517,6 +517,7 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 	r.auditLog("agent.spawn", map[string]any{
 		"agentId": string(t.AgentID), "role": string(t.Role), "harness": string(spec.Harness),
 		"model": spec.Model, "workdir": spec.Workdir, "task": t.Task, "brief": clip(t.Brief, 500),
+		"promptBytes": len(spec.Prompt),
 	})
 	if err := adapter.Start(ctx, spec); err != nil {
 		r.auditLog("agent.error", map[string]any{"agentId": string(t.AgentID), "error": err.Error()})
@@ -840,7 +841,7 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 	}
 	r.auditLog("agent.spawn", map[string]any{
 		"agentId": string(agentID), "role": "orchestrator", "pass": pass,
-		"harness": string(spec.Harness), "model": spec.Model, "workdir": spec.Workdir,
+		"harness": string(spec.Harness), "model": spec.Model, "workdir": spec.Workdir, "promptBytes": len(spec.Prompt),
 	})
 	if err := adapter.Start(ctx, spec); err != nil {
 		r.auditLog("agent.error", map[string]any{"agentId": string(agentID), "error": err.Error()})
@@ -976,7 +977,7 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 	}
 	r.auditLog("agent.spawn", map[string]any{
 		"agentId": string(agentID), "role": label, "pass": pass,
-		"harness": string(rt.Harness), "model": spec.Model, "workdir": spec.Workdir,
+		"harness": string(rt.Harness), "model": spec.Model, "workdir": spec.Workdir, "promptBytes": len(spec.Prompt),
 	})
 	if err := adapter.Start(ctx, spec); err != nil {
 		r.auditLog("agent.error", map[string]any{"agentId": string(agentID), "error": err.Error()})
