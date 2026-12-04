@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 )
 
@@ -30,6 +31,17 @@ type tuiProgram struct {
 	// blurred is set while the terminal reports its window out of focus. A
 	// terminal that reports nothing leaves it false, so nothing ever rings.
 	blurred atomic.Bool
+	// sel is the span dragged with the left button, in screen cells. The
+	// mouse is captured for the wheel, so the terminal cannot select; a drag
+	// here highlights the span and its release copies the text.
+	sel tuiSelection
+}
+
+// tuiSelection runs from the cell the drag started on to the one it is over
+// now, in reading order. It shows only once the two differ.
+type tuiSelection struct {
+	on             bool
+	ax, ay, bx, by int
 }
 
 // tuiFrameMsg carries one finished frame from the session loop to View.
@@ -97,7 +109,22 @@ func (p *tuiProgram) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case p.sized <- struct{}{}:
 		default: // a resize is already pending; the paint reads the size fresh
 		}
+	case tea.MouseClickMsg:
+		p.sel = tuiSelection{}
+		if m := msg.Mouse(); m.Button == tea.MouseLeft {
+			p.sel = tuiSelection{on: true, ax: m.X, ay: m.Y, bx: m.X, by: m.Y}
+		}
+	case tea.MouseMotionMsg:
+		if m := msg.Mouse(); p.sel.on && m.Button == tea.MouseLeft {
+			p.sel.bx, p.sel.by = m.X, m.Y
+		}
+	case tea.MouseReleaseMsg:
+		if text := p.sel.text(p.frame); text != "" {
+			return p, tea.SetClipboard(text)
+		}
+		p.sel = tuiSelection{}
 	case tea.KeyPressMsg:
+		p.sel = tuiSelection{}
 		for _, k := range teaKeys(msg) {
 			if !p.forward(k) {
 				return p, nil
@@ -124,11 +151,12 @@ func (p *tuiProgram) forward(k tuiKey) bool {
 	}
 }
 
-// View is the latest frame on the alternate screen. The mouse is captured for
-// the wheel alone, and focus is reported so a finished turn only rings when
+// View is the latest frame on the alternate screen, with any selection shown
+// in reverse video. The mouse is captured for the wheel and drag-to-copy, and
+// focus is reported so a finished turn only rings when
 // the user is looking elsewhere.
 func (p *tuiProgram) View() tea.View {
-	v := tea.NewView(p.frame)
+	v := tea.NewView(p.sel.paint(p.frame))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.ReportFocus = true
@@ -240,9 +268,80 @@ func teaKeys(msg tea.KeyPressMsg) []tuiKey {
 	return keys
 }
 
-// teaWheel maps a mouse wheel notch to its key. Clicks and motion are not
-// acted on: the mouse is captured only so the wheel scrolls the conversation
-// instead of arriving as arrow keys, which would walk the prompt history.
+// spans gives, for each frame line the selection touches, the cells it
+// covers: [from, to), where to -1 means the end of the line.
+func (s tuiSelection) spans() (first int, cells [][2]int) {
+	if !s.on || (s.ax == s.bx && s.ay == s.by) {
+		return 0, nil
+	}
+	ax, ay, bx, by := s.ax, s.ay, s.bx, s.by
+	if by < ay || (by == ay && bx < ax) {
+		ax, ay, bx, by = bx, by, ax, ay
+	}
+	for y := ay; y <= by; y++ {
+		from, to := 0, -1
+		if y == ay {
+			from = ax
+		}
+		if y == by {
+			to = bx + 1
+		}
+		cells = append(cells, [2]int{from, to})
+	}
+	return ay, cells
+}
+
+// text is the selected part of frame as plain text, one line per row with
+// trailing padding dropped.
+func (s tuiSelection) text(frame string) string {
+	first, cells := s.spans()
+	if cells == nil {
+		return ""
+	}
+	lines := strings.Split(frame, "\n")
+	var out []string
+	for i, span := range cells {
+		line := ""
+		if y := first + i; y >= 0 && y < len(lines) {
+			to := span[1]
+			if to < 0 {
+				to = ansi.StringWidth(lines[y])
+			}
+			line = strings.TrimRight(ansi.Strip(ansi.Cut(lines[y], span[0], to)), " ")
+		}
+		out = append(out, line)
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), "\n")
+}
+
+// paint draws the selection over frame in reverse video.
+func (s tuiSelection) paint(frame string) string {
+	first, cells := s.spans()
+	if cells == nil {
+		return frame
+	}
+	lines := strings.Split(frame, "\n")
+	for i, span := range cells {
+		y := first + i
+		if y < 0 || y >= len(lines) {
+			continue
+		}
+		line, from, to := lines[y], span[0], span[1]
+		if w := ansi.StringWidth(line); to < 0 || to > w {
+			to = w
+		}
+		if from >= to {
+			continue
+		}
+		lines[y] = ansi.Truncate(line, from, "") + "\x1b[m\x1b[7m" + ansi.Strip(ansi.Cut(line, from, to)) +
+			"\x1b[m" + ansi.TruncateLeft(line, to, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// teaWheel maps a mouse wheel notch to its key. The mouse is captured so the
+// wheel scrolls the conversation instead of arriving as arrow keys, which
+// would walk the prompt history; clicks and drags select text (tuiSelection).
 func teaWheel(msg tea.MouseWheelMsg) (tuiKey, bool) {
 	switch msg.Button {
 	case tea.MouseWheelUp:
@@ -282,8 +381,7 @@ func (t bubbleTerminal) Notify(text string) {
 }
 
 // Copy puts text on the system clipboard through the terminal (OSC 52), which
-// also works over SSH. With the mouse captured for the wheel, this is the way
-// to take a reply out without a modifier-drag.
+// also works over SSH. /copy uses it to take a whole reply out.
 func (t bubbleTerminal) Copy(text string) {
 	t.prog.Send(tuiClipMsg(text))
 }
