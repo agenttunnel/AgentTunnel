@@ -98,6 +98,11 @@
   outline: none;
 }
 
+/* Minimal mode with the details panel off: the chat takes the aside's column. */
+.app.no-aside:not(.compact) {
+  grid-template-columns: var(--sb-track) 6px minmax(0, 1fr);
+}
+
 /* --- tablet: the aside slides over --------------------------------------- */
 @media (max-width: 1099px) {
   .app.as-drawer:not(.compact) {

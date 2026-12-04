@@ -99,6 +99,7 @@ import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
 import { getPref, setPref } from "./lib/prefs";
+import { useMinimal } from "./lib/minimal";
 import { applyTheme, loadTheme } from "./lib/themes";
 import {
   buildCommands,
@@ -852,9 +853,16 @@ export default function App() {
   const [tab, setTab, setTabDefault] = useThreadScoped<
     "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p"
   >(activeId, "chat", "at.tab");
+  // Minimal mode leaves out every module the user has not turned on. Anything
+  // opened on purpose (a shortcut, the palette, the composer's model picker)
+  // still shows: a hidden tab while it is the active one, the details panel as
+  // a peek until its toggle closes it.
+  const minimal = useMinimal();
+  const [asidePeek, setAsidePeek] = useState(false);
+  const asideShown = minimal.shows("details") || asidePeek;
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
-  diffVisibleRef.current = tab === "review" || asideActive === "diff";
+  diffVisibleRef.current = tab === "review" || (asideShown && asideActive === "diff");
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
@@ -896,7 +904,7 @@ export default function App() {
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
   useVimKeys(vimKeys);
-  const modelsOpen = asideActive === "models" && asideTabs.includes("models");
+  const modelsOpen = asideShown && asideActive === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // Shell capability state: where the daemon lives and whether it should
   // outlive the window. Connection data only — thread data stays on the
@@ -1200,6 +1208,7 @@ export default function App() {
     if (draft) councilTopic.set(activeIdRef.current, draft);
     setAsideTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
     setAsideActive(id);
+    setAsidePeek(true);
     // On a narrow window the aside is a drawer: show it, or the panel opens unseen.
     revealAside("aside");
   }, [revealAside]);
@@ -1989,8 +1998,8 @@ export default function App() {
 
   // The diff backs both the center Review tab and the aside Diff panel.
   useEffect(() => {
-    if (tab === "review" || asideActive === "diff") loadDiff(activeId);
-  }, [tab, asideActive, activeId, loadDiff]);
+    if (tab === "review" || (asideShown && asideActive === "diff")) loadDiff(activeId);
+  }, [tab, asideShown, asideActive, activeId, loadDiff]);
 
   // The PR panel loads when shown and refreshes while visible; a minute keeps
   // CI status fresh without hammering the forge CLI.
@@ -3308,6 +3317,7 @@ export default function App() {
           Agent<b>Tunnel</b>
         </span>
       </div>
+      {minimal.shows("titleTools") && (
       <HistoryButtons
         canUndo={history.canUndo}
         canRedo={history.canRedo}
@@ -3316,10 +3326,15 @@ export default function App() {
         onUndo={history.undo}
         onRedo={history.redo}
       />
+      )}
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
-      <AppUpdate rpc={rpcRef.current} />
-      <HarnessUpdates rpc={rpcRef.current} />
-      <PaletteButton onOpen={() => openPalette(false)} />
+      {minimal.shows("titleTools") && (
+        <>
+          <AppUpdate rpc={rpcRef.current} />
+          <HarnessUpdates rpc={rpcRef.current} />
+          <PaletteButton onOpen={() => openPalette(false)} />
+        </>
+      )}
       <StatusPopover
         status={status}
         attached={!!conn?.attached}
@@ -4107,7 +4122,8 @@ export default function App() {
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
     pendingQuestions === 0;
-  const asideCollapsed = !layout.asideOpen || setupMode;
+  // A peek is always open; it closes by leaving the aside out altogether.
+  const asideCollapsed = setupMode || (minimal.shows("details") && !layout.asideOpen);
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
   const soloTint = thread?.soloRuntime ? `solo-identity ${soloHue(thread.id)}` : "";
@@ -4116,7 +4132,7 @@ export default function App() {
   return (
     <DocLinkContext.Provider value={openChatDoc}>
     <div
-      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${asideCollapsed ? " aside-closed" : ""}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
+      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${asideCollapsed ? " aside-closed" : ""}${compact ? " compact" : ""}${drawers.className}${soloShell}${minimal.on ? " minimal" : ""}${asideShown ? "" : " no-aside"}`}
       ref={shellRef}
       style={
         {
@@ -4152,7 +4168,7 @@ export default function App() {
           onSelect={selectThreadStable}
           onMenu={openThreadMenuStable}
         />
-        <SidebarFooter rpc={rpcRef.current} />
+        {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} />}
       </div>
 
       <SplitHandle
@@ -4176,6 +4192,7 @@ export default function App() {
             >
               Chat
             </div>
+            {(minimal.shows("review") || tab === "review") && (
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
@@ -4184,6 +4201,8 @@ export default function App() {
               Review
               {comments.length > 0 && <span className="pill">{comments.length}</span>}
             </div>
+            )}
+            {(minimal.shows("files") || tab === "files") && (
             <div
               className={`tab ${tab === "files" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "files", () => setTab("files"))}
@@ -4191,6 +4210,8 @@ export default function App() {
             >
               Files
             </div>
+            )}
+            {(minimal.shows("graph") || tab === "graph") && (
             <div
               className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "graph", () => setTab("graph"))}
@@ -4201,6 +4222,8 @@ export default function App() {
                 <span className="pill">{thread?.mailbox?.length}</span>
               )}
             </div>
+            )}
+            {(minimal.shows("p2p") || tab === "p2p") && (
             <div
               className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "p2p", () => setTab("p2p"))}
@@ -4211,6 +4234,8 @@ export default function App() {
                 <span className="pill">{thread?.mailbox?.length}</span>
               )}
             </div>
+            )}
+            {(minimal.shows("board") || tab === "board") && (
             <div
               className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "board", () => setTab("board"))}
@@ -4221,6 +4246,7 @@ export default function App() {
                 <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
               )}
             </div>
+            )}
             {docPath !== null && (
               <div
                 className={`tab ${tab === "doc" ? "on" : ""}`}
@@ -4244,13 +4270,15 @@ export default function App() {
             )}
           </div>
           <div className="toggles">
-            <TeamProgress
-              agents={agents}
-              questions={thread?.questions}
-              tasks={thread?.tasks}
-              onClick={() => openPanel("agents")}
-            />
-            {projectId && (
+            {minimal.shows("status") && (
+              <TeamProgress
+                agents={agents}
+                questions={thread?.questions}
+                tasks={thread?.tasks}
+                onClick={() => openPanel("agents")}
+              />
+            )}
+            {minimal.shows("headerActions") && projectId && (
               <button title="Open this project's board" onClick={showProjectBoard}>
                 <svg
                   viewBox="0 0 24 24"
@@ -4270,17 +4298,19 @@ export default function App() {
                 <span className="pb-label">Project board</span>
               </button>
             )}
-            <div
-              className={`toggle ${thread?.peerMailbox ? "on" : ""}`}
-              {...switchProps(!!thread?.peerMailbox, () =>
-                thread && toggle("peerMailbox", !thread.peerMailbox),
-              )}
-              aria-label="Let subagents message each other"
-            >
-              <span className="sw" /> Peer chat
-            </div>
+            {minimal.shows("headerActions") && (
+              <div
+                className={`toggle ${thread?.peerMailbox ? "on" : ""}`}
+                {...switchProps(!!thread?.peerMailbox, () =>
+                  thread && toggle("peerMailbox", !thread.peerMailbox),
+                )}
+                aria-label="Let subagents message each other"
+              >
+                <span className="sw" /> Peer chat
+              </div>
+            )}
           </div>
-          {!setupMode && (
+          {!setupMode && asideShown && (
             <DrawerToggle side="aside" open={drawers.open === "aside"} onToggle={drawers.toggle} />
           )}
         </div>
@@ -4432,7 +4462,7 @@ export default function App() {
                     />
                   ),
               )}
-              {showNextStep && (
+              {showNextStep && minimal.shows("nextStep") && (
                 <NextStep
                   hasPR={!!(activeId && threadStates[activeId]?.pr)}
                   onFiles={() => setTab("files")}
@@ -4600,6 +4630,7 @@ export default function App() {
         )}
       </div>
 
+      {asideShown && (
       <SplitHandle
         side="right"
         width={layout.asideW}
@@ -4609,7 +4640,9 @@ export default function App() {
         disabled={asideCollapsed}
         onCommit={(px) => setLayout((l) => ({ ...l, asideW: px }))}
       />
+      )}
 
+      {asideShown && (
       <div className={`col aside${asideCollapsed && !drawers.asideDrawer ? " collapsed" : ""}`}>
         <div className="aside-tabs" role="tablist" aria-label="Thread details">
           <PanelToggle
@@ -4617,6 +4650,7 @@ export default function App() {
             open={!asideCollapsed || drawers.asideDrawer}
             onToggle={() => {
               if (drawers.asideDrawer) drawers.close();
+              else if (!minimal.shows("details")) setAsidePeek(false);
               else if (!setupMode) setLayout((l) => ({ ...l, asideOpen: !l.asideOpen }));
             }}
           />
@@ -5018,6 +5052,7 @@ export default function App() {
         )}
         </div>
       </div>
+      )}
 
       {detailAgent && (
         <AgentDetail
