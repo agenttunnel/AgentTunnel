@@ -113,6 +113,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindReviewComment, toolbox.KindReviewReply, toolbox.KindReviewResolve:
 		s.handleReviewCall(w, r, req)
 		return
+	case toolbox.KindContext:
+		s.handleContextCall(w, r, req)
+		return
 	case toolbox.KindSteer:
 		s.handleSteerCall(w, r, req)
 		return
@@ -124,6 +127,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	case toolbox.KindKnowledgeAdd, toolbox.KindKnowledgeLink, toolbox.KindKnowledgeSearch:
 		s.handleKnowledgeCall(w, r, req)
+		return
+	case toolbox.KindPRAttach:
+		s.handlePRAttachCall(w, r, req)
 		return
 	}
 
@@ -310,6 +316,8 @@ type toolCallRequest struct {
 	Path    string `json:"path"`
 	Command string `json:"command"`
 	Cwd     string `json:"cwd"`
+	// URL is the pull or merge request link a pr-attach call attaches.
+	URL string `json:"url"`
 	// QuestionKind, Options and TimeoutSec shape an ask.
 	QuestionKind string   `json:"questionKind"`
 	Options      []string `json:"options"`
@@ -378,7 +386,7 @@ func (s *Server) handleTaskCall(w http.ResponseWriter, r *http.Request, req tool
 	case toolbox.KindTaskCreate:
 		err = s.engine.Dispatch(ctx, contracts.Command{
 			ID: s.disp.nextID(), Type: contracts.CmdTaskAdd, ThreadID: req.ThreadID,
-			TaskAdd: &contracts.TaskAdded{Name: req.Name, Title: req.Task},
+			TaskAdd: &contracts.TaskAdded{Name: req.Name, Title: req.Task, DependsOn: req.DependsOn},
 		})
 	case toolbox.KindTaskUpdate:
 		err = s.engine.Dispatch(ctx, contracts.Command{
@@ -410,6 +418,28 @@ func (s *Server) handleTaskCall(w http.ResponseWriter, r *http.Request, req tool
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// handleContextCall saves a context card for the caller. The runner validates
+// and bounds it; a refusal reaches the agent that asked.
+func (s *Server) handleContextCall(w http.ResponseWriter, r *http.Request, req toolCallRequest) {
+	if s.runner == nil {
+		http.Error(w, "context cards are unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.runner.SaveContext(r.Context(), req.ThreadID, req.AgentID, req.Name, req.Text); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, orchestrator.ErrInvalidCard) || errors.Is(err, domain.ErrThreadNotFound) {
+			status = http.StatusBadRequest
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	s.disp.auditLog("tool", map[string]any{
+		"kind": req.Kind, "agentId": string(req.AgentID), "threadId": string(req.ThreadID), "name": req.Name,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 // handleSteerCall queues the lead's steer for one subagent and answers with the

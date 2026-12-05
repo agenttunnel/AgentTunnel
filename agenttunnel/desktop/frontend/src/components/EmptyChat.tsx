@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { ALT, MOD } from "../lib/navKeys";
+import { MOD } from "../lib/navKeys";
 
 const STARTERS = [
   "Explain how this codebase is organized and where to start reading.",
@@ -8,28 +8,46 @@ const STARTERS = [
   "Review the uncommitted changes and suggest improvements.",
 ];
 
+const PLAN_STARTERS = [
+  "Plan how to add a feature to this project: what it touches, in what order, and how to verify each step.",
+  "Plan a refactor of the module that hurts most to change. Keep every step shippable on its own.",
+  "Plan how to find and fix the root cause of a flaky test.",
+  "Plan a migration to a newer version of our main dependency, with a rollback path.",
+];
+
+const INTERVIEW_STARTERS = [
+  "Take in this PR, then walk me through it.",
+  "What is the riskiest part of this change?",
+  "What did you leave out, and why?",
+];
+
 /**
  * The empty chat: what to do first. A starter fills the composer (it never
  * sends); the keys are the few worth knowing on day one.
  */
 export const EmptyChat = memo(function EmptyChat({
-  solo,
+  mode,
   onStarter,
 }: {
-  solo: boolean;
+  mode: "team" | "solo" | "plan" | "interview";
   onStarter: (text: string) => void;
 }) {
+  const starters = mode === "interview" ? INTERVIEW_STARTERS : mode === "plan" ? PLAN_STARTERS : STARTERS;
   return (
     <div className="stream-empty empty-chat">
       <img src="/brand-mark.svg" alt="" />
-      <div className="stream-empty-title">What should we work on?</div>
+      <div className="stream-empty-title">{mode === "plan" ? "What should we plan?" : "What should we work on?"}</div>
       <div className="stream-empty-sub">
-        {solo
+        {mode === "interview"
+          ? "Ask the PR anything: why it was done this way, what it risks, what it left out."
+          : mode === "solo"
           ? "Describe the task. One agent runs the whole turn."
-          : "Describe the task. The orchestrator plans it and dispatches your team."}
+          : mode === "plan"
+            ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
+            : "Describe the task. The orchestrator plans it and dispatches your team."}
       </div>
       <div className="starters" role="list" aria-label="Starter prompts">
-        {STARTERS.map((s) => (
+        {starters.map((s) => (
           <button key={s} type="button" role="listitem" className="starter" onClick={() => onStarter(s)}>
             {s}
           </button>
@@ -53,12 +71,6 @@ export const EmptyChat = memo(function EmptyChat({
             <kbd>{MOD}K</kbd>
           </dt>
           <dd>jump anywhere</dd>
-        </div>
-        <div>
-          <dt>
-            <kbd>{ALT}2</kbd>
-          </dt>
-          <dd>review changes</dd>
         </div>
         <div>
           <dt>

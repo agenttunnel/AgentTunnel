@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -17,6 +18,101 @@ type tuiInput struct {
 	hist  []string // sent prompts, oldest first, at most tuiInputHistory
 	hidx  int      // which hist entry is shown; len(hist) means the live draft
 	draft []rune   // the live draft, kept while history is browsed
+	// search is the open ctrl+r reverse search, or nil. While it is open the
+	// composer's text is parked in it.
+	search *tuiSearch
+}
+
+// tuiSearch is a ctrl+r reverse search over the sent prompts. The composer's
+// own text and cursor wait in saved until the search is accepted or cancelled.
+type tuiSearch struct {
+	query     []rune
+	match     int // index into hist of the entry shown, or -1 for none
+	saved     []rune
+	savedCur  int
+	savedHidx int
+}
+
+// searchFind returns the newest entry at or before from that contains the
+// query, ignoring case, or -1. An empty query matches every entry.
+func (t *tuiInput) searchFind(from int) int {
+	q := strings.ToLower(string(t.search.query))
+	for i := min(from, len(t.hist)-1); i >= 0; i-- {
+		if strings.Contains(strings.ToLower(t.hist[i]), q) {
+			return i
+		}
+	}
+	return -1
+}
+
+// startSearch opens the reverse search on the newest entry.
+func (t *tuiInput) startSearch() {
+	t.search = &tuiSearch{saved: slices.Clone(t.text), savedCur: t.cur, savedHidx: t.hidx}
+	t.search.match = t.searchFind(len(t.hist) - 1)
+}
+
+// searchType adds a rune to the query. The shown match is kept while it still
+// matches; otherwise the search moves to an older entry, or to none.
+func (t *tuiInput) searchType(r rune) {
+	t.search.query = append(t.search.query, r)
+	t.search.match = t.searchFind(t.search.match)
+}
+
+// searchBackspace shortens the query and searches again from the newest entry,
+// since a shorter query matches more of them.
+func (t *tuiInput) searchBackspace() {
+	if n := len(t.search.query); n > 0 {
+		t.search.query = t.search.query[:n-1]
+		t.search.match = t.searchFind(len(t.hist) - 1)
+	}
+}
+
+// searchBack is ctrl+r inside the search: the next older match of the same
+// query. With no older match it stays where it is.
+func (t *tuiInput) searchBack() {
+	if t.search.match <= 0 {
+		return
+	}
+	if i := t.searchFind(t.search.match - 1); i >= 0 {
+		t.search.match = i
+	}
+}
+
+// searchAccept ends the search and puts the match into the composer as a
+// draft, to be edited or sent. With no match the composer is restored.
+func (t *tuiInput) searchAccept() {
+	s := t.search
+	if s.match < 0 {
+		t.searchCancel()
+		return
+	}
+	t.search = nil
+	t.text = []rune(t.hist[s.match])
+	t.cur = len(t.text)
+	t.hidx = len(t.hist)
+}
+
+// searchCancel ends the search and restores the composer as it was.
+func (t *tuiInput) searchCancel() {
+	s := t.search
+	t.search = nil
+	t.text = s.saved
+	t.cur = s.savedCur
+	t.hidx = s.savedHidx
+}
+
+// searchLine is the search's one row: the query, the match, and the caret
+// column after the query.
+func (t *tuiInput) searchLine() (string, int) {
+	label := "(reverse-i-search)`"
+	match := ""
+	if t.search.match < 0 {
+		label = "(failing reverse-i-search)`"
+	} else {
+		match = strings.Join(strings.Fields(t.hist[t.search.match]), " ")
+	}
+	head := label + string(t.search.query)
+	return head + "': " + match, tuiInputCells([]rune(head))
 }
 
 // tuiInputNewlines folds every line ending into '\n'. The CRLF pair comes first
@@ -312,4 +408,102 @@ func (t *tuiInput) view(width, maxRows int) (lines []string, row, col int) {
 		lines[i] = string(t.text[rw.from:rw.to])
 	}
 	return lines, cr - first, col
+}
+
+// tuiQueued is a message sent as a steer while a turn ran, until the daemon
+// answers the steer.
+type tuiQueued struct {
+	id     int
+	thread string
+	text   string
+}
+
+// tuiQueue holds the steers still in flight across the session, oldest first.
+// Each steer names its thread, so a row only shows on the thread it went to.
+type tuiQueue struct {
+	seq   int
+	items []tuiQueued
+}
+
+// tuiQueueShown bounds the queued rows above the composer; the rest is a count.
+const tuiQueueShown = 3
+
+func (q *tuiQueue) add(thread, text string) int {
+	q.seq++
+	q.items = append(q.items, tuiQueued{id: q.seq, thread: thread, text: text})
+	return q.seq
+}
+
+// onThread is the steers in flight for one thread, oldest first.
+func (q *tuiQueue) onThread(thread string) []tuiQueued {
+	var out []tuiQueued
+	for _, x := range q.items {
+		if x.thread == thread {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// done drops the steer the daemon answered. An id that is already gone is a no-op.
+func (q *tuiQueue) done(id int) {
+	q.items = slices.DeleteFunc(q.items, func(x tuiQueued) bool { return x.id == id })
+}
+
+// composerOpen reports whether keys type into the thread composer.
+func (m *tuiModel) composerOpen() bool {
+	return m.view == tuiThreadsViewID && m.screen == tuiScreenThread && m.pane == nil
+}
+
+// tuiSearchKey routes a key to the ctrl+r reverse search: ctrl+r in the
+// composer opens it, and while it is open every key belongs to it. It reports
+// whether the key was used.
+func tuiSearchKey(m *tuiModel, k tuiKey) bool {
+	if m.input.search == nil {
+		if k.Kind != keyCtrlR || !m.composerOpen() {
+			return false
+		}
+		m.input.startSearch()
+		return true
+	}
+	switch k.Kind {
+	case keyRune:
+		m.input.searchType(k.Rune)
+	case keyPaste:
+		for _, r := range tuiInputRunes(k.Text) {
+			m.input.searchType(r)
+		}
+	case keyBackspace:
+		m.input.searchBackspace()
+	case keyCtrlR:
+		m.input.searchBack()
+	case keyEnter:
+		m.input.searchAccept()
+	case keyEsc:
+		m.input.searchCancel()
+	}
+	return true
+}
+
+// queueRows are the steers in flight, one dim row each above the composer. The
+// row is gone once the daemon answers, so an accepted steer never shows.
+func (m *tuiModel) queueRows(cols int) []tuiRow {
+	items := m.queue.onThread(m.thread.ID)
+	label := tuiText("queued · steers after this step", tuiInk{fg: tuiColFaint})
+	var out []tuiRow
+	for i, q := range items {
+		if i == tuiQueueShown {
+			out = append(out, tuiText(fmt.Sprintf("┃ +%d more queued", len(items)-i), tuiInk{fg: tuiColFaint}).fit(cols))
+			break
+		}
+		left := tuiText("┃ ", tuiInk{fg: tuiColFaint}).join(
+			tuiText(strings.Join(strings.Fields(q.text), " "), tuiInk{fg: tuiColDim}))
+		room := cols - label.width() - 2
+		if room < 8 {
+			out = append(out, left.fit(cols))
+			continue
+		}
+		out = append(out, left.fit(room).padTo(room, tuiInk{}).join(tuiText("  ", tuiInk{}), label))
+	}
+	return out
 }

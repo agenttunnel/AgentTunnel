@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
@@ -13,7 +14,7 @@ import (
 )
 
 // Bounds on the earlier conversation the lead sees. A single long message is
-// clipped; when the whole history exceeds the budget the oldest lines drop.
+// clipped to its head and tail (a report ends with its conclusion); when the whole history exceeds the budget the oldest lines drop.
 const (
 	historyMessageClip = 2000
 	historyBudget      = 24000
@@ -36,70 +37,124 @@ const knowledgeHelp = "The environment keeps a knowledge graph shared by every p
 	"  \"$AT_TOOL\" tool kg-link --node <node id> --link <rel>:<node id>\n\n" +
 	"kg-add prints the new node's id. Name links as verbs read from the new node: derived_from, supports, contradicts, answers, relates_to. Keep working notes in the shared notebook; the graph is for durable facts."
 
-// BuildSubagentPrompt assembles a subagent's prompt from its role prompt, its
-// task, the user's request the task serves (omitted when empty, clipped when
-// long, so the agent can judge its slice against what was asked), the inherited context, the shared notebook and the open review threads,
-// so every subagent starts informed by what the others have done. The peer message
-// tool is documented only when the thread has the peer mailbox enabled, and
-// messages teammates sent while this agent was waiting are carried in their own
-// section. Steers the team lead sent while the agent was not running come in a
-// steering section.
-func BuildSubagentPrompt(role contracts.Role, task, userRequest, inherited, shared, reviews string, peerMailbox bool, teammates []contracts.MailboxPosted, steering []string) string {
-	var b strings.Builder
-	b.WriteString(role.SystemPrompt)
-	b.WriteString("\n\n## Task\n")
-	b.WriteString(task)
-	if req := strings.TrimSpace(userRequest); req != "" {
-		b.WriteString("\n\n## User request\n")
-		b.WriteString(clipHead(req, userRequestClip))
-		if len(req) > userRequestClip {
-			fmt.Fprintf(&b, "[clipped, %d bytes total]", len(req))
-		}
+// planStageHelp documents the plan stage for every thread shape. The task list
+// it builds is what the user watches beside the composer, so it is the plan's
+// single record: tasks are created before work starts and moved as it goes.
+const planStageHelp = "Before any other work, write the plan as the thread's task list, which the user watches update live: " +
+	"one task per concrete step, in order, with --depends-on naming the earlier tasks that must finish first " +
+	"(tasks that do not depend on each other can run in parallel). A dependency must already be on the list, so create it first. " +
+	"Then move each task to doing when it starts and to done once it is verified. " +
+	"Skip the list only when the request is a single step.\n\n" +
+	"  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\" [--depends-on <name>,<name>]\n" +
+	"  \"$AT_TOOL\" tool task-update --name <short-name> --status todo|doing|done\n" +
+	"  \"$AT_TOOL\" tool task-list\n\n" +
+	"Keep the list current: add a task when new work turns up, and end the turn with every task done."
+
+// contextCardHelp documents the context tool for leads and subagents. A card is
+// how a finding reaches the user's context graph and every teammate's prompt.
+const contextCardHelp = "Save a small, reusable piece of context as a card in the thread's shared hub. Teammates see it in their prompts, and the user can compose cards into their next turn. One card is one fact, decision or constraint, with a short title and at most 2000 characters; saving a card with the same title replaces it:\n\n" +
+	"  \"$AT_TOOL\" tool context --name \"<short title>\" --text \"<the context>\"\n"
+
+// SplitPrompt is a prompt cut in two. Static holds the role instructions, the
+// tool documentation and the protocol rules: it is byte-identical across the
+// passes and turns of one thread and role, so a provider can cache it as a
+// prefix. Dynamic holds what changes between runs (notebook, roster, steering,
+// peer messages, pass results, the user request and task) in order of
+// increasing volatility. Static is meant for the session's system prompt and
+// Dynamic for the prompt itself.
+type SplitPrompt struct {
+	Static  string
+	Dynamic string
+}
+
+// String is the whole prompt: the static half, then the dynamic half.
+func (p SplitPrompt) String() string {
+	return p.Static + "\n\n" + p.Dynamic
+}
+
+// section starts a "## heading" block. Blocks are written with a leading blank
+// line and the builder's result is trimmed of its first one.
+func section(b *strings.Builder, heading string) {
+	b.WriteString("\n\n## ")
+	b.WriteString(heading)
+	b.WriteString("\n")
+}
+
+// SplitSubagentPrompt cuts a subagent's prompt into its static half (role,
+// protocol and tool documentation) and its dynamic half. The dynamic half holds
+// the inherited context, the shared notebook, the open review threads, messages
+// from teammates, steers the team lead sent while the agent was not running,
+// then the task and the user's request (clipped when long, so the agent can
+// judge its slice against what was asked). The peer message tool is documented
+// only when the thread has the peer mailbox enabled.
+func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shared, reviews string, peerMailbox bool, teammates []contracts.MailboxPosted, steering []string) SplitPrompt {
+	var st strings.Builder
+	st.WriteString(role.SystemPrompt)
+	st.WriteString("\n\nGit is the team lead's. Do not run state-changing git (add, commit, push, branch, checkout, switch, reset, restore, rebase, merge, stash, worktree, tag, fetch, pull, clean); the lead commits your work. Read-only git (status, diff, log, show) is fine, and a guard refuses the rest.\n")
+	st.WriteString("\nIf your task splits into smaller pieces you may propose your own subagents with:\n")
+	st.WriteString("  \"$AT_TOOL\" tool spawn --role executor --name <short-name> --task \"<what it should do>\"\n")
+	st.WriteString("A proposal only runs after the team lead approves it; keep working on your own task while you wait. Report progress and findings with ")
+	st.WriteString(ToolPrefix)
+	st.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
+	st.WriteString("\n")
+	st.WriteString(contextCardHelp)
+	st.WriteString("\n")
+	st.WriteString(askHelp)
+	st.WriteString("\n")
+	st.WriteString(knowledgeHelp)
+	st.WriteString("\n")
+	if peerMailbox {
+		st.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
+		st.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n")
 	}
+
+	var dy strings.Builder
 	if strings.TrimSpace(inherited) != "" {
-		b.WriteString("\n\n## Inherited context\n")
-		b.WriteString(inherited)
+		section(&dy, "Inherited context")
+		dy.WriteString(inherited)
 	}
 	if strings.TrimSpace(shared) != "" {
-		b.WriteString("\n\n")
-		b.WriteString(shared)
+		dy.WriteString("\n\n")
+		dy.WriteString(shared)
 	}
 	if strings.TrimSpace(reviews) != "" {
-		b.WriteString("\n\n")
-		b.WriteString(reviews)
+		dy.WriteString("\n\n")
+		dy.WriteString(reviews)
 	}
 	if len(teammates) > 0 {
-		b.WriteString("\n\n## Messages from teammates\n")
-		b.WriteString("These arrived while you were waiting. Weigh them alongside your task:\n\n")
+		section(&dy, "Messages from teammates")
+		dy.WriteString("These arrived while you were waiting. Weigh them alongside your task:\n\n")
 		for _, m := range teammates {
-			fmt.Fprintf(&b, "- from %s: %s\n", m.From, m.Body)
+			fmt.Fprintf(&dy, "- from %s: %s\n", m.From, m.Body)
 		}
 	}
 	if len(steering) > 0 {
-		b.WriteString("\n\n## Steering from the team lead\n")
-		b.WriteString("These arrived while your previous run was in progress, so they did not change it. Weigh them now and adjust your work:\n\n")
+		section(&dy, "Steering from the team lead")
+		dy.WriteString("These arrived while your previous run was in progress, so they did not change it. Weigh them now and adjust your work:\n\n")
 		for _, s := range steering {
-			b.WriteString("- ")
-			b.WriteString(s)
-			b.WriteString("\n")
+			dy.WriteString("- ")
+			dy.WriteString(s)
+			dy.WriteString("\n")
 		}
 	}
-	b.WriteString("\n\nGit is the team lead's. Do not run state-changing git (add, commit, push, branch, checkout, switch, reset, restore, rebase, merge, stash, worktree, tag, fetch, pull, clean); the lead commits your work. Read-only git (status, diff, log, show) is fine, and a guard refuses the rest.\n")
-	b.WriteString("\nIf your task splits into smaller pieces you may propose your own subagents with:\n")
-	b.WriteString("  \"$AT_TOOL\" tool spawn --role executor --name <short-name> --task \"<what it should do>\"\n")
-	b.WriteString("A proposal only runs after the team lead approves it; keep working on your own task while you wait. Report progress and findings with ")
-	b.WriteString(ToolPrefix)
-	b.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
-	b.WriteString("\n")
-	b.WriteString(askHelp)
-	b.WriteString("\n\n")
-	b.WriteString(knowledgeHelp)
-	b.WriteString("\n")
-	if peerMailbox {
-		b.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n")
+	section(&dy, "Task")
+	dy.WriteString(task)
+	if req := strings.TrimSpace(userRequest); req != "" {
+		section(&dy, "User request")
+		dy.WriteString(clipHead(req, userRequestClip))
+		if len(req) > userRequestClip {
+			fmt.Fprintf(&dy, "[clipped, %d bytes total]", len(req))
+		}
 	}
-	return b.String()
+	return SplitPrompt{
+		Static:  st.String(),
+		Dynamic: strings.TrimPrefix(dy.String(), "\n\n"),
+	}
+}
+
+// BuildSubagentPrompt is SplitSubagentPrompt joined into one prompt.
+func BuildSubagentPrompt(role contracts.Role, task, userRequest, inherited, shared, reviews string, peerMailbox bool, teammates []contracts.MailboxPosted, steering []string) string {
+	return SplitSubagentPrompt(role, task, userRequest, inherited, shared, reviews, peerMailbox, teammates, steering).String()
 }
 
 // imagesNote renders attached images for a harness that cannot take them
@@ -131,10 +186,13 @@ type OrchestratorPrompt struct {
 	UserMessage string
 	// History is the thread's earlier conversation, oldest first, rendered by
 	// renderHistory. Empty renders no section.
-	History       string
-	Inherited     string
-	Shared        string
-	Roster        string
+	History   string
+	Inherited string
+	Shared    string
+	Roster    string
+	// Tasks is the thread's agreed task list, rendered by renderTasks. Empty
+	// renders no section.
+	Tasks         string
 	PendingSpawns string
 	PeerMessages  string
 	PeerMailbox   bool
@@ -171,59 +229,34 @@ type OrchestratorPrompt struct {
 	Final bool
 }
 
-// BuildOrchestratorPrompt assembles the orchestrator's pass prompt, including
-// the agents already dispatched so a later pass does not repeat work, any pending
-// spawn requests awaiting the lead's decision, any peer messages that arrived
-// since the last pass, and any steering the user sent mid-run. The peer message
-// tool is documented only when the thread has the peer mailbox enabled.
-func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
-	role, userMessage, inherited, shared, roster, pass := in.Role, in.UserMessage, in.Inherited, in.Shared, in.Roster, in.Pass
-	steering, pending, peerMessages, peerMailbox, runtimeChoices := in.Steering, in.PendingSpawns, in.PeerMessages, in.PeerMailbox, in.RuntimeChoices
+// visualNote asks the lead to explain its work as a picture. The desktop app draws
+// ```mermaid fences, so a small diagram often says what a paragraph cannot.
+const visualNote = "Show what was done, not only tell it: when a diagram explains the work better than prose, " +
+	"add a Mermaid diagram in a ```mermaid fenced block, such as a flowchart of the steps or the parts that changed, " +
+	"a sequence of which agent did what, or a before-and-after state. Keep it simple: a few nodes, short plain labels, " +
+	"no styling. Use one or two diagrams, and cut prose the diagram already says."
+
+// SplitOrchestratorPrompt cuts the lead's pass prompt into its static half and
+// its dynamic half. The static half carries the role, the protocol and the tool
+// documentation, each tool offered only under the flags that enable it. The
+// dynamic half follows in order of increasing volatility: inherited context,
+// the shared notebook, the roster of dispatched agents, the team, the triggering
+// threads, the runtimes, the conversation so far, pending spawns, steering, peer
+// messages, the pass number, and last the user request.
+func SplitOrchestratorPrompt(in OrchestratorPrompt) SplitPrompt {
+	return SplitPrompt{
+		Static:  orchestratorStatic(in),
+		Dynamic: orchestratorDynamic(in),
+	}
+}
+
+// orchestratorStatic renders the lead's static half: everything that is the same
+// across the passes and turns of one thread and role.
+func orchestratorStatic(in OrchestratorPrompt) string {
 	var b strings.Builder
-	b.WriteString(role.SystemPrompt)
-	if strings.TrimSpace(inherited) != "" {
-		b.WriteString("\n\n## Inherited context\n")
-		b.WriteString(inherited)
-	}
-	if strings.TrimSpace(shared) != "" {
-		b.WriteString("\n\n")
-		b.WriteString(shared)
-	}
-	if strings.TrimSpace(roster) != "" {
-		b.WriteString("\n\n## Agents already dispatched\n")
-		b.WriteString(roster)
-	}
-	if strings.TrimSpace(pending) != "" {
-		b.WriteString("\n\n")
-		b.WriteString(pending)
-	}
-	if strings.TrimSpace(in.History) != "" {
-		b.WriteString("\n\n## Conversation so far\n")
-		b.WriteString(in.History)
-		b.WriteString("\nThis is the thread's earlier conversation, oldest first. Use it to resolve references like 'that', 'the steering', or 'the last result'. Act on the request below.")
-	}
-	b.WriteString("\n\n## User request\n")
-	b.WriteString(userMessage)
-	if len(steering) > 0 {
-		b.WriteString("\n\n## Steering (sent by the user while this run was in progress)\n")
-		for _, s := range steering {
-			b.WriteString("- ")
-			b.WriteString(s)
-			b.WriteString("\n")
-		}
-		b.WriteString("\nWeigh this now and adjust what you dispatch. If a change must land after work that is already running, dispatch a task with --depends-on <name>. Do not repeat work that is already done.")
-	}
-	if strings.TrimSpace(peerMessages) != "" {
-		b.WriteString("\n\n## Peer messages\n")
-		b.WriteString(peerMessages)
-		b.WriteString("\nWeigh these now. Messages to you are yours to act on; relay the ones marked for a subagent when you dispatch or reply to it.")
-	}
-	if strings.TrimSpace(in.Team) != "" {
-		b.WriteString("\n\n## Your team\n")
-		b.WriteString(in.Team)
-	}
+	b.WriteString(in.Role.SystemPrompt)
 	if !in.Final {
-		b.WriteString("\n\n## Dispatching work\n")
+		section(&b, "Dispatching work")
 		b.WriteString("You have a real command for delegating. Run it from your shell:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool dispatch --role executor --name <short-name> --task \"<what to do>\"\n\n")
 		b.WriteString("The task runs as its own agent in this project, and its result comes back to you. ")
@@ -245,89 +278,155 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 			b.WriteString("\n\nYou can also define a custom agent when no builtin role fits. Pass --role wildcard with --brief; the brief becomes that agent's instructions:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool dispatch --role wildcard --name <short-name> --brief \"<agent definition>\" --task \"<what to do>\"")
 		}
-		if peerMailbox {
+		if in.PeerMailbox {
 			b.WriteString("\n\nYou can also send a direct message to an agent you have dispatched — including one still waiting on its dependencies — or reply to one that wrote to you:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool message --to <agent name> --text \"<what to tell them>\"\n\n")
 			b.WriteString("A message to a waiting agent is delivered when its work starts, so dispatch first, then message. Messages from your agents arrive under \"## Peer messages\" in a later pass of this run.")
 		}
 		if in.Steer {
-			b.WriteString("\n\n## Steering a subagent\n")
+			section(&b, "Steering a subagent")
 			b.WriteString("Send a course correction to an agent you dispatched. A steer does not interrupt a run in progress: the agent reads it when its next run starts, so use it for work still waiting on its dependencies or for a later run. To change running work, dispatch a follow-up with --depends-on instead:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool steer --to <agent name> --text \"<adjustment>\"\n\n")
 			b.WriteString("The reply says whether the steer was queued for that agent's next run.")
 		}
 	}
 	if in.AgentLogs {
-		b.WriteString("\n\n## Subagent logs\n")
+		section(&b, "Subagent logs")
 		b.WriteString("A result summary can be missing detail the full run had. Read a dispatched agent's whole output log — its text, tool lines and errors — capped at the newest ")
 		b.WriteString(strconv.Itoa(files.MaxReadBytes / 1024))
 		b.WriteString(" KB:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name or id>\n")
+		b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name or id>\n\n")
+		b.WriteString("An agent that failed or was stopped leaves at most a partial result, and one cut off by a daemon restart leaves none; whatever it printed before then is in its log.\n")
 	}
 	if in.Revive && !in.Final {
-		b.WriteString("\n\n## Reviving subagents\n")
+		section(&b, "Reviving subagents")
 		b.WriteString("A finished subagent's result can be missing something you needed, and its next run knows nothing of the last one. Revive it: a follow-up question re-dispatches the subagent under its own name and role, with its prior output log and your question:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool revive --to <agent name or id> --text \"<question>\"\n\n")
 		b.WriteString("The revived run sees its original task, its previous log, and your question, so ask as if continuing the same conversation. Only finished agents can be revived; a running one reads a message instead.")
 	}
-	b.WriteString("\n\n## Tracking the plan\n")
-	b.WriteString("Keep the thread's task list in step with the plan you agreed. Add each task once, then move it as it progresses:\n\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\"\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-update --name <short-name> --status todo|doing|done\n")
-	b.WriteString("  \"$AT_TOOL\" tool task-list\n")
-	b.WriteString("\n\n## Other threads\n")
+	section(&b, "Plan stage")
+	b.WriteString(planStageHelp)
+	section(&b, "Context cards")
+	b.WriteString(contextCardHelp)
+	section(&b, "Other threads")
 	b.WriteString("You can see the other threads in this environment and delete one. Delete only when the user asks you to clean up:\n\n")
 	b.WriteString("  \"$AT_TOOL\" tool thread-list\n")
 	b.WriteString("  \"$AT_TOOL\" tool thread-delete --id <thread id> [--remove-worktree]\n\n")
 	b.WriteString("You cannot delete this thread, and a thread with work still running cannot be deleted. --remove-worktree also removes that thread's worktree, and is refused if it has uncommitted changes.")
-	if strings.TrimSpace(in.DependencyThreads) != "" {
-		b.WriteString("\n\n## Threads you were triggered by\n")
-		b.WriteString("These threads triggered this thread, and you may also drive any you already relaunched:\n")
-		b.WriteString(in.DependencyThreads)
-		b.WriteString("\nRead one's state and its final messages with:\n\n")
+	if in.DependencyThreads != "" {
+		section(&b, "Relaunching triggering threads")
+		b.WriteString("The threads listed under \"Threads you were triggered by\" triggered this thread, and you may also drive any you already relaunched. Read one's state and its final messages with:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool thread-results --thread <thread id>\n\n")
 		b.WriteString("When a dependency's result is not enough or it did not reach its goal, relaunch it with a new prompt instead of redoing its work yourself:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool thread-relaunch --thread <thread id> --text \"<what to do next>\"\n\n")
 		b.WriteString("A relaunch marks the thread controlled by this one and starts your prompt as its next turn, so say exactly what you need from it. A busy thread refuses the relaunch until its current turn ends.")
 	}
-	b.WriteString("\n\n## Files and shell\n")
+	section(&b, "Files and shell")
 	b.WriteString("You can read and write files in this thread's worktree, and run a shell command there. Relative paths resolve against the worktree, and a file path cannot leave it:\n\n")
 	b.WriteString("  \"$AT_TOOL\" tool read-file --path <path>\n")
 	b.WriteString("  \"$AT_TOOL\" tool write-file --path <path> --text \"<content>\"   (or --stdin to pipe the content in)\n")
 	b.WriteString("  \"$AT_TOOL\" tool shell --command \"<command>\" [--cwd <dir>] [--timeout <seconds>]\n\n")
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
-	b.WriteString("\n\n## Asking the human\n")
+	section(&b, "Asking the human")
 	b.WriteString(askHelp)
-	b.WriteString("\n\n## Knowledge graph\n")
+	section(&b, "Knowledge graph")
 	b.WriteString(knowledgeHelp)
 	if in.Subthreads && !in.Final {
-		b.WriteString("\n\n## Subthreads\n")
-		b.WriteString("Start a subthread only for work that is genuinely unrelated to this thread's plan and better kept in its own context. ")
-		b.WriteString("It runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
-		b.WriteString("Related work belongs in dispatched tasks, not a subthread. A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
+		section(&b, "Subthreads")
+		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")
+		b.WriteString("When the work is viable as a separate thread, prefer a subthread so this thread's context stays on the plan. ")
+		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
+		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
+		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\"\n")
 	}
-	if strings.TrimSpace(runtimeChoices) != "" && !in.Final {
-		b.WriteString("\n\n## Runtime choices\n")
+	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
+		section(&b, "Runtime choices")
 		b.WriteString("Auto mode is ON for this thread. ")
-		b.WriteString("You may pick each task's harness and model. Available runtimes:\n")
-		b.WriteString(runtimeChoices)
-		b.WriteString("\nOmit --model/--harness to use the role's default. Only dispatch harnesses from this list.")
+		b.WriteString("You may pick each task's harness and model from the runtimes listed under \"Available runtimes\" below. ")
+		b.WriteString("Omit --model/--harness to use the role's default. Only dispatch harnesses from that list.")
 	}
 	if in.Final {
-		b.WriteString("\n\n## Final report\n")
-		b.WriteString("Every task you dispatched has finished; the agents above carry their results. Do not dispatch more work. ")
-		b.WriteString("Verify the results against the user request, then write the final report: which requirements are met and the evidence for each, and which are not met or unverified.")
-		return b.String()
+		section(&b, "Final report")
+		b.WriteString("Every task you dispatched has finished; the agents listed under \"Agents already dispatched\" carry their results. Do not dispatch more work. ")
+		b.WriteString("Verify the results against the user request, then write the final report: which requirements are met and the evidence for each, and which are not met or unverified. ")
+		b.WriteString(visualNote)
+		return strings.TrimPrefix(b.String(), "\n\n")
 	}
-	b.WriteString("\n\nDispatch the work first, then summarise the outcome.")
-	if pass > 0 {
-		b.WriteString("\n\nThis is pass ")
-		b.WriteString(strconv.Itoa(pass + 1))
+	b.WriteString("\n\nDispatch the work first. If the request needs no dispatch, answer it directly. Until the results are in, say only what you dispatched and why: you read the results on a later pass, so do not report outcomes you have not read. ")
+	b.WriteString(visualNote)
+	return strings.TrimPrefix(b.String(), "\n\n")
+}
+
+// orchestratorDynamic renders the lead's dynamic half, least volatile first.
+func orchestratorDynamic(in OrchestratorPrompt) string {
+	var b strings.Builder
+	if strings.TrimSpace(in.Inherited) != "" {
+		section(&b, "Inherited context")
+		b.WriteString(in.Inherited)
+	}
+	if strings.TrimSpace(in.Shared) != "" {
+		b.WriteString("\n\n")
+		b.WriteString(in.Shared)
+	}
+	if strings.TrimSpace(in.Roster) != "" {
+		section(&b, "Agents already dispatched")
+		b.WriteString(in.Roster)
+	}
+	if strings.TrimSpace(in.Tasks) != "" {
+		section(&b, "Task list")
+		b.WriteString(in.Tasks)
+	}
+	if strings.TrimSpace(in.Team) != "" {
+		section(&b, "Your team")
+		b.WriteString(in.Team)
+	}
+	if strings.TrimSpace(in.DependencyThreads) != "" {
+		section(&b, "Threads you were triggered by")
+		b.WriteString(in.DependencyThreads)
+	}
+	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
+		section(&b, "Available runtimes")
+		b.WriteString(in.RuntimeChoices)
+	}
+	if strings.TrimSpace(in.History) != "" {
+		section(&b, "Conversation so far")
+		b.WriteString(in.History)
+		b.WriteString("\nThis is the thread's earlier conversation, oldest first. Use it to resolve references like 'that', 'the steering', or 'the last result'. Act on the request below.")
+	}
+	if strings.TrimSpace(in.PendingSpawns) != "" {
+		b.WriteString("\n\n")
+		b.WriteString(in.PendingSpawns)
+	}
+	if len(in.Steering) > 0 {
+		section(&b, "Steering (sent by the user while this run was in progress)")
+		for _, s := range in.Steering {
+			b.WriteString("- ")
+			b.WriteString(s)
+			b.WriteString("\n")
+		}
+		b.WriteString("\nWeigh this now and adjust what you dispatch. If a change must land after work that is already running, dispatch a task with --depends-on <name>. Do not repeat work that is already done.")
+	}
+	if strings.TrimSpace(in.PeerMessages) != "" {
+		section(&b, "Peer messages")
+		b.WriteString(in.PeerMessages)
+		b.WriteString("\nWeigh these now. Messages to you are yours to act on; relay the ones marked for a subagent when you dispatch or reply to it.")
+	}
+	if in.Pass > 0 && !in.Final {
+		section(&b, "Pass")
+		b.WriteString("This is pass ")
+		b.WriteString(strconv.Itoa(in.Pass + 1))
 		b.WriteString(". The agents above have already run or are running — do not dispatch the same work again. ")
 		b.WriteString("Only dispatch what is still missing, then summarise the outcome.")
 	}
-	return b.String()
+	section(&b, "User request")
+	b.WriteString(in.UserMessage)
+	return strings.TrimPrefix(b.String(), "\n\n")
+}
+
+// BuildOrchestratorPrompt is SplitOrchestratorPrompt joined into one prompt.
+func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
+	return SplitOrchestratorPrompt(in).String()
 }
 
 // BuildTitlePrompt asks the model for a short name for the session.
@@ -350,7 +449,12 @@ func renderHistory(messages []domain.Message) string {
 	total := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
-		line := "- " + m.Author + ": " + clip(m.Text, historyMessageClip)
+		// A posted plan is the one message a later build needs whole.
+		keep := historyMessageClip
+		if m.Author == planAuthor {
+			keep = planMessageClip
+		}
+		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), keep)
 		if total+len(line)+1 > historyBudget {
 			break
 		}

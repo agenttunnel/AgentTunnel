@@ -47,11 +47,13 @@ import { AgentGraph } from "./components/AgentGraph";
 import { DrawerToggle } from "./components/DrawerToggle";
 import { useDrawers } from "./lib/useDrawers";
 import { PeerChat } from "./components/PeerChat";
+import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
-import { TaskList, type TaskItem } from "./components/TaskList";
+import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
+import { ReviewLive } from "./components/ReviewLive";
 import type { DropdownOption } from "./components/Dropdown";
 import { FileEditor } from "./components/FileEditor";
 import { PRPanel, type PRListing } from "./components/PRPanel";
@@ -92,7 +94,7 @@ import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useHistory } from "./lib/history";
-import { ALT, centerTabFromKey, centerTabHint, isPaletteKey, isTyping } from "./lib/navKeys";
+import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
@@ -119,6 +121,8 @@ import {
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
 import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { PaneLayout } from "./components/PaneLayout";
+import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
 import {
   groupTurns,
@@ -130,6 +134,9 @@ import {
   type MessageImageConn,
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
+import { ReviewWorkspace } from "./components/ReviewWorkspace";
+import { PipelineBar } from "./components/PipelineBar";
+import { PlanDesign } from "./components/PlanDesign";
 import type { ToolCall } from "./lib/toolCalls";
 import { Composer } from "./components/Composer";
 import {
@@ -178,6 +185,8 @@ type Agent = {
   role: string;
   harness: string;
   model: string;
+  /** The harness's own id for the latest run; set once the harness reports it. */
+  harnessSession?: string;
   task: string;
   dependsOn?: string[];
   status: string;
@@ -229,6 +238,14 @@ export type ThreadState = {
   leadRuntimes?: LeadRuntimeView[];
   /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
   soloRuntime?: LeadRuntimeView;
+  /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
+  planRuntimes?: LeadRuntimeView[];
+  /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
+  interview?: boolean;
+  /** The pull or merge request a review opened on; absent for the project's own branch. */
+  reviewUrl?: string;
+  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
+  pipelineFrom?: string;
   messages: Message[] | null;
   mailbox: MailboxMessage[] | null;
   agents: Record<string, Agent> | null;
@@ -238,6 +255,9 @@ export type ThreadState = {
   turn: number;
   turns: TurnUsage[] | null;
   shared: Record<string, string> | null;
+  /** Who last wrote each shared key; empty means the orchestrator. Absent on older daemons. */
+  sharedAuthors?: Record<string, string> | null;
+  sharedOrder?: string[] | null;
   reviewComments: ReviewComment[] | null;
   /** Reviewer threads on diff lines. Absent on daemons that predate them. */
   reviewThreads?: ReviewThread[] | null;
@@ -256,6 +276,10 @@ export type ThreadSummary = {
   firstPrompt?: string;
   /** Set on a subthread: the thread that started it. */
   parentThreadId?: string;
+  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
+  pipelineFrom?: string;
+  /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
+  stage?: "plan" | "build" | "review";
   /** Who started this thread; absent (older threads) means user. */
   owner?: "user" | "orchestrator";
   updatedAt?: string;
@@ -283,6 +307,8 @@ export type ThreadSummary = {
   issue?: { provider: string; iid: number; title: string; url: string } | null;
   /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
   soloRuntime?: LeadRuntimeView;
+  /** Plan panel; absent means not a plan thread. */
+  planRuntimes?: LeadRuntimeView[];
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */
@@ -353,12 +379,11 @@ export type DependencyView = {
 };
 
 /** Aside panel tabs: agents + usage are pinned; the rest are addable.
- * (The team graph and the file editor live as center tabs beside Chat and Review.
- * See `tab`.) */
+ * (The team graph, the file editor, and the shared context live as center tabs
+ * beside Chat and Review. See `tab`.) */
 type AsideTabId =
   | "agents"
   | "usage"
-  | "context"
   | "inherited"
   | "diff"
   | "pr"
@@ -369,7 +394,6 @@ const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
 const ASIDE_META: Record<AsideTabId, { label: string; key: string }> = {
   agents: { label: "Agents", key: "A" },
   usage: { label: "Token usage", key: "U" },
-  context: { label: "Context", key: "C" },
   inherited: { label: "Inherited", key: "M" },
   diff: { label: "Diff", key: "D" },
   pr: { label: "Pull request", key: "P" },
@@ -517,6 +541,10 @@ const WORKTREE_SCAN_KEY = "at.worktreeScan";
  * any agent existed). */
 const DETACHED_START_GRACE_MS = 60_000;
 /** Playful verbs for the setup view's Start button. */
+/** The first message of a PR interview: the daemon reads the branch, and the
+ * agent ingests it and writes the summary and diagrams. */
+const INTERVIEW_OPENER = "Take in this PR, then walk me through it.";
+
 const START_VERBS = [
   "Brewing",
   "Noodling",
@@ -529,6 +557,9 @@ const START_VERBS = [
   "Puzzling",
   "Dreaming",
 ];
+
+/** How long a visible diff waits after a finished tool call before it re-reads the working tree. */
+const DIFF_LIVE_MS = 1500;
 
 /** The activity log box is shown unless the viewer collapsed it; the choice persists. */
 function loadLogsOpen(): boolean {
@@ -619,19 +650,15 @@ function loadAsideTabs(): AsideTabId[] {
 
 type PanelLayout = {
   sidebarW: number;
-  asideW: number;
   sidebarOpen: boolean;
-  asideOpen: boolean;
 };
 
 /** Panel sizes and collapsed state persist per viewer; a corrupt entry falls back. */
 function loadLayout(): PanelLayout {
-  const { sidebar, aside } = PANEL_BOUNDS;
+  const { sidebar } = PANEL_BOUNDS;
   const fallback: PanelLayout = {
     sidebarW: sidebar.def,
-    asideW: aside.def,
     sidebarOpen: true,
-    asideOpen: true,
   };
   try {
     const raw = getPref("at.layout");
@@ -641,9 +668,7 @@ function loadLayout(): PanelLayout {
       typeof n === "number" && Number.isFinite(n) ? clampWidth(n, b.min, b.max) : b.def;
     return {
       sidebarW: width(v.sidebarW, sidebar),
-      asideW: width(v.asideW, aside),
       sidebarOpen: v.sidebarOpen !== false,
-      asideOpen: v.asideOpen !== false,
     };
   } catch {
     return fallback;
@@ -864,12 +889,14 @@ export default function App() {
     setPref("at.logsOpen", String(next));
   };
 
+  // "panel" shows the detail panel picked in the tab strip (asideActive).
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "graph" | "board" | "doc" | "p2p"
+    "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
   >(activeId, "chat", "at.tab");
+  const shownPanel = tab === "panel" ? asideActive : null;
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
-  diffVisibleRef.current = tab === "review" || asideActive === "diff";
+  diffVisibleRef.current = tab === "review" || shownPanel === "diff";
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
@@ -911,7 +938,7 @@ export default function App() {
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
   useVimKeys(vimKeys);
-  const modelsOpen = asideActive === "models" && asideTabs.includes("models");
+  const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
   // Shell capability state: where the daemon lives and whether it should
   // outlive the window. Connection data only — thread data stays on the
@@ -981,16 +1008,21 @@ export default function App() {
   // Jump-to-top pill shows once the stream is scrolled this far down.
   const [atTop, setAtTop] = useState(false);
 
+  // A thread opens at its latest message, whatever the last thread's scroll was.
+  useEffect(() => {
+    pinnedRef.current = true;
+  }, [activeId]);
+
+  // Only scroll events move pinnedRef. Measuring distance here would misread
+  // layout changes: sending shrinks the composer, which grows the stream and can
+  // bring a user who scrolled up within reach of the bottom, yanking them down.
   useEffect(() => {
     const el = streamRef.current;
     if (!el) return;
-    // Follow the stream only when the user is near the bottom; reading history
-    // wins over jumping.
-    const near = pinnedRef.current || nearBottom(el);
-    if (near) el.scrollTop = el.scrollHeight;
-    pinnedRef.current = near;
-    setAtBottom(near);
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    setAtBottom(pinnedRef.current);
   }, [
+    activeId,
     thread?.messages?.length,
     thread?.messages?.[thread.messages.length - 1]?.text,
     thread?.questions?.length,
@@ -1000,10 +1032,8 @@ export default function App() {
   const followStream = useCallback(() => {
     const el = streamRef.current;
     if (!el) return;
-    const near = pinnedRef.current || nearBottom(el);
-    if (near) el.scrollTop = el.scrollHeight;
-    pinnedRef.current = near;
-    setAtBottom(near);
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    setAtBottom(pinnedRef.current);
   }, []);
 
   const scrollToBottom = () => {
@@ -1101,6 +1131,15 @@ export default function App() {
     pendingCaret.current = text.length;
     taRef.current?.focus();
   });
+  // A composed context group joins the draft, after anything already typed,
+  // and the chat opens so the user can add their ask and send.
+  const useContextBlock = useLatestCallback((text: string) => {
+    setDrafts((prev) => {
+      const cur = prev[draftKeyRef.current] ?? "";
+      return { ...prev, [draftKeyRef.current]: cur.trim() ? `${cur.trimEnd()}\n\n${text}\n\n` : `${text}\n\n` };
+    });
+    setTab("chat");
+  });
   const openReview = useLatestCallback(() => setTab("review"));
   const messageActions = useMemo<MessageActions>(
     () => ({
@@ -1170,6 +1209,18 @@ export default function App() {
   }, []);
 
 
+  // attachPR records a request on the thread, then reloads its listing. Errors
+  // propagate so the panel can say why the link was refused.
+  const attachPR = useCallback(
+    async (id: string | null, url: string) => {
+      const rpc = rpcRef.current;
+      if (!rpc || !id) throw new Error("No thread selected.");
+      await rpc.call("pr.attach", { threadId: id, url });
+      await loadPR(id);
+    },
+    [loadPR],
+  );
+
   const loadDoc = useCallback(async (id: string | null, path: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !id) return;
@@ -1208,16 +1259,18 @@ export default function App() {
     if (tab === "doc" && docPath && status === "online") loadDoc(activeId, docPath).catch(() => undefined);
   }, [tab, docPath, activeId, status, loadDoc]);
 
-  const revealAside = drawers.reveal;
+  // Picks a panel in the tab strip and shows it in the center pane.
+  const showPanel = useCallback((id: AsideTabId) => {
+    setTab("panel");
+    setAsideActive(id);
+  }, [setTab, setAsideActive]);
   const openPanel = useCallback((id: AsideTabId) => {
     // Seeds the council topic from the draft.
     const draft = id === "council" ? draftText(draftKeyRef.current) : "";
     if (draft) councilTopic.set(activeIdRef.current, draft);
     setAsideTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setAsideActive(id);
-    // On a narrow window the aside is a drawer: show it, or the panel opens unseen.
-    revealAside("aside");
-  }, [revealAside]);
+    showPanel(id);
+  }, [showPanel]);
 
   const closePanel = useCallback((id: AsideTabId) => {
     if (ASIDE_PINNED.includes(id)) return;
@@ -1281,6 +1334,9 @@ export default function App() {
     setActiveId(id);
     if (projectId) lastThreadByProject.current[projectId] = id;
   };
+
+  /** The split panes. The open thread is the focused pane's; see lib/usePanes. */
+  const panes = usePanes(activeId, selectThread);
 
   /** The thread a project tab should reopen, unless it has since been deleted. */
   const rememberedThread = (id: string | null): string | null => {
@@ -1548,6 +1604,14 @@ export default function App() {
     if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
     return rpc.call(method, params).then(() => undefined);
   };
+  /** Records a change to one thread's setting: undo restores `before`, redo
+   * reapplies `after`, both through the same RPC. */
+  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
+    history.record({
+      label,
+      undo: () => callDaemon(method, { threadId, ...before }),
+      redo: () => callDaemon(method, { threadId, ...after }),
+    });
 
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
@@ -1646,6 +1710,14 @@ export default function App() {
       selectThread(null);
       setThread(null);
     }
+  };
+
+  /** Deletes from a thread row's ×. A thread that never had a message goes at
+   *  once; one with history asks first, since that is the work being thrown
+   *  away. */
+  const requestDeleteThread = (t: ThreadSummary) => {
+    if (t.messages === 0) void deleteThreadsById([t.id]);
+    else setDeleteTarget(t);
   };
 
   /** Deletes every thread in the current project. Best-effort: threads that
@@ -1945,6 +2017,16 @@ export default function App() {
         if (stale) return;
         applyBuffered([]);
       });
+    // At most one diff read per second and a half while tool calls stream in;
+    // the trailing read lands after the last call of a burst.
+    let diffTimer = 0;
+    const scheduleDiffReload = () => {
+      if (diffTimer) return;
+      diffTimer = window.setTimeout(() => {
+        diffTimer = 0;
+        if (!stale && diffVisibleRef.current) loadDiff(activeId);
+      }, DIFF_LIVE_MS);
+    };
     const off = rpc.onThreadEvent((raw) => {
       const ev = parseThreadEvent(raw);
       if (!ev || stale) return;
@@ -1961,6 +2043,8 @@ export default function App() {
         };
         if (buffered) buffered.push(line);
         else appendLive(line);
+        // A finished tool call may have touched files: keep a visible diff current.
+        if (line.tool && line.tool.status !== "running" && diffVisibleRef.current) scheduleDiffReload();
         return;
       }
       // A thread visited earlier stays subscribed: fold into its cached
@@ -1998,23 +2082,24 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
     return () => {
       stale = true;
+      window.clearTimeout(diffTimer);
       off();
     };
   }, [activeId, resync, refresh, scheduleRefresh, scheduleBoardReload, scheduleUsageReload, loadDiff]);
 
   // The diff backs both the center Review tab and the aside Diff panel.
   useEffect(() => {
-    if (tab === "review" || asideActive === "diff") loadDiff(activeId);
-  }, [tab, asideActive, activeId, loadDiff]);
+    if (tab === "review" || shownPanel === "diff") loadDiff(activeId);
+  }, [tab, shownPanel, activeId, loadDiff]);
 
   // The PR panel loads when shown and refreshes while visible; a minute keeps
   // CI status fresh without hammering the forge CLI.
   useEffect(() => {
-    if (asideActive !== "pr") return;
+    if (shownPanel !== "pr") return;
     loadPR(activeId).catch(() => undefined);
     const timer = setInterval(() => loadPR(activeId).catch(() => undefined), 60_000);
     return () => clearInterval(timer);
-  }, [asideActive, activeId, loadPR]);
+  }, [shownPanel, activeId, loadPR]);
 
 
   // The Worktrees page is environment-wide: every project's list loads when the
@@ -2123,10 +2208,6 @@ export default function App() {
   };
 
   const threadUsage = useMemo(() => deriveThreadUsage(thread), [thread]);
-  const sharedEntries = useMemo(
-    () => Object.entries(thread?.shared ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    [thread],
-  );
   const turns = thread?.turns ?? [];
   const totals = useMemo(() => {
     const all = addUsage(threadUsage.orchestrator, threadUsage.subagents);
@@ -2186,15 +2267,14 @@ export default function App() {
     [thread?.agents, rolesById],
   );
   const pendingComments = useMemo(() => comments.filter((c) => !c.submitted), [comments]);
-  const tasks = thread?.tasks ?? [];
   const running = useMemo(() => agents.filter((a) => a.status === "running"), [agents]);
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
-  const replyAuthor = thread?.soloRuntime ? "Solo" : "Orchestrator";
+  const replyAuthor = thread?.soloRuntime ? "Solo" : thread?.planRuntimes?.length ? "Plan" : "Orchestrator";
   const lastTurn = turnBlocks[turnBlocks.length - 1];
   const replySince =
-    lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo")
+    lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo" || m.author === "plan")
       ? lastTurn[0].at
       : undefined;
   // A last turn that ended with no reply says how it ended, so a Stop or a
@@ -2345,9 +2425,19 @@ export default function App() {
   const renameDraft = (id: string, title: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
+    const from = threads.find((t) => t.id === id)?.title;
     rpc
       .call("thread.rename", { threadId: id, title })
-      .then(() => reloadBoardThreads())
+      .then(() => {
+        if (from && from !== title) {
+          history.record({
+            label: "rename",
+            undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
+            redo: () => callDaemon("thread.rename", { threadId: id, title }),
+          });
+        }
+        return reloadBoardThreads();
+      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
   };
   const newDraft = async () => {
@@ -2544,6 +2634,19 @@ export default function App() {
     selectThread(created.threadId);
   };
 
+  const refreshThreadList = useLatestCallback(() => {
+    rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
+  });
+
+  /** Points a review thread at a pull or merge request link: the daemon fetches
+   * its head into a worktree of its own. Throws the daemon's reason on failure. */
+  const openReviewLink = async (url: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    await rpc.call("review.open", { threadId: activeId, url });
+    refresh(activeId).catch(() => undefined);
+  };
+
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
   const selectThreadStable = useLatestCallback((id: string) => selectThread(id));
@@ -2554,6 +2657,7 @@ export default function App() {
     (ids: string[], archived: boolean) => void setThreadsArchived(ids, archived),
   );
   const deleteThreadsStable = useLatestCallback((ids: string[]) => void deleteThreadsById(ids));
+  const requestDeleteThreadStable = useLatestCallback(requestDeleteThread);
 
   const send = async () => {
     const rpc = rpcRef.current;
@@ -2739,8 +2843,10 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const before = thread?.id === activeId ? (thread.autoApprovedModels ?? {}) : null;
     try {
       await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
+      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", activeId, { models: before }, { models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2751,8 +2857,10 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const before = thread?.id === activeId ? (thread.statusPeriodSeconds ?? 0) : null;
     try {
       await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
+      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", activeId, { seconds: before }, { seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2765,25 +2873,42 @@ export default function App() {
   const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("thread.schedule", { threadId: activeId, dependsOn, prompt });
+    const threadId = activeId;
+    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
+    history.record({
+      label: "schedule",
+      undo: () => callDaemon("thread.unschedule", { threadId }),
+      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
+    });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh]);
+  }, [activeId, refresh, history.record]);
 
   /** Cancels the active thread's schedule, back to a plain thread. */
   const unscheduleThread = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("thread.unschedule", { threadId: activeId });
+    const threadId = activeId;
+    const waiting = threads.find((t) => t.id === threadId)?.waiting;
+    await rpc.call("thread.unschedule", { threadId });
+    if (waiting) {
+      history.record({
+        label: "cancel schedule",
+        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
+        redo: () => callDaemon("thread.unschedule", { threadId }),
+      });
+    }
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh]);
+  }, [activeId, refresh, threads, history.record]);
 
   /** Grows the lead team by one from the next turn on. */
   const addLead = async (count: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || addingLead) return;
     setAddingLead(true);
+    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
     try {
       await rpc.call("thread.setLeads", { threadId: activeId, count });
+      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2796,14 +2921,17 @@ export default function App() {
   const setLeadRuntime = async (index: number, rt: LeadRuntimeView) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
     try {
-      await rpc.call("thread.setLeadRuntime", {
-        threadId: activeId,
-        index,
-        harness: rt.harness ?? "",
-        model: rt.model ?? "",
-        variant: rt.variant ?? "",
-      });
+      await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
+      if (before) {
+        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2815,12 +2943,47 @@ export default function App() {
   const setSolo = async (rt: LeadRuntimeView | null) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
     try {
-      await rpc.call("thread.setSolo", {
+      await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
+      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
+  /** Turns the PR interview on or off. It needs solo mode, and ending solo
+   * mode ends it. */
+  const setInterview = async (enabled: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
+  /** Turns plan mode on (a non-empty panel) or off (null); from the next turn
+   * the thread's planners draft a plan and change nothing. */
+  const setPlan = async (rts: LeadRuntimeView[] | null) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setPlan", {
         threadId: activeId,
-        harness: rt?.harness ?? "",
-        model: rt?.model ?? "",
-        variant: rt?.variant ?? "",
+        runtimes: (rts ?? []).map((rt) => ({
+          harness: rt.harness ?? "",
+          model: rt.model ?? "",
+          variant: rt.variant ?? "",
+        })),
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -2852,6 +3015,15 @@ export default function App() {
     if (activeId) refresh(activeId).catch(() => undefined);
   };
   const stopAgentStable = useLatestCallback(stopAgent);
+
+  /** The shell line that continues an agent's latest run in its harness CLI. */
+  const resumeAgent = async (agentId: string): Promise<string> => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) throw new Error("Not connected to the daemon");
+    const res = await rpc.call<{ command: string }>("agents.resume", { threadId: activeId, agentId });
+    return res.command;
+  };
+  const resumeAgentStable = useLatestCallback(resumeAgent);
 
   /** Convenes the council: members debate in parallel rounds, then a
    *  facilitator synthesizes the outcome into the thread. */
@@ -2916,12 +3088,6 @@ export default function App() {
   };
 
   const toggleModels = () => {
-    // A collapsed pane opens to the Models tab; an open one keeps the toggle.
-    if (!layout.asideOpen) {
-      setLayout((l) => ({ ...l, asideOpen: true }));
-      openPanel("models");
-      return;
-    }
     if (modelsOpen) closePanel("models");
     else openPanel("models");
   };
@@ -3030,6 +3196,8 @@ export default function App() {
       newThread: () => newThread(),
       saveDefaults: () => saveThreadDefaults(),
       toggleCompact: () => setCompact((v) => !v),
+      splitPane: (side) => panes.split(side),
+      closePane: () => panes.close(panes.layout.focusedId),
       toggleVimKeys: () => {
         const next = !vimKeys;
         saveVimKeys(next);
@@ -3122,18 +3290,11 @@ export default function App() {
         },
       }));
   });
-  // Alt/Option+1..6 picks a center tab, even from the composer; "/" outside
-  // text fields jumps to the thread search.
+  // "/" outside text fields jumps to the thread search.
   useEffect(() => {
     if (!activeId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const next = centerTabFromKey(e);
-      if (next) {
-        e.preventDefault();
-        setTab(next);
-        return;
-      }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target)) {
         const search = document.querySelector<HTMLInputElement>(".sidebar .thread-filter");
         if (!search || search.offsetParent === null) return;
@@ -3144,7 +3305,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeId, setTab]);
+  }, [activeId]);
   // Cmd/Ctrl+S toggles compact mode on the thread screen. The files editor
   // claims this keystroke for saving (it calls preventDefault), so editing
   // still saves instead of flipping the layout. Preventing the default also
@@ -3161,14 +3322,30 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [projectId, activeId]);
-  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z forward.
+  // Cmd/Ctrl+\ splits the focused pane to the right, Cmd/Ctrl+Shift+\ below. The
+  // key is matched by code: with Shift held the key reads "|".
+  useEffect(() => {
+    if (!activeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+      if (e.code !== "Backslash") return;
+      e.preventDefault();
+      panes.split(e.shiftKey ? "bottom" : "right");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeId, panes.split]);
+  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
   // Text fields keep their own undo, so the keystroke is ignored while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
-      if (e.key.toLowerCase() !== "z" || isTyping(e.target)) return;
+      const key = e.key.toLowerCase();
+      // Ctrl+Y is redo off macOS, as in VS Code.
+      const redo = key === "y" ? e.ctrlKey && !e.metaKey && !e.shiftKey : key === "z" && e.shiftKey;
+      if ((key !== "z" && !redo) || isTyping(e.target)) return;
       e.preventDefault();
-      if (e.shiftKey) history.redo();
+      if (redo) history.redo();
       else history.undo();
     };
     window.addEventListener("keydown", onKey);
@@ -3264,15 +3441,23 @@ export default function App() {
     );
   }, []);
 
-  const persistRole = useCallback(async (row: RoleConfigView) => {
+  /** Saves a role's runtime. `prev` is the row before the edit, so the change
+   * can be undone. */
+  const persistRole = useCallback(async (row: RoleConfigView, prev?: RoleConfigView) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const s = await rpc.call<SettingsView>("settings.set", {
-      role: { id: row.id, harness: row.harness, model: row.model, variant: row.variant },
-    });
-    setSettings(s);
-    flashSaved();
-  }, []);
+    const save = async (r: RoleConfigView) => {
+      const s = await rpc.call<SettingsView>("settings.set", {
+        role: { id: r.id, harness: r.harness, model: r.model, variant: r.variant },
+      });
+      setSettings(s);
+      flashSaved();
+    };
+    await save(row);
+    if (prev) {
+      history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
+    }
+  }, [history.record]);
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -3280,11 +3465,19 @@ export default function App() {
     if (!rpc || row.required) return;
     updateRole(row.id, { enabled });
     try {
-      const s = await rpc.call<SettingsView>("settings.set", {
-        roleEnabled: { id: row.id, enabled },
+      const setEnabled = async (value: boolean) => {
+        const s = await rpc.call<SettingsView>("settings.set", {
+          roleEnabled: { id: row.id, enabled: value },
+        });
+        setSettings(s);
+        flashSaved();
+      };
+      await setEnabled(enabled);
+      history.record({
+        label: `role ${enabled ? "on" : "off"}`,
+        undo: () => setEnabled(!enabled),
+        redo: () => setEnabled(enabled),
       });
-      setSettings(s);
-      flashSaved();
     } catch {
       // Reload so the switch shows what the daemon actually holds.
       loadSettings().catch(() => undefined);
@@ -4151,7 +4344,34 @@ export default function App() {
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
     pendingQuestions === 0;
-  const asideCollapsed = !layout.asideOpen || setupMode;
+  // A thread in review mode has its own screen in place of the chat and tabs,
+  // from the moment its setup is done.
+  const reviewMode =
+    !!thread?.interview &&
+    !!activeId &&
+    ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
+  // A plan thread, or one that was, has a design to show.
+  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan;
+  // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
+  // or build thread that has output to hand on.
+  const pipelineBar =
+    activeId && rpcRef.current ? (
+      <PipelineBar
+        rpc={rpcRef.current}
+        threads={threads}
+        threadId={activeId}
+        working={running.length > 0 || busy}
+        ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
+        reviewHarness={
+          thread?.soloRuntime?.harness ||
+          settings?.roles.find((r) => r.id === "reviewer")?.harness ||
+          settings?.roles.find((r) => r.id === "orchestrator")?.harness
+        }
+        onOpenThread={selectThreadStable}
+        onThreadsChanged={refreshThreadList}
+        onError={setError}
+      />
+    ) : null;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
   const soloTint = thread?.soloRuntime ? `solo-identity ${soloHue(thread.id)}` : "";
@@ -4160,12 +4380,11 @@ export default function App() {
   return (
     <DocLinkContext.Provider value={openChatDoc}>
     <div
-      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${asideCollapsed ? " aside-closed" : ""}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
+      className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
       ref={shellRef}
       style={
         {
           "--sidebar-w": `${layout.sidebarW}px`,
-          "--aside-w": `${layout.asideW}px`,
         } as CSSProperties
       }
     >
@@ -4195,6 +4414,7 @@ export default function App() {
           activeId={activeId}
           onSelect={selectThreadStable}
           onMenu={openThreadMenuStable}
+          onDelete={requestDeleteThreadStable}
         />
         <SidebarFooter rpc={rpcRef.current} />
       </div>
@@ -4210,20 +4430,39 @@ export default function App() {
       />
 
       <div className="col">
-        <div className="chat-head">
+      <PaneLayout
+        layout={panes.layout}
+        threads={threads}
+        rpc={rpcRef.current}
+        resync={resync}
+        onFocus={panes.focus}
+        onClose={panes.close}
+        onDrop={panes.drop}
+        renderFocused={() => (
+        <>
+        <div className="chat-head" hidden={reviewMode}>
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
           <div className="tabs" role="tablist" aria-label="Thread view">
             <div
               className={`tab ${tab === "chat" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "chat", () => setTab("chat"))}
-              title={`Chat (${centerTabHint("chat")})`}
+              title="Chat"
             >
               Chat
             </div>
+            {hasDesign && (
+              <div
+                className={`tab ${tab === "design" ? "on" : ""}`}
+                {...tabProps(tab === "design", () => setTab("design"))}
+                title="The plan's architecture: diagrams to edit by hand or with the planner"
+              >
+                Design
+              </div>
+            )}
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
-              title={`Review (${centerTabHint("review")})`}
+              title="Review"
             >
               Review
               {comments.length > 0 && <span className="pill">{comments.length}</span>}
@@ -4231,14 +4470,24 @@ export default function App() {
             <div
               className={`tab ${tab === "files" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "files", () => setTab("files"))}
-              title={`Files (${centerTabHint("files")})`}
+              title="Files"
             >
               Files
             </div>
             <div
+              className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+              {...tabProps(tab === "context", () => setTab("context"))}
+              title="Context cards and the shared notebook"
+            >
+              Context
+              {Object.keys(thread?.shared ?? {}).length > 0 && (
+                <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
+              )}
+            </div>
+            <div
               className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "graph", () => setTab("graph"))}
-              title={`Graph (${centerTabHint("graph")})`}
+              title="Graph"
             >
               Graph
               {(thread?.mailbox?.length ?? 0) > 0 && (
@@ -4248,7 +4497,7 @@ export default function App() {
             <div
               className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "p2p", () => setTab("p2p"))}
-              title={`Agent messages (${centerTabHint("p2p")})`}
+              title="Agent messages"
             >
               P2P
               {(thread?.mailbox?.length ?? 0) > 0 && (
@@ -4258,7 +4507,7 @@ export default function App() {
             <div
               className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "board", () => setTab("board"))}
-              title={`Task board (${centerTabHint("board")})`}
+              title="Task board"
             >
               Board
               {agents.some((a) => a.role !== "orchestrator") && (
@@ -4286,7 +4535,76 @@ export default function App() {
                 </button>
               </div>
             )}
+            {asideTabs.map((id) => (
+              <div
+                key={id}
+                className={`tab ${shownPanel === id ? "on" : ""}`}
+                {...tabProps(shownPanel === id, () => showPanel(id))}
+              >
+                {id === "agents" ? (
+                  <>
+                    Agents <span className="pill">{agents.length}</span>
+                  </>
+                ) : (
+                  ASIDE_META[id].label
+                )}
+                {!ASIDE_PINNED.includes(id) && (
+                  <span
+                    className="tab-x"
+                    role="button"
+                    tabIndex={0}
+                    title={`Close ${ASIDE_META[id].label}`}
+                    aria-label={`Close ${ASIDE_META[id].label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closePanel(id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closePanel(id);
+                      }
+                    }}
+                  >
+                    ×
+                  </span>
+                )}
+              </div>
+            ))}
+            <div
+              className="tab tab-add"
+              role="button"
+              tabIndex={0}
+              aria-label="Add panel"
+              title="Add panel"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setPanelMenu({ x: r.left, y: r.bottom + 4 });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setPanelMenu({ x: r.left, y: r.bottom + 4 });
+                }
+              }}
+            >
+              +
+            </div>
           </div>
+          {panelMenu && (
+            <ContextMenu
+              x={panelMenu.x}
+              y={panelMenu.y}
+              items={(Object.keys(ASIDE_META) as AsideTabId[]).map((id) => ({
+                label: ASIDE_META[id].label,
+                hint: ASIDE_META[id].key,
+                onSelect: () => openPanel(id),
+              }))}
+              onClose={() => setPanelMenu(null)}
+            />
+          )}
           <div className="toggles">
             <TeamProgress
               agents={agents}
@@ -4324,15 +4642,14 @@ export default function App() {
               <span className="sw" /> Peer chat
             </div>
           </div>
-          {!setupMode && (
-            <DrawerToggle side="aside" open={drawers.open === "aside"} onToggle={drawers.toggle} />
-          )}
         </div>
+
+        {!reviewMode && pipelineBar}
 
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
         {activeId && (
-          <div className="files-center" hidden={tab !== "files"}>
+          <div className="files-center" hidden={tab !== "files" || reviewMode}>
             <FileEditor
               key={activeId}
               rpc={rpcRef.current}
@@ -4343,7 +4660,33 @@ export default function App() {
           </div>
         )}
 
-        {tab === "files" ? null : tab === "chat" ? (
+        {reviewMode && thread && rpcRef.current ? (
+          <ReviewWorkspace
+            key={thread.id}
+            rpc={rpcRef.current}
+            thread={thread}
+            summary={activeSummary}
+            threads={threads}
+            working={running.length > 0 || busy}
+            reply={reply}
+            onSend={(text) => activeId && void sendGroup(activeId, text)}
+            onStop={stopTurnStable}
+            onOpenThread={selectThreadStable}
+            onThreadsChanged={refreshThreadList}
+            onError={setError}
+            lead={<DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />}
+            pipeline={pipelineBar}
+          />
+        ) : tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
+          <PlanDesign
+            key={thread.id}
+            rpc={rpcRef.current}
+            thread={thread}
+            working={running.length > 0 || busy}
+            onSend={(text) => activeId && void sendGroup(activeId, text)}
+            onError={setError}
+          />
+        ) : tab === "chat" || tab === "design" ? (
           <>
             <div
               className="stream"
@@ -4424,6 +4767,7 @@ export default function App() {
                     addingLead={addingLead}
                     setLeadRuntime={setLeadRuntime}
                     setSolo={setSolo}
+                    setPlan={setPlan}
                     setAutoApprovedModels={setAutoApprovedModels}
                     harnessInfo={harnesses}
                     updateRole={updateRole}
@@ -4439,14 +4783,23 @@ export default function App() {
                     threadTitle={threadTitle}
                     schedule={scheduleThread}
                     unschedule={unscheduleThread}
-                    onStart={() => setSetupReadyId(activeId)}
-                    startLabel={`Start ${startVerb}...`}
+                    onStart={() => {
+                      setSetupReadyId(activeId);
+                      // A PR interview opens by ingesting the PR, before any question.
+                      if (activeId && thread.interview) void sendGroup(activeId, INTERVIEW_OPENER);
+                    }}
+                    startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
+                    setInterview={setInterview}
+                    openReview={openReviewLink}
                   />
                 </div>
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
-                <EmptyChat solo={!!thread.soloRuntime} onStarter={pickStarter} />
+                <EmptyChat
+                  mode={thread.interview ? "interview" : thread.soloRuntime ? "solo" : thread.planRuntimes?.length ? "plan" : "team"}
+                  onStarter={pickStarter}
+                />
               )}
               <MessageActionsContext.Provider value={messageActions}>
                 <MessageImageContext.Provider value={messageImages}>
@@ -4572,10 +4925,40 @@ export default function App() {
               slashCommands={composerSlashCommands}
               onPickSlash={composerPickSlash}
               userPrompts={composerUserPrompts}
+              tasks={thread?.tasks}
             />
           </>
+        ) : tab === "context" ? (
+          activeId ? (
+            <ContextView
+              key={activeId}
+              rpcRef={rpcRef}
+              activeId={activeId}
+              busy={busy}
+              shared={thread?.shared}
+              sharedOrder={thread?.sharedOrder}
+              sharedAuthors={thread?.sharedAuthors}
+              agents={agents}
+              roleNames={rolesById}
+              onUse={useContextBlock}
+              onError={setError}
+            />
+          ) : (
+            <div className="stream" />
+          )
         ) : tab === "review" ? (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
+            {running.length > 0 && activeId && (
+              <ReviewLive
+                threadId={activeId}
+                agents={agents}
+                questions={thread?.questions}
+                usage={thread?.usage}
+                roleNames={rolesById}
+                onOpen={openAgent}
+                onStop={stopAgentStable}
+              />
+            )}
             {diffError ? (
               <div className="empty-state err-text">Could not load changes: {diffError}</div>
             ) : diff === null ? (
@@ -4602,7 +4985,6 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <div className="board-view">
-            {tasks.length > 0 && <TaskList tasks={tasks} />}
             <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
           </div>
         ) : tab === "doc" && docPath !== null ? (
@@ -4627,6 +5009,319 @@ export default function App() {
               thread && toggle("peerMailbox", !thread.peerMailbox)
             }
           />
+        ) : tab === "panel" ? (
+          <div className="aside-body">
+            {asideActive === "models" ? (
+              <div className="aside-models">
+                <ThreadSetup
+                  settings={settings}
+                  thread={thread}
+                  toggle={toggle}
+                  addLead={addLead}
+                  addingLead={addingLead}
+                  setLeadRuntime={setLeadRuntime}
+                  setSolo={setSolo}
+                  setPlan={setPlan}
+                  setAutoApprovedModels={setAutoApprovedModels}
+                  harnessInfo={harnesses}
+                  updateRole={updateRole}
+                  persistRole={persistRole}
+                  refreshModels={refreshModels}
+                  addModel={addModel}
+                  modelOptions={modelOptions}
+                  harnessOptionsFor={harnessOptionsFor}
+                  toggleRoleEnabled={toggleRoleEnabled}
+                  setStatusPeriod={setStatusPeriod}
+                  summary={activeSummary}
+                  scheduleCandidates={scheduleCandidates}
+                  threadTitle={threadTitle}
+                  schedule={scheduleThread}
+                  unschedule={unscheduleThread}
+                />
+              </div>
+            ) : asideActive === "agents" ? (
+              <>
+                <div className="section">
+                  <h3>
+                    Team <span>Σ {fmtTokens(totals.total)} tok</span>
+                  </h3>
+                  <TeamProgress agents={agents} questions={thread?.questions} tasks={thread?.tasks} />
+                  <AgentTree
+                    threadId={activeId ?? ""}
+                    agents={agents}
+                    questions={thread?.questions}
+                    usage={thread?.usage}
+                    roleNames={rolesById}
+                    onOpen={openAgent}
+                    onStop={stopAgentStable}
+                  />
+                </div>
+                <div className="section">
+                  <h3>
+                    Roles{" "}
+                    <span>
+                      {roleRows.filter((r) => r.running.length > 0).length} active
+                    </span>
+                  </h3>
+                  {!settings && <p className="hint">Loading roles…</p>}
+                  <ul className="roles">
+                    {roleRows.map((r) => (
+                      <li
+                        key={r.id}
+                        className={r.latestId ? "clickable" : undefined}
+                        {...(r.latestId ? clickable(() => openAgent(r.latestId!)) : {})}
+                      >
+                        <div className="role-head">
+                          <span className={`dot ${r.running.length > 0 ? "running" : r.off ? "off" : r.latestStatus}`} />
+                          <span className="role-name">{r.name}</span>
+                          <span className="harness" title={`${r.harness} · ${r.model}`}>
+                            {r.harness}
+                            {r.model ? ` · ${r.model}` : ""}
+                          </span>
+                        </div>
+                        <div className="role-meta">
+                          {r.running.length > 0
+                            ? `${r.running.length} running`
+                            : r.off
+                              ? "off · enable Experimental roles in Settings"
+                              : r.latestId
+                                ? `last: ${r.latestStatus}`
+                                : "idle"}
+                          {r.mine.length > 0 &&
+                            ` · ${r.done}/${r.mine.length} done · ${fmtTokens(r.tokens)} tok`}
+                        </div>
+                        {r.current && (
+                          <div className="role-task" title={r.current.task}>
+                            {r.current.task}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {settings?.autoMode && (
+                    <p className="hint">Auto mode is on: the orchestrator picks each task's runtime.</p>
+                  )}
+                </div>
+              </>
+            ) : asideActive === "usage" ? (
+            <>
+              <div className="section">
+                <h3>Token usage</h3>
+                <div className="usage-grid">
+                  <div className="stat">
+                    <div className="k">Total tokens</div>
+                    <div className="v">{fmtTokens(totals.total)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Orchestrator tokens</div>
+                    <div className="v">{fmtTokens(totals.orchestrator)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Subagent tokens</div>
+                    <div className="v">{fmtTokens(totals.subagents)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Input tokens</div>
+                    <div className="v">{fmtTokens(totals.input)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Output tokens</div>
+                    <div className="v">{fmtTokens(totals.output)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Cached input</div>
+                    <div className="v">{fmtTokens(totals.cached)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Reasoning output</div>
+                    <div className="v">{fmtTokens(totals.reasoning)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Processed</div>
+                    <div className="v">{fmtTokens(totals.processed)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Cost</div>
+                    <div className="v">{fmtCost(totals.cost)}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="k">Agents</div>
+                    <div className="v">{agents.length}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="section">
+                <h3>By turn</h3>
+                {turns.length === 0 ? (
+                  <p className="hint">No turns yet.</p>
+                ) : (
+                  <div className="md-table-wrap">
+                    <table className="grid">
+                      <thead>
+                        <tr>
+                          <th>Turn</th>
+                          <th>When</th>
+                          <th>In</th>
+                          <th>Out</th>
+                          <th>Sub</th>
+                          <th>Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {turns.map((t) => {
+                          const usage = t.agents ?? {};
+                          let inTok = 0;
+                          let outTok = 0;
+                          let subTok = 0;
+                          for (const [id, u] of Object.entries(usage)) {
+                            inTok += u.inputTokens;
+                            outTok += u.outputTokens;
+                            const owner = thread?.agents?.[id];
+                            if (!owner || owner.parentAgentId) {
+                              subTok += u.inputTokens + u.outputTokens;
+                            }
+                          }
+                          return (
+                            <tr key={t.turn}>
+                              <td>#{t.turn}</td>
+                              <td>
+                                {t.at
+                                  ? new Date(t.at).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })
+                                  : ""}
+                              </td>
+                              <td>{fmtTokens(inTok)}</td>
+                              <td>{fmtTokens(outTok)}</td>
+                              <td>{fmtTokens(subTok)}</td>
+                              <td>{fmtTokens(inTok + outTok)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="section">
+                <h3>Agents</h3>
+                <div className="md-table-wrap">
+                  <table className="grid">
+                    <thead>
+                      <tr>
+                        <th>Agent</th>
+                        <th>Model</th>
+                        <th>In</th>
+                        <th>Out</th>
+                        <th>Tools</th>
+                        <th>Cost</th>
+                        <th>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {agents.map((a) => {
+                        const u = thread?.usage?.[a.id]?.usage;
+                        if (!u) return null;
+                        return (
+                          <tr key={a.id} className="rowlink" onClick={() => openAgent(a.id)}>
+                            <td>
+                              <span className={`dot ${a.status}`} />
+                              {a.name || rolesById[a.role] || a.role}
+                            </td>
+                            <td>{a.model || a.harness}</td>
+                            <td>{fmtTokens(u.inputTokens)}</td>
+                            <td>{fmtTokens(u.outputTokens)}</td>
+                            <td>{u.toolUses}</td>
+                            <td>{fmtCost(u.costUsd)}</td>
+                            <td>{fmtTokens(totalTokens(u))}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {globalUsage && (
+                <div className="section">
+                  <h3>Environment</h3>
+                  <div className="usage-grid">
+                    <div className="stat">
+                      <div className="k">Orchestrator tokens</div>
+                      <div className="v">{fmtTokens(totalTokens(globalUsage.orchestrator))}</div>
+                    </div>
+                    <div className="stat">
+                      <div className="k">Subagent tokens</div>
+                      <div className="v">{fmtTokens(totalTokens(globalUsage.subagents))}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : asideActive === "inherited" ? (
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
+          ) : asideActive === "stats" ? (
+            <div className="section stats-section">
+              <HarnessStatsView
+                key={activeId ?? ""}
+                rpc={rpcRef.current}
+                threadId={activeId}
+                projectId={projectId}
+              />
+            </div>
+          ) : asideActive === "pr" ? (
+            <div className="section pr-section">
+              <PRPanel
+                listing={prState?.threadId === activeId ? prState : null}
+                loading={prLoading}
+                error={prError}
+                onRefresh={() => loadPR(activeId).catch(() => undefined)}
+                onAttach={(url) => attachPR(activeId, url)}
+              />
+            </div>
+          ) : asideActive === "council" ? (
+            <CouncilPanel
+              activeId={activeId}
+              roles={roles}
+              busy={busy}
+              harnessOptionsFor={harnessOptionsFor}
+              modelOptions={modelOptions}
+              refreshModels={refreshModels}
+              onStart={startCouncil}
+            />
+          ) : (
+            <>
+              <div className="section diff-section">
+                {diffError ? (
+                  <div className="empty-state err-text">Could not load changes: {diffError}</div>
+                ) : diff === null ? (
+                  <div className="empty-state">Loading changes…</div>
+                ) : null}
+                <DiffView
+                  diff={diff}
+                  idPrefix="aside-"
+                  title={thread?.title ?? "Working tree"}
+                  comments={comments}
+                  draft={draft}
+                  emptyText="No changes in the working tree."
+                  onLineClick={(file, line, endLine, side) =>
+                    setDraft({ file, line, endLine, side, body: "" })
+                  }
+                  onDraftBody={(body) => setDraft((d) => (d ? { ...d, body } : d))}
+                  onAddComment={() => addComment().catch(() => undefined)}
+                  onCancelDraft={() => setDraft(null)}
+                  onRefresh={() => loadDiff(activeId)}
+                  threads={reviewAnchors}
+                  people={reviewPeople}
+                />
+              </div>
+              {reviewComments}
+            </>
+          )}
+          </div>
         ) : (
           <AgentGraph
             key={activeId ?? ""}
@@ -4642,425 +5337,9 @@ export default function App() {
             onSubmitGroup={sendGroup}
           />
         )}
-      </div>
-
-      <SplitHandle
-        side="right"
-        width={layout.asideW}
-        min={PANEL_BOUNDS.aside.min}
-        max={PANEL_BOUNDS.aside.max}
-        shellRef={shellRef}
-        disabled={asideCollapsed}
-        onCommit={(px) => setLayout((l) => ({ ...l, asideW: px }))}
+        </>
+        )}
       />
-
-      <div className={`col aside${asideCollapsed && !drawers.asideDrawer ? " collapsed" : ""}`}>
-        <div className="aside-tabs" role="tablist" aria-label="Thread details">
-          <PanelToggle
-            side="right"
-            open={!asideCollapsed || drawers.asideDrawer}
-            onToggle={() => {
-              if (drawers.asideDrawer) drawers.close();
-              else if (!setupMode) setLayout((l) => ({ ...l, asideOpen: !l.asideOpen }));
-            }}
-          />
-          {asideTabs.map((id) => (
-            <div
-              key={id}
-              className={`tab ${asideActive === id ? "on" : ""}`}
-              {...tabProps(asideActive === id, () => setAsideActive(id))}
-            >
-              {id === "agents" ? (
-                <>
-                  Agents <span className="pill">{agents.length}</span>
-                </>
-              ) : (
-                ASIDE_META[id].label
-              )}
-              {!ASIDE_PINNED.includes(id) && (
-                <span
-                  className="tab-x"
-                  role="button"
-                  tabIndex={0}
-                  title={`Close ${ASIDE_META[id].label}`}
-                  aria-label={`Close ${ASIDE_META[id].label}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closePanel(id);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      closePanel(id);
-                    }
-                  }}
-                >
-                  ×
-                </span>
-              )}
-            </div>
-          ))}
-          <div
-            className="tab tab-add"
-            role="button"
-            tabIndex={0}
-            aria-label="Add panel"
-            title="Add panel"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setPanelMenu({ x: r.left, y: r.bottom + 4 });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                const r = e.currentTarget.getBoundingClientRect();
-                setPanelMenu({ x: r.left, y: r.bottom + 4 });
-              }
-            }}
-          >
-            +
-          </div>
-        </div>
-        {panelMenu && (
-          <ContextMenu
-            x={panelMenu.x}
-            y={panelMenu.y}
-            items={(Object.keys(ASIDE_META) as AsideTabId[]).map((id) => ({
-              label: ASIDE_META[id].label,
-              hint: ASIDE_META[id].key,
-              onSelect: () => openPanel(id),
-            }))}
-            onClose={() => setPanelMenu(null)}
-          />
-        )}
-
-        <div className="aside-body">
-          {asideActive === "models" ? (
-            <div className="aside-models">
-              <ThreadSetup
-                settings={settings}
-                thread={thread}
-                toggle={toggle}
-                addLead={addLead}
-                addingLead={addingLead}
-                setLeadRuntime={setLeadRuntime}
-                setSolo={setSolo}
-                setAutoApprovedModels={setAutoApprovedModels}
-                harnessInfo={harnesses}
-                updateRole={updateRole}
-                persistRole={persistRole}
-                refreshModels={refreshModels}
-                addModel={addModel}
-                modelOptions={modelOptions}
-                harnessOptionsFor={harnessOptionsFor}
-                toggleRoleEnabled={toggleRoleEnabled}
-                setStatusPeriod={setStatusPeriod}
-                summary={activeSummary}
-                scheduleCandidates={scheduleCandidates}
-                threadTitle={threadTitle}
-                schedule={scheduleThread}
-                unschedule={unscheduleThread}
-              />
-            </div>
-          ) : asideActive === "agents" ? (
-            <>
-              <div className="section">
-                <h3>
-                  Team <span>Σ {fmtTokens(totals.total)} tok</span>
-                </h3>
-                <TeamProgress agents={agents} questions={thread?.questions} tasks={thread?.tasks} />
-                <AgentTree
-                  threadId={activeId ?? ""}
-                  agents={agents}
-                  questions={thread?.questions}
-                  usage={thread?.usage}
-                  roleNames={rolesById}
-                  onOpen={openAgent}
-                  onStop={stopAgentStable}
-                />
-              </div>
-              <div className="section">
-                <h3>
-                  Roles{" "}
-                  <span>
-                    {roleRows.filter((r) => r.running.length > 0).length} active
-                  </span>
-                </h3>
-                {!settings && <p className="hint">Loading roles…</p>}
-                <ul className="roles">
-                  {roleRows.map((r) => (
-                    <li
-                      key={r.id}
-                      className={r.latestId ? "clickable" : undefined}
-                      {...(r.latestId ? clickable(() => openAgent(r.latestId!)) : {})}
-                    >
-                      <div className="role-head">
-                        <span className={`dot ${r.running.length > 0 ? "running" : r.off ? "off" : r.latestStatus}`} />
-                        <span className="role-name">{r.name}</span>
-                        <span className="harness" title={`${r.harness} · ${r.model}`}>
-                          {r.harness}
-                          {r.model ? ` · ${r.model}` : ""}
-                        </span>
-                      </div>
-                      <div className="role-meta">
-                        {r.running.length > 0
-                          ? `${r.running.length} running`
-                          : r.off
-                            ? "off · enable Experimental roles in Settings"
-                            : r.latestId
-                              ? `last: ${r.latestStatus}`
-                              : "idle"}
-                        {r.mine.length > 0 &&
-                          ` · ${r.done}/${r.mine.length} done · ${fmtTokens(r.tokens)} tok`}
-                      </div>
-                      {r.current && (
-                        <div className="role-task" title={r.current.task}>
-                          {r.current.task}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {settings?.autoMode && (
-                  <p className="hint">Auto mode is on: the orchestrator picks each task's runtime.</p>
-                )}
-              </div>
-            </>
-          ) : asideActive === "usage" ? (
-          <>
-            <div className="section">
-              <h3>Token usage</h3>
-              <div className="usage-grid">
-                <div className="stat">
-                  <div className="k">Total tokens</div>
-                  <div className="v">{fmtTokens(totals.total)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Orchestrator tokens</div>
-                  <div className="v">{fmtTokens(totals.orchestrator)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Subagent tokens</div>
-                  <div className="v">{fmtTokens(totals.subagents)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Input tokens</div>
-                  <div className="v">{fmtTokens(totals.input)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Output tokens</div>
-                  <div className="v">{fmtTokens(totals.output)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Cached input</div>
-                  <div className="v">{fmtTokens(totals.cached)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Reasoning output</div>
-                  <div className="v">{fmtTokens(totals.reasoning)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Processed</div>
-                  <div className="v">{fmtTokens(totals.processed)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Cost</div>
-                  <div className="v">{fmtCost(totals.cost)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">Agents</div>
-                  <div className="v">{agents.length}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="section">
-              <h3>By turn</h3>
-              {turns.length === 0 ? (
-                <p className="hint">No turns yet.</p>
-              ) : (
-                <div className="md-table-wrap">
-                  <table className="grid">
-                    <thead>
-                      <tr>
-                        <th>Turn</th>
-                        <th>When</th>
-                        <th>In</th>
-                        <th>Out</th>
-                        <th>Sub</th>
-                        <th>Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {turns.map((t) => {
-                        const usage = t.agents ?? {};
-                        let inTok = 0;
-                        let outTok = 0;
-                        let subTok = 0;
-                        for (const [id, u] of Object.entries(usage)) {
-                          inTok += u.inputTokens;
-                          outTok += u.outputTokens;
-                          const owner = thread?.agents?.[id];
-                          if (!owner || owner.parentAgentId) {
-                            subTok += u.inputTokens + u.outputTokens;
-                          }
-                        }
-                        return (
-                          <tr key={t.turn}>
-                            <td>#{t.turn}</td>
-                            <td>
-                              {t.at
-                                ? new Date(t.at).toLocaleTimeString([], {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })
-                                : ""}
-                            </td>
-                            <td>{fmtTokens(inTok)}</td>
-                            <td>{fmtTokens(outTok)}</td>
-                            <td>{fmtTokens(subTok)}</td>
-                            <td>{fmtTokens(inTok + outTok)}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <div className="section">
-              <h3>Agents</h3>
-              <div className="md-table-wrap">
-                <table className="grid">
-                  <thead>
-                    <tr>
-                      <th>Agent</th>
-                      <th>Model</th>
-                      <th>In</th>
-                      <th>Out</th>
-                      <th>Tools</th>
-                      <th>Cost</th>
-                      <th>Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {agents.map((a) => {
-                      const u = thread?.usage?.[a.id]?.usage;
-                      if (!u) return null;
-                      return (
-                        <tr key={a.id} className="rowlink" onClick={() => openAgent(a.id)}>
-                          <td>
-                            <span className={`dot ${a.status}`} />
-                            {a.name || rolesById[a.role] || a.role}
-                          </td>
-                          <td>{a.model || a.harness}</td>
-                          <td>{fmtTokens(u.inputTokens)}</td>
-                          <td>{fmtTokens(u.outputTokens)}</td>
-                          <td>{u.toolUses}</td>
-                          <td>{fmtCost(u.costUsd)}</td>
-                          <td>{fmtTokens(totalTokens(u))}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {globalUsage && (
-              <div className="section">
-                <h3>Environment</h3>
-                <div className="usage-grid">
-                  <div className="stat">
-                    <div className="k">Orchestrator tokens</div>
-                    <div className="v">{fmtTokens(totalTokens(globalUsage.orchestrator))}</div>
-                  </div>
-                  <div className="stat">
-                    <div className="k">Subagent tokens</div>
-                    <div className="v">{fmtTokens(totalTokens(globalUsage.subagents))}</div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </>
-        ) : asideActive === "context" ? (
-          <div className="section">
-            <h3>Context</h3>
-            {sharedEntries.length === 0 ? (
-              <p className="hint">
-                No shared context yet. Agents record findings here as they work.
-              </p>
-            ) : (
-              sharedEntries.map(([key, value]) => (
-                <div className="ctx-entry" key={key}>
-                  <div className="ctx-key">{key}</div>
-                  <div className="ctx-val">{value}</div>
-                </div>
-              ))
-            )}
-          </div>
-        ) : asideActive === "inherited" ? (
-          <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
-        ) : asideActive === "stats" ? (
-          <div className="section stats-section">
-            <HarnessStatsView
-              key={activeId ?? ""}
-              rpc={rpcRef.current}
-              threadId={activeId}
-              projectId={projectId}
-            />
-          </div>
-        ) : asideActive === "pr" ? (
-          <div className="section pr-section">
-            <PRPanel
-              listing={prState?.threadId === activeId ? prState : null}
-              loading={prLoading}
-              error={prError}
-              onRefresh={() => loadPR(activeId).catch(() => undefined)}
-            />
-          </div>
-        ) : asideActive === "council" ? (
-          <CouncilPanel
-            activeId={activeId}
-            roles={roles}
-            busy={busy}
-            harnessOptionsFor={harnessOptionsFor}
-            modelOptions={modelOptions}
-            refreshModels={refreshModels}
-            onStart={startCouncil}
-          />
-        ) : (
-          <>
-            <div className="section diff-section">
-              {diffError ? (
-                <div className="empty-state err-text">Could not load changes: {diffError}</div>
-              ) : diff === null ? (
-                <div className="empty-state">Loading changes…</div>
-              ) : null}
-              <DiffView
-                diff={diff}
-                idPrefix="aside-"
-                title={thread?.title ?? "Working tree"}
-                comments={comments}
-                draft={draft}
-                emptyText="No changes in the working tree."
-                onLineClick={(file, line, endLine, side) =>
-                  setDraft({ file, line, endLine, side, body: "" })
-                }
-                onDraftBody={(body) => setDraft((d) => (d ? { ...d, body } : d))}
-                onAddComment={() => addComment().catch(() => undefined)}
-                onCancelDraft={() => setDraft(null)}
-                onRefresh={() => loadDiff(activeId)}
-                threads={reviewAnchors}
-                people={reviewPeople}
-              />
-            </div>
-            {reviewComments}
-          </>
-        )}
-        </div>
       </div>
 
       {detailAgent && (
@@ -5073,6 +5352,7 @@ export default function App() {
           questions={thread?.questions}
           initialTab={detailTab}
           onOpenAgent={openAgent}
+          onResume={resumeAgentStable}
           onClose={closeAgent}
         />
       )}

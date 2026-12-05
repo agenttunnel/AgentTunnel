@@ -203,6 +203,25 @@ Agents coordinate beyond the turn loop:
   that command waits; a turn that ends or a daemon that restarts closes it.
 - **Council** — `thread.council.start` runs a set of roles through parallel
   rounds of debate and synthesizes an outcome.
+- **Plan threads** — `thread.setPlan` turns a thread into a planning thread:
+  its turns draft a plan and change nothing. One planner is a solo plan; two to
+  four planners on different models draft independently, each from its own
+  angle, and the first merges the drafts into one plan that records where they
+  differed. The plan (goal, findings, approach, numbered steps with
+  verification, risks, open questions with recommended answers, out of scope)
+  is kept in shared context as `plan`, and the next turn revises it instead of
+  starting over. Planners are confined to read-only git; turn plan mode off and
+  ask for the build in the same thread, and the plan comes along in the history.
+  Each plan carries an Architecture section of mermaid diagrams (components,
+  flows, data, states); the desktop's Design tab redraws them by hand
+  (`plan.save`) or hands a change to the planner.
+- **Pipeline** — plan → build → review as linked threads (`pipelineFrom`).
+  `pipeline.advance` hands a stage's output forward: a plan starts a build
+  thread that implements it, a build starts a review that reads the build's own
+  checkout (committed or not). Once the next stage exists it gets a new turn
+  instead: a revised plan updates the build, a changed build earns another
+  review pass. `pipeline.return` sends text back a stage, such as a review
+  finding to the build that made the branch.
 
 ## Where features live
 
@@ -230,14 +249,21 @@ Threads: `thread.create`, `thread.list`, `thread.get`, `thread.rename`,
 `thread.delete`, `thread.subscribe`, `thread.turn.start`, `thread.turn.stop`,
 `thread.steer`, `thread.btw` (side question: answered from a snapshot, never recorded or steering; follow-ups on the same thread carry the previous exchanges in memory, reset when the thread advances to the next turn),
 `thread.setAutoMode`, `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-`thread.council.start`.
+`thread.setSolo`, `thread.setPlan`, `thread.council.start`.
 
 Agents and usage: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`.
 
 Review: `review.diff`, `review.comment`, `review.submit` (sends pending comments as a turn).
+Review mode (a PR interview thread): `review.open` (fetch a pull or merge request link into a worktree), `review.branch` (the branch's diff against its base), `review.fix` (hand an issue to a subthread, or to a new thread cut from the reviewed branch).
+Pipeline: `pipeline.advance`, `pipeline.return`, `plan.save`.
 
 Context: `context.save`, `context.inherited.get`, `context.inherited.save`,
-`context.inherited.rule.save`, `context.inherited.rule.delete`.
+`context.inherited.rule.save`, `context.inherited.rule.delete`. A thread's shared
+notebook (what its orchestrator reads on each dispatch): `thread.context.get`,
+`thread.context.entry.save`, `thread.context.entry.delete`. Agents save small
+titled cards into it with `tool context --name <title> --text <text>`; the
+desktop Context tab graphs them by owner and composes grouped cards into the
+next turn.
 
 Desktop handoff: `thread.open` (open a thread for a directory, creating the
 project when unknown), `app.open` (broadcast an open-thread/focus request to

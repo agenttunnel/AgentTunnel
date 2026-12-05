@@ -452,7 +452,7 @@ func execRun(ctx context.Context, dir, name string, args ...string) ([]byte, str
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	// Never let a CLI open a prompt: with no TTY it fails fast instead of hanging.
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1")
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

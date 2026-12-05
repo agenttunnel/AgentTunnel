@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { openExternal } from "../lib/rpc";
 
 /** One pull request the thread opened, as the daemon reads it from the forge. */
@@ -43,21 +44,28 @@ function Fact({ label, value }: { label: string; value: string | number }) {
 }
 
 /**
- * PRPanel lists every pull request the thread opened. It is read-only: number,
- * title, link, comments, commits, assignees and reviewers. "Open PR" hands the
- * link to the default browser. Nothing here changes git or the forge.
+ * PRPanel lists every pull request the thread opened. Lists are read-only:
+ * number, title, link, comments, commits, assignees and reviewers. "Open PR"
+ * hands the link to the default browser. "Attach" records a request the thread
+ * did not open from its branch, such as one opened by hand, so it stays listed.
+ * Nothing here changes git or the forge.
  */
 export function PRPanel({
   listing,
   loading,
   error,
   onRefresh,
+  onAttach,
 }: {
   listing: PRListing | null;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  onAttach: (url: string) => Promise<void>;
 }) {
+  const [draft, setDraft] = useState("");
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const mr = listing?.provider === "gitlab";
   const noun = mr ? "MR" : "PR";
   const plural = mr ? "merge requests" : "pull requests";
@@ -71,11 +79,46 @@ export function PRPanel({
       </button>
     </div>
   );
+  const attach = async () => {
+    const url = draft.trim();
+    if (!url || attaching) return;
+    setAttaching(true);
+    setAttachError(null);
+    try {
+      await onAttach(url);
+      setDraft("");
+    } catch (e) {
+      setAttachError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAttaching(false);
+    }
+  };
+  const attachForm = (
+    <div className="pr-git-form">
+      <input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void attach();
+        }}
+        placeholder="Attach a PR or MR link…"
+        aria-label="Pull or merge request link to attach"
+        disabled={attaching}
+      />
+      <div className="pr-actions">
+        <button onClick={() => void attach()} disabled={attaching || draft.trim() === ""}>
+          {attaching ? "Attaching…" : "Attach"}
+        </button>
+      </div>
+      {attachError && <p className="hint err-text">{attachError}</p>}
+    </div>
+  );
 
   if (!listing) {
     return (
       <div className="pr-panel">
         {header}
+        {attachForm}
         {error ? <p className="hint err-text">{error}</p> : <p className="hint">Checking pull requests…</p>}
       </div>
     );
@@ -85,6 +128,7 @@ export function PRPanel({
   return (
     <div className="pr-panel">
       {header}
+      {attachForm}
       {error && <p className="hint err-text">{error}</p>}
       {listing.status !== "ready" && listing.message && (
         <p className={`hint${listing.status === "error" ? " err-text" : ""}`}>{listing.message}</p>

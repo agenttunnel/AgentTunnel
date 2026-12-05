@@ -79,6 +79,10 @@ const (
 	// result summary is missing detail. Answered at once, and only leads may
 	// call it; see transport's handleAgentLogsCall.
 	KindAgentLogs Kind = "agent-logs"
+	// KindPRAttach attaches a pull or merge request the agent opened to its
+	// thread, so it shows in the thread's Pull Requests panel. Answered at once;
+	// see transport's handlePRAttachCall.
+	KindPRAttach Kind = "pr-attach"
 	// KindRevive re-dispatches a finished subagent under its own name and role
 	// with its prior output log plus a follow-up question. Like dispatch it is
 	// queued in the tool inbox and drained by the orchestrator's toolTasks
@@ -90,6 +94,11 @@ const (
 	KindKnowledgeAdd    Kind = "kg-add"
 	KindKnowledgeLink   Kind = "kg-link"
 	KindKnowledgeSearch Kind = "kg-search"
+	// KindContext saves a context card — a title and a short text — to the
+	// thread's shared hub, attributed to the caller. Answered at once so the
+	// card is on screen and in teammates' next prompts without waiting for a
+	// pass to end; see Runner.SaveContext.
+	KindContext Kind = "context"
 )
 
 // IsReview reports whether a kind is a review-thread call.

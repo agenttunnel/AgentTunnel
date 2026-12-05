@@ -5,7 +5,17 @@
 
 import { getPref, setPref } from "./prefs";
 
-export type ThemeId = "warp" | "t3-chat" | "nord" | "rose-pine" | "solarized-light";
+export type ThemeId =
+  | "warp"
+  | "matte-black"
+  | "t3-chat"
+  | "nord"
+  | "rose-pine"
+  | "tokyo-night"
+  | "gruvbox-dark"
+  | "dracula"
+  | "solarized-light"
+  | "catppuccin-latte";
 
 export type Theme = {
   id: ThemeId;
@@ -24,6 +34,13 @@ export const THEMES: Theme[] = [
     note: "Cool near-black with a cyan edge.",
     chrome: "#0b0d12",
     swatches: ["#0b0d12", "#1a1e27", "#19c3c8"],
+  },
+  {
+    id: "matte-black",
+    name: "Matte Black",
+    note: "Pure neutral black, bone-white accent.",
+    chrome: "#0a0a0a",
+    swatches: ["#0a0a0a", "#1c1c1c", "#d9d6cf"],
   },
   {
     id: "t3-chat",
@@ -47,11 +64,39 @@ export const THEMES: Theme[] = [
     swatches: ["#191724", "#26233a", "#ebbcba"],
   },
   {
+    id: "tokyo-night",
+    name: "Tokyo Night",
+    note: "Indigo night with neon blue.",
+    chrome: "#1a1b26",
+    swatches: ["#1a1b26", "#2f344d", "#7aa2f7"],
+  },
+  {
+    id: "gruvbox-dark",
+    name: "Gruvbox Dark",
+    note: "Retro warm browns, faded blue.",
+    chrome: "#282828",
+    swatches: ["#282828", "#3c3836", "#83a598"],
+  },
+  {
+    id: "dracula",
+    name: "Dracula",
+    note: "Slate purple with vivid pink.",
+    chrome: "#282a36",
+    swatches: ["#282a36", "#44475a", "#ff79c6"],
+  },
+  {
     id: "solarized-light",
     name: "Solarized Light",
     note: "Warm paper with a blue accent.",
     chrome: "#fdf6e3",
     swatches: ["#fdf6e3", "#eee8d5", "#1b6aa8"],
+  },
+  {
+    id: "catppuccin-latte",
+    name: "Catppuccin Latte",
+    note: "Soft pastel daylight, blue accent.",
+    chrome: "#eff1f5",
+    swatches: ["#eff1f5", "#ccd0da", "#1656d6"],
   },
 ];
 

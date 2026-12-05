@@ -14,7 +14,7 @@ const openCodeBashTool = `{"type":"tool_use","timestamp":1,"sessionID":"ses_x","
 const openCodeReadTool = `{"type":"tool_use","timestamp":2,"sessionID":"ses_x","part":{"type":"tool","tool":"read","callID":"c2","state":{"status":"completed","input":{"filePath":"apps/server"},"output":"package main\n","title":"apps/server"}}}`
 
 func TestTranslateOpenCodeBashToolShowsCommandAndOutput(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(openCodeBashTool)
+	evs := visible(JSONLineTranslator{}.Translate(openCodeBashTool))
 	if len(evs) != 2 {
 		t.Fatalf("want a summary plus output, got %+v", evs)
 	}
