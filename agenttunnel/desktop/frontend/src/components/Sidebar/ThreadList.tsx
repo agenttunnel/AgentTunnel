@@ -9,7 +9,7 @@ import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
 import { arrangeThreads, threadSearchScore, visibleThreadRows } from "../../lib/threads";
-import { ThreadClock, fmtUpdated } from "../ThreadClock";
+import { ThreadAge, fmtUpdated } from "../ThreadClock";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../../lib/threadStatus";
 
 /** The thread search text, one for every screen that lists threads. */
@@ -55,6 +55,19 @@ export function useProjectThreads(threads: ThreadSummary[], projectId: string | 
     return arrangeThreads(ranked.map((r) => r.thread));
   }, [threads, projectId, query]);
   return { projectThreads, query };
+}
+
+/** A row's tooltip: the details the one-line row leaves out. */
+function rowTitle(t: ThreadSummary, label: string): string {
+  const facts = [
+    label,
+    t.stale ? "Stale" : "",
+    t.messages > 0 ? `${t.messages} msg${t.messages === 1 ? "" : "s"}` : "",
+    t.agents > 0 ? `${t.agents} agent${t.agents === 1 ? "" : "s"}` : "",
+    t.autoMode ? "auto" : "",
+    fmtUpdated(t.updatedAt) ? `updated ${fmtUpdated(t.updatedAt)}` : "",
+  ].filter(Boolean);
+  return facts.length > 0 ? `${t.title}\n${facts.join(" · ")}` : t.title;
 }
 
 export const ThreadList = memo(function ThreadList({
@@ -108,6 +121,7 @@ export const ThreadList = memo(function ThreadList({
               if (t.subthreads > 0) toggleSubthreads(t.id);
               onSelect(t.id);
             })}
+            title={rowTitle(t, label)}
             aria-current={t.id === activeId ? "true" : undefined}
             onContextMenu={(e) => onMenu(t, e)}
             draggable
@@ -119,9 +133,9 @@ export const ThreadList = memo(function ThreadList({
                 <rect x="1" y="1" rx="9" pathLength="100" />
               </svg>
             )}
-            <div className="t" title={t.title}>
-              {attn && <span className="attn-dot" aria-label={label} />}
-              {t.title}
+            <div className="t">
+              <span className={`row-dot ${status}`} aria-label={label || undefined} />
+              <span className="row-title">{t.title}</span>
               {t.waiting && (
                 <span className="row-scheduled" title={`Scheduled — waiting on ${t.waiting.dependsOn.length} thread${t.waiting.dependsOn.length === 1 ? "" : "s"}`}>
                   ◷ {t.waiting.dependsOn.length}
@@ -132,14 +146,29 @@ export const ThreadList = memo(function ThreadList({
                   {collapsedThreads.has(t.id) ? "▸" : "▾"} {t.subthreads}
                 </span>
               )}
+              {t.controlledBy && (
+                <button
+                  type="button"
+                  className="controlled-chip"
+                  title={`Relaunched by ${threads.find((c) => c.id === t.controlledBy)?.title ?? t.controlledBy}`}
+                  aria-label="Open the controlling thread"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (t.controlledBy) onSelect(t.controlledBy);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (t.controlledBy) onSelect(t.controlledBy);
+                    }
+                  }}
+                >
+                  ⌁
+                </button>
+              )}
+              <ThreadAge at={t.updatedAt} />
             </div>
-            {t.messages > 0 && (
-              <div className="m">
-                {t.messages} msg{t.messages === 1 ? "" : "s"}
-                {t.agents > 0 ? ` · ${t.agents} agent${t.agents === 1 ? "" : "s"}` : ""}
-                {t.autoMode ? " · auto" : ""}
-              </div>
-            )}
             <button
               type="button"
               className="row-del"
@@ -155,31 +184,6 @@ export const ThreadList = memo(function ThreadList({
             >
               ×
             </button>
-            <div className="thread-row-foot">
-              {status !== "running" && label && <span className={`status-chip ${status}`}>{label}</span>}
-              <ThreadClock t={t} />
-              {t.controlledBy && (
-                <button
-                  type="button"
-                  className="controlled-chip"
-                  title={`Relaunched by ${threads.find((c) => c.id === t.controlledBy)?.title ?? t.controlledBy}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (t.controlledBy) onSelect(t.controlledBy);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (t.controlledBy) onSelect(t.controlledBy);
-                    }
-                  }}
-                >
-                  ⌁ controlled
-                </button>
-              )}
-              {fmtUpdated(t.updatedAt) && <span className="u">{fmtUpdated(t.updatedAt)}</span>}
-            </div>
           </div>
           );
         })}

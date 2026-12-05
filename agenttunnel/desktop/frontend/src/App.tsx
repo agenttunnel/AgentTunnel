@@ -86,8 +86,7 @@ import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
 import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
 import { loadVimKeys, saveVimKeys, useVimKeys } from "./lib/vimKeys";
-import { AppUpdate } from "./components/UpdateChip";
-import { HarnessUpdates } from "./components/HarnessUpdateChip";
+import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
@@ -153,7 +152,7 @@ import {
   unqueue,
 } from "./lib/composerStore";
 import { useLatestCallback } from "./lib/store";
-import { TurnActivity } from "./components/TurnActivity";
+import { TurnLog, useReplyStreaming, type TurnState } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
@@ -1866,7 +1865,7 @@ export default function App() {
       });
       setConn(conn);
       setKeepRunningState(!!conn.keepRunning);
-      // The titlebar's AppUpdate and HarnessUpdates check for updates themselves.
+      // The titlebar's Updates checks for updates themselves.
       // Read-and-clear on the daemon: a null answer means nothing is pending.
       rpc
         .call<ReleaseNotes | null>("update.takeReleaseNotes")
@@ -2201,6 +2200,12 @@ export default function App() {
     }
     return out;
   }, [thread]);
+  // A solo thread with no subagents has no team to show: the graph, peer
+  // messages, Agents panel and Peer chat switch only render empty states.
+  const soloOnly = !!thread?.soloRuntime && !agents.some((a) => a.parentAgentId);
+  useEffect(() => {
+    if (soloOnly && (tab === "graph" || tab === "p2p" || (tab === "panel" && asideActive === "agents"))) setTab("chat");
+  }, [soloOnly, tab, asideActive]);
   /** The name a question card shows for the agent that asked it. */
   const agentLabel = (agentId: string) => {
     const a = thread?.agents?.[agentId];
@@ -2312,7 +2317,24 @@ export default function App() {
       ? Date.parse(lastTurn[0].at)
       : Date.parse(running[0]?.startedAt ?? "");
   const pendingQuestions = (thread?.questions ?? []).filter((q) => q.status === "pending").length;
-  const toggleLogsStable = useLatestCallback(() => toggleLogs());
+  // The Working log follows the viewer's saved choice, closed while the reply
+  // streams into the transcript, unless the user toggles it for this turn.
+  const turnKey = running.length > 0 ? `${activeId}:${turnStartMs}` : "";
+  const replyStreaming = useReplyStreaming(reply);
+  const [logPick, setLogPick] = useState<{ key: string; open: boolean } | null>(null);
+  const logOpen = logPick?.key === turnKey ? logPick.open : logsOpen && !replyStreaming;
+  const toggleLogStable = useLatestCallback(() => {
+    setLogPick({ key: turnKey, open: !logOpen });
+    if (!logOpen !== logsOpen) toggleLogs();
+  });
+  const helpers = running.length - (replyLeads ? replyLeads.split("\u001f").length : 0);
+  const turnState = useMemo<TurnState | null>(
+    () =>
+      turnKey
+        ? { leads: replyLeads, since: turnStartMs, helpers, waiting: pendingQuestions, logOpen }
+        : null,
+    [turnKey, replyLeads, turnStartMs, helpers, pendingQuestions, logOpen],
+  );
   const stopTurnStable = useLatestCallback(() => void stopTurn());
   // Brings the oldest open question into view and focuses its first control.
   const jumpToQuestion = useCallback(() => {
@@ -3491,7 +3513,7 @@ export default function App() {
   const crumbs: Crumb[] = !projectId
     ? [{ label: HOME_LABEL[homePage] }]
     : [
-        { label: "Projects", onClick: showProjects },
+        // "Projects" is the tab strip's first tab, so the trail starts at the project.
         {
           label: selectedProject?.name ?? "Project",
           title: selectedProject?.path || selectedProject?.name,
@@ -3525,8 +3547,7 @@ export default function App() {
         onRedo={history.redo}
       />
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
-      <AppUpdate rpc={rpcRef.current} />
-      <HarnessUpdates rpc={rpcRef.current} />
+      <Updates rpc={rpcRef.current} />
       <PaletteButton onOpen={() => openPalette(false)} />
       <StatusPopover
         status={status}
@@ -4486,32 +4507,36 @@ export default function App() {
                 <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
               )}
             </div>
-            <div
-              className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "graph", () => setTab("graph"))}
-              title="Graph"
-            >
-              Graph
-              {(thread?.mailbox?.length ?? 0) > 0 && (
-                <span className="pill">{thread?.mailbox?.length}</span>
-              )}
-            </div>
-            <div
-              className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "p2p", () => setTab("p2p"))}
-              title="Agent messages"
-            >
-              P2P
-              {(thread?.mailbox?.length ?? 0) > 0 && (
-                <span className="pill">{thread?.mailbox?.length}</span>
-              )}
-            </div>
+            {!soloOnly && (
+              <div
+                className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+                {...tabProps(tab === "graph", () => setTab("graph"))}
+                title="Graph"
+              >
+                Graph
+                {(thread?.mailbox?.length ?? 0) > 0 && (
+                  <span className="pill">{thread?.mailbox?.length}</span>
+                )}
+              </div>
+            )}
+            {!soloOnly && (
+              <div
+                className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
+                {...tabProps(tab === "p2p", () => setTab("p2p"))}
+                title="Agent messages"
+              >
+                P2P
+                {(thread?.mailbox?.length ?? 0) > 0 && (
+                  <span className="pill">{thread?.mailbox?.length}</span>
+                )}
+              </div>
+            )}
             <div
               className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "board", () => setTab("board"))}
-              title="Task board"
+              title="This thread's tasks and agents"
             >
-              Board
+              Tasks
               {agents.some((a) => a.role !== "orchestrator") && (
                 <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
               )}
@@ -4537,7 +4562,9 @@ export default function App() {
                 </button>
               </div>
             )}
-            {asideTabs.map((id) => (
+            {/* Left of the rule the tabs switch the view; right of it, detail panels. */}
+            <span className="tabs-sep" aria-hidden="true" />
+            {asideTabs.filter((id) => !(soloOnly && id === "agents")).map((id) => (
               <div
                 key={id}
                 className={`tab ${shownPanel === id ? "on" : ""}`}
@@ -4611,7 +4638,8 @@ export default function App() {
             <TeamProgress
               agents={agents}
               questions={thread?.questions}
-              tasks={thread?.tasks}
+              // The chat tab docks the plan on the composer; the header does not repeat it.
+              tasks={tab === "chat" ? null : thread?.tasks}
               onClick={() => openPanel("agents")}
             />
             {projectId && (
@@ -4634,15 +4662,17 @@ export default function App() {
                 <span className="pb-label">Project board</span>
               </button>
             )}
-            <div
-              className={`toggle ${thread?.peerMailbox ? "on" : ""}`}
-              {...switchProps(!!thread?.peerMailbox, () =>
-                thread && toggle("peerMailbox", !thread.peerMailbox),
-              )}
-              aria-label="Let subagents message each other"
-            >
-              <span className="sw" /> Peer chat
-            </div>
+            {!soloOnly && (
+              <div
+                className={`toggle ${thread?.peerMailbox ? "on" : ""}`}
+                {...switchProps(!!thread?.peerMailbox, () =>
+                  thread && toggle("peerMailbox", !thread.peerMailbox),
+                )}
+                aria-label="Let subagents message each other"
+              >
+                <span className="sw" /> Peer chat
+              </div>
+            )}
           </div>
         </div>
 
@@ -4845,17 +4875,8 @@ export default function App() {
                   }}
                 />
               )}
-              {running.length > 0 && (
-                <TurnActivity
-                  key={`${activeId}:${turnStartMs}`}
-                  leads={replyLeads}
-                  since={turnStartMs}
-                  helpers={running.length - (replyLeads ? replyLeads.split("\u001f").length : 0)}
-                  waiting={pendingQuestions}
-                  logsOpen={logsOpen}
-                  onToggleLogs={toggleLogsStable}
-                  onStop={stopTurnStable}
-                  onJumpToQuestion={jumpToQuestion}
+              {running.length > 0 && logOpen && (
+                <TurnLog
                   onLines={followStream}
                   agents={thread?.agents ?? undefined}
                   reply={reply}
@@ -4928,6 +4949,9 @@ export default function App() {
               onPickSlash={composerPickSlash}
               userPrompts={composerUserPrompts}
               tasks={thread?.tasks}
+              turn={turnState}
+              onToggleLog={toggleLogStable}
+              onJumpToQuestion={jumpToQuestion}
             />
           </>
         ) : tab === "context" ? (

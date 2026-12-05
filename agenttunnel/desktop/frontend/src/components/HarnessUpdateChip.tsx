@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { harnessName } from "../lib/limits";
 import {
   pendingUpdates,
@@ -7,9 +7,9 @@ import {
 } from "../lib/harnessUpdates";
 import type { Rpc } from "../lib/rpc";
 
-/** HarnessUpdates reads the harness update report once connected and runs
- * the upgrade on click, holding its own state. */
-export const HarnessUpdates = memo(function HarnessUpdates({ rpc }: { rpc: Rpc | null }) {
+/** useHarnessUpdates reads the harness update report once connected and runs
+ * the upgrade on request. It returns HarnessUpdateChip's props. */
+export function useHarnessUpdates(rpc: Rpc | null): Props {
   const [harnessUpdates, setHarnessUpdates] = useState<HarnessUpdateReport | null>(null);
   const [harnessUpdateBusy, setHarnessUpdateBusy] = useState(false);
   const [harnessUpdateError, setHarnessUpdateError] = useState<string | null>(null);
@@ -34,17 +34,15 @@ export const HarnessUpdates = memo(function HarnessUpdates({ rpc }: { rpc: Rpc |
     }
   }, [rpc]);
 
-  return (
-    <HarnessUpdateChip
-      report={harnessUpdates}
-      busy={harnessUpdateBusy}
-      error={harnessUpdateError}
-      onUpdate={updateHarnesses}
-    />
-  );
-});
+  return { report: harnessUpdates, busy: harnessUpdateBusy, error: harnessUpdateError, onUpdate: updateHarnesses };
+}
 
-interface Props {
+/** True when HarnessUpdateChip has something to show. */
+export function harnessUpdateShown(p: Props): boolean {
+  return pendingUpdates(p.report).length > 0 || !!p.error;
+}
+
+export interface Props {
   report: HarnessUpdateReport | null;
   busy: boolean;
   error: string | null;

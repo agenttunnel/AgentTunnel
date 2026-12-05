@@ -382,3 +382,13 @@
   overflow-wrap: anywhere;
 }
 
+
+/* The rule between view tabs and detail-panel tabs in the thread's tab strip. */
+.tabs-sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--sp-2);
+  background: var(--border);
+}

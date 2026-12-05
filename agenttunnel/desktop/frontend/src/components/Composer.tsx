@@ -35,7 +35,6 @@ import {
   setSlashClosed,
   setSlashIdx,
   setQueued,
-  setRunMode,
   unqueue,
   type DraftImage,
 } from "../lib/composerStore";
@@ -45,17 +44,19 @@ import { SlashMenu } from "./SlashMenu";
 import { BtwPanel, type BtwEntry } from "./BtwPanel";
 import { TaskDock } from "./TaskDock";
 import type { TaskItem } from "../lib/tasks";
+import type { TurnState } from "./TurnActivity";
 
 // Paste and image ids outlive a composer remount (switching tabs), like the
 // drafts they key, so a new paste never reuses a live token's id.
 let pasteSeq = 0;
+const MOD_KEY = HOLD_MOD_LABEL === "Command" ? "⌘" : "Ctrl+";
 let imageSeq = 0;
 
 export type ComposerProps = {
   activeId: string | null;
   /** draftKeyOf(projectId, activeId): which draft the composer edits. */
   draftKey: string;
-  /** A turn is running, so Enter steers it or queues the next one. */
+  /** A turn is running, so Enter steers it and Mod+Enter queues the next one. */
   agentMode: boolean;
   /** Something on this thread can be stopped (a turn or a shell command). */
   stoppable: boolean;
@@ -85,6 +86,10 @@ export type ComposerProps = {
   userPrompts: () => string[];
   /** The thread's plan, docked above the input. */
   tasks: TaskItem[] | null | undefined;
+  /** The running turn, whose status heads the plan dock. Memoized by App. */
+  turn: TurnState | null;
+  onToggleLog: () => void;
+  onJumpToQuestion: () => void;
 };
 
 /**
@@ -117,6 +122,9 @@ export const Composer = memo(function Composer({
   onPickSlash: pickSlash,
   userPrompts,
   tasks,
+  turn,
+  onToggleLog,
+  onJumpToQuestion,
 }: ComposerProps) {
   const drafts = useStoreField(composerStore, "drafts");
   const pastes = useStoreField(composerStore, "pastes");
@@ -129,14 +137,15 @@ export const Composer = memo(function Composer({
   const slashIdx = useStoreField(composerStore, "slashIdx");
   const slashClosed = useStoreField(composerStore, "slashClosed");
   const recall = useStoreField(composerStore, "recall");
-  const runMode = useStoreField(composerStore, "runMode");
   const queuedMap = useStoreField(composerStore, "queued");
 
   const input = drafts[draftKey] ?? "";
   // Mirrors send(): a leading "!" (after trimming) runs a shell command.
   const commandMode = input.trimStart().startsWith("!");
   const queued = !!queuedMap[draftKey];
-  const queueing = agentMode && runMode === "queue" && !commandMode;
+  // While a turn runs, Enter steers it and Mod+Enter holds the draft for the
+  // next turn. Two keys, no mode: what Enter does never changes silently.
+  const canQueue = agentMode && !commandMode;
   const setInput = useCallback(
     (text: string) => {
       if (!activeId) return;
@@ -202,9 +211,7 @@ export const Composer = memo(function Composer({
     rotate: !!activeId && !agentMode && !input,
     idle: !agentMode
       ? "Ask the team to build something, or ! to run a shell command…"
-      : runMode === "queue"
-        ? "Queue the next turn…"
-        : "Steer the running turn…",
+      : `Steer the running turn, or ${MOD_KEY}Enter to queue the next…`,
   });
   // The @ menu: an @-token ends at the caret, and is closed for commands.
   const draftAttachments = attachments[draftKey] ?? [];
@@ -435,22 +442,22 @@ export const Composer = memo(function Composer({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      submit(e.metaKey || e.ctrlKey);
     }
   };
 
   /** The one send path: Enter and the send button both land here. While a
-   * turn runs it steers, or in queue mode holds the draft for the next turn. */
-  const submit = () => {
+   * turn runs it steers; with queue set it holds the draft for the next turn. */
+  const submit = (queue = false) => {
     if (!input.trim()) return;
-    if (queueing) {
+    if (queue && canQueue) {
       setQueued((prev) => ({ ...prev, [draftKey]: true }));
       return;
     }
     unqueue(draftKey);
     send();
   };
-  const canSend = input.trim() !== "" && !(queueing && queued);
+  const canSend = input.trim() !== "";
   const imageCount = draftImageList.length;
 
   return (
@@ -460,7 +467,7 @@ export const Composer = memo(function Composer({
       onDrop={onComposerDrop}
       hidden={hidden}
     >
-      <TaskDock tasks={tasks} />
+      <TaskDock tasks={tasks} turn={turn} onToggleLog={onToggleLog} onJumpToQuestion={onJumpToQuestion} />
       {btwList && <BtwPanel entries={btwList} onClose={onCloseBtw} />}
       {slashOpen && (
         <SlashMenu
@@ -534,7 +541,7 @@ export const Composer = memo(function Composer({
           onPaste={onComposerPaste}
           onClick={onComposerClick}
           value={input}
-          aria-label={queueing ? "Queue the next turn" : agentMode ? "Steer the running turn" : "Message"}
+          aria-label={agentMode ? "Steer the running turn" : "Message"}
           onChange={(e) => {
             setInput(e.target.value);
             if (!e.target.value.trim()) unqueue(draftKey);
@@ -570,19 +577,17 @@ export const Composer = memo(function Composer({
           )}
           <button
             type="button"
-            className={`composer-send${queueing ? " queue" : agentMode ? " steer" : ""}`}
+            className={`composer-send${agentMode ? " steer" : ""}`}
             // Keeps focus in the textarea, so typing continues after a click.
             onMouseDown={(e) => e.preventDefault()}
-            onClick={submit}
+            onClick={(e) => submit(e.metaKey || e.ctrlKey)}
             disabled={!canSend || !activeId}
             title={
-              queueing
-                ? "Queue as the next turn (Enter)"
-                : agentMode
-                  ? "Steer the running turn (Enter)"
-                  : "Send (Enter) · Shift+Enter for a new line"
+              canQueue
+                ? `Steer the running turn (Enter) · Queue as the next turn (${MOD_KEY}Enter)`
+                : "Send (Enter) · Shift+Enter for a new line"
             }
-            aria-label={queueing ? "Queue as the next turn" : agentMode ? "Steer the running turn" : "Send"}
+            aria-label={agentMode ? "Steer the running turn" : "Send"}
           >
             <svg
               viewBox="0 0 24 24"
@@ -622,30 +627,6 @@ export const Composer = memo(function Composer({
         </div>
       )}
       <div className="composer-foot">
-        {agentMode && (
-          <div className="run-mode" role="radiogroup" aria-label="While a turn runs, Enter">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={runMode === "steer"}
-              className={runMode === "steer" ? "on" : ""}
-              onClick={() => setRunMode("steer")}
-              title="Enter sends the message into the running turn; the lead reads it on its next pass"
-            >
-              Steer running turn
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={runMode === "queue"}
-              className={runMode === "queue" ? "on" : ""}
-              onClick={() => setRunMode("queue")}
-              title="Enter holds the message and starts it as a new turn when this one ends"
-            >
-              Queue next
-            </button>
-          </div>
-        )}
         {projectName !== null && (
           <span className="ctx-chip" title={projectPath ?? undefined}>
             {projectName}
@@ -680,7 +661,14 @@ export const Composer = memo(function Composer({
           </span>
         )}
         <span className="composer-hint" aria-hidden="true">
-          <kbd>Enter</kbd> {queueing ? "queue" : agentMode ? "steer" : "send"} · <kbd>Shift</kbd>
+          <kbd>Enter</kbd> {agentMode ? "steer" : "send"}
+          {canQueue && (
+            <>
+              {" "}
+              · <kbd>{MOD_KEY}Enter</kbd> queue
+            </>
+          )}{" "}
+          · <kbd>Shift</kbd>
           <kbd>Enter</kbd> newline
         </span>
       </div>

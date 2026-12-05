@@ -253,9 +253,6 @@
 .activity.agents {
   height: min(46vh, 520px);
 }
-.activity.agents.collapsed {
-  height: auto;
-}
 .act-head {
   min-height: 40px;
   gap: 10px;
@@ -291,10 +288,10 @@
 }
 /* Waiting on the user: the indicator stops pulsing and turns accent, and the
  * line offers the jump to the question. */
-.activity.waiting {
+.task-dock.waiting {
   border-color: var(--accent-line);
 }
-.activity.waiting .act-led {
+.act-head.waiting .act-led {
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
   animation: none;
@@ -311,6 +308,37 @@
 .act-answer:hover:not(:disabled) {
   background: var(--accent-2);
   border-color: var(--accent-2);
+}
+
+/* The running turn heads the plan dock: its status line, then the plan toggle. */
+.task-dock-live {
+  display: flex;
+  align-items: center;
+}
+.task-dock-live .act-head {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 0;
+}
+.task-dock-plan {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: stretch;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+.task-dock-plan:hover:not(:disabled) {
+  color: var(--text);
+  background: transparent;
 }
 
 /* --- tool cards ----------------------------------------------------------- */
@@ -453,8 +481,7 @@
   border-color: transparent;
   opacity: 1;
 }
-.composer-send.steer:not(:disabled),
-.composer-send.queue:not(:disabled) {
+.composer-send.steer:not(:disabled) {
   color: var(--bg);
   background: var(--agent);
   border-color: var(--agent);
@@ -472,29 +499,6 @@
 .composer-foot {
   flex-wrap: wrap;
   gap: 6px;
-}
-/* Steer vs queue: a two-option switch, shown only while a turn runs. */
-.run-mode {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--agent-line);
-  border-radius: var(--r-md);
-}
-.run-mode button {
-  padding: 1px 8px;
-  font-size: 11px;
-  color: var(--dim);
-  background: transparent;
-  border: 0;
-  border-radius: var(--r-sm);
-}
-.run-mode button.on {
-  color: var(--text);
-  background: var(--agent-soft);
-}
-.run-mode button:hover:not(:disabled):not(.on) {
-  color: var(--text);
-  background: var(--hover);
 }
 .queued-note {
   display: flex;

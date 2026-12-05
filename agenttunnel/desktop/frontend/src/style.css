@@ -1263,7 +1263,7 @@ body.is-resizing * {
 /* --- threads list ------------------------------------------------------- */
 .thread-row {
   position: relative;
-  padding: 9px 10px;
+  padding: 6px 10px;
   border-radius: var(--r-lg);
   cursor: pointer;
   border: 1px solid transparent;
@@ -1281,43 +1281,62 @@ body.is-resizing * {
   background: var(--panel-2);
   border-color: var(--border);
 }
+/* One line per thread: status dot, title, then its age. Details live in the
+ * row's tooltip. */
 .thread-row .t {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-weight: var(--fw-medium);
   font-size: var(--fs-sm);
   line-height: var(--lh-snug);
   white-space: nowrap;
+}
+.thread-row .row-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* A lane for the delete button, held whether or not it is showing, so
-     revealing it never re-wraps the title. */
-  padding-right: 20px;
-}
-.thread-row .m {
-  color: var(--faint);
-  font-size: var(--fs-xs);
-  margin-top: 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.thread-row-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 7px;
 }
 .thread-row .u {
+  flex: none;
+  min-width: 20px;
   color: var(--faint);
   font-size: var(--fs-2xs);
-  margin-left: auto;
-  white-space: nowrap;
+  font-weight: normal;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* The delete button takes the age's spot under the pointer. */
+.thread-row:hover .u,
+.thread-row:focus-within .u {
+  visibility: hidden;
+}
+/* The row's status in one dot: only states that mean something get a color. */
+.row-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.row-dot.running {
+  background: var(--status-running);
+}
+.row-dot.asking {
+  background: var(--warn);
+}
+.row-dot.unseen,
+.row-dot.scheduled {
+  background: var(--accent);
+}
+.row-dot.draft {
+  box-shadow: inset 0 0 0 1px var(--faint);
 }
 /* Delete, revealed on the row that is under the pointer. Absolutely
    positioned so the row's height never changes with the hover state. */
 .row-del {
   position: absolute;
-  top: 6px;
+  top: 3px;
   right: 6px;
   width: 20px;
   height: 20px;
@@ -1352,8 +1371,9 @@ body.is-resizing * {
     pointer-events: auto;
   }
 }
-.thread-row.stale .t {
-  color: var(--muted);
+/* Stale only once it is true, and only as a dimmer title (still AA). */
+.thread-row.stale:not(.active) .row-title {
+  color: var(--faint);
 }
 /* A scheduled thread is intentionally waiting: a still dashed ring plus a
  * count badge, distinct from stale's warning. Waiting can last hours, so the
@@ -1374,7 +1394,7 @@ body.is-resizing * {
   stroke-dasharray: 6 6;
 }
 .thread-row .row-scheduled {
-  margin-left: 7px;
+  flex: none;
   color: var(--accent);
   font-size: 10px;
   font-weight: 500;
@@ -1765,17 +1785,19 @@ body.is-resizing * {
 }
 
 .composer {
+  /* The plan, input and footer share the transcript's 900px reading column;
+   * the composer's surface and top rule still span the pane. */
+  --composer-gutter: max(20px, calc((100% - 900px) / 2));
   position: relative;
   background: var(--bg);
   border-top: 1px solid var(--border-soft);
-  padding: 10px 20px 12px;
+  padding: 10px var(--composer-gutter) 12px;
   transition: border-color var(--dur) ease;
 }
 .composer:focus-within {
   border-top-color: var(--accent);
 }
-/* The composer surface spans the full pane width; messages above keep their
-   900px reading width. Padding comes from the .composer wrapper. */
+/* Padding comes from the .composer wrapper. */
 .composer .box {
   display: flex;
   gap: 6px;
@@ -1867,8 +1889,8 @@ body.is-resizing * {
 /* @ menu: fuzzy file and folder matches, opening above the composer. */
 .mention-menu {
   position: absolute;
-  left: 20px;
-  right: 20px;
+  left: var(--composer-gutter);
+  right: var(--composer-gutter);
   bottom: calc(100% - 4px);
   z-index: 5;
   width: auto;
@@ -2014,15 +2036,35 @@ body.is-resizing * {
   gap: 6px;
   margin-top: 8px;
 }
+/* Uncropped at a fixed height, so a wide screenshot stays readable. */
+.thread-img-btn {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
 .thread-img {
-  width: 160px;
+  width: auto;
+  max-width: min(360px, 100%);
   height: 160px;
-  object-fit: cover;
+  object-fit: contain;
   border-radius: var(--r-sm);
   border: 1px solid var(--border);
   background: var(--surface-2);
-  cursor: zoom-in;
   display: block;
+}
+.thread-img-size {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 0 6px;
+  font: 10px/16px var(--mono);
+  /* The overlay is dark in every theme, so the label is always light. */
+  color: #fff;
+  background: var(--image-overlay);
+  border-radius: var(--r-sm);
+  pointer-events: none;
 }
 .thread-img-loading,
 .thread-img-error {
@@ -2592,11 +2634,6 @@ body.is-resizing * {
 }
 .activity.agents .act-head {
   flex: none;
-}
-/* Collapsed, the box shrinks to its header and keeps the working state visible. */
-.activity.agents.collapsed {
-  height: auto;
-  min-height: 0;
 }
 .act-toggle {
   flex: none;
@@ -5362,8 +5399,8 @@ button.danger-text {
 /* Slash popup: floats above the composer box, keyboard driven by the textarea. */
 .slash-menu {
   position: absolute;
-  left: 20px;
-  right: 20px;
+  left: var(--composer-gutter);
+  right: var(--composer-gutter);
   bottom: 100%;
   width: auto;
   max-height: 280px;
@@ -8433,11 +8470,6 @@ section.turn {
 }
 .conn-retry {
   color: var(--warn);
-}
-/* The lead's reply while it is being written; static, no animation. */
-.msg.streaming .who .role::after {
-  content: " · writing…";
-  color: var(--faint);
 }
 
 /* Shown after a dropped daemon socket outlasts its grace period. Centered

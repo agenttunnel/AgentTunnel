@@ -110,7 +110,7 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 or command. Start with <kbd>&gt;</kbd> for commands only, <kbd>@</kbd> for places.
               </li>
               <li>
-                Click Chat, Review, Files, Graph, P2P or Board to switch the thread view.
+                Click Chat, Review, Files, Context, Graph, P2P or Tasks to switch the thread view; tabs right of the divider open detail panels.
               </li>
               <li>
                 <kbd>/</kbd> outside a text field searches the thread list. The header names the

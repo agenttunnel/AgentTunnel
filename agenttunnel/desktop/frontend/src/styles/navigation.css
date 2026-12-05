@@ -346,21 +346,9 @@
 .limits-pop .hint {
   margin: 0;
 }
-.thread-row .attn-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  vertical-align: 1px;
-}
 .thread-row.attn .t {
   color: var(--text);
   font-weight: 650;
-}
-.thread-row-foot .status-chip {
-  margin-right: auto;
 }
 .tc-foot .status-chip {
   margin-right: 6px;
@@ -663,4 +651,24 @@
   background: transparent;
   border-color: transparent;
   color: var(--faint);
+}
+
+/* Both an app release and harness upgrades pending: one chip opens both. */
+.updates-pop .popover-trigger {
+  padding: 0;
+  border: 0;
+}
+.updates-pop .popover-trigger:hover:not(:disabled),
+.updates-pop .popover-trigger.on {
+  background: transparent;
+  border: 0;
+}
+.updates-pop .popover-panel {
+  min-width: 0;
+}
+.updates-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
