@@ -139,6 +139,10 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 <code>/stop</code> stops the running turn; <code>/new</code> starts a thread.
               </li>
               <li>
+                In the desktop app, <kbd>⌥</kbd>+<kbd>T</kbd> (<kbd>Alt</kbd>+<kbd>T</kbd> off macOS)
+                opens the launcher from any app: start a thread, reply, stop, answer, or jump here.
+              </li>
+              <li>
                 <code>/compact</code> toggles the clean composer view.
               </li>
               <li>

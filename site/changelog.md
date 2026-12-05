@@ -9,7 +9,9 @@ Tagged releases (`vX.Y.Z`) are the stable builds. `main-<sha>` prereleases are n
 
 ## Unreleased
 
-No changes since v0.44.0.
+### Features
+
+- desktop: ⌥T launcher over any app, with a login item from the installer
 
 ## v0.44.0 (2026-11-23)
 
