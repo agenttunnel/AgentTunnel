@@ -313,8 +313,9 @@ func daemonProxy(base, token string) http.Handler {
 }
 
 // newApp creates the window and wires the shell's capability events. A nil
-// onWindowClosing leaves the platform's close behavior alone (attached mode).
-// saved supplies the client preferences the page starts from.
+// onWindowClosing (attached mode) quits the shell with its window: the hidden
+// launcher overlay must not keep it alive. saved supplies the client
+// preferences the page starts from.
 func newApp(conn shellConn, state string, terminateOnClose bool, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
@@ -339,14 +340,16 @@ func newApp(conn shellConn, state string, terminateOnClose bool, onWindowClosing
 		},
 		URL: "/",
 	})
-	if onWindowClosing != nil {
-		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
-			onWindowClosing(app)
-		})
+	if onWindowClosing == nil {
+		onWindowClosing = func(a *application.App) { go a.Quit() }
 	}
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		onWindowClosing(app)
+	})
 
 	installShellEvents(app, conn, state)
 	installAttention(app)
+	installOverlay(app, win)
 	return app
 }
 

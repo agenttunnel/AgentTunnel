@@ -1,0 +1,130 @@
+/* The launcher overlay (?overlay): one rounded panel filling a transparent,
+ * frameless window. No blur, no animation: it must appear in one frame. */
+
+html[data-view="overlay"],
+html[data-view="overlay"] body {
+  background: transparent;
+  overflow: hidden;
+}
+
+.overlay {
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.overlay[data-busy] {
+  cursor: progress;
+}
+
+.overlay-search {
+  flex: none;
+  font: inherit;
+  font-size: var(--fs-lg);
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 16px 18px;
+  outline: none;
+}
+
+.overlay-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+}
+.overlay-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  cursor: default;
+}
+.overlay-row.on {
+  background: var(--accent-soft);
+}
+.overlay-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.overlay-row-title em {
+  font-style: normal;
+  color: var(--accent);
+}
+.overlay-row-meta {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+
+.overlay-thread {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.overlay-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.overlay-back {
+  font: inherit;
+  color: var(--dim);
+  background: transparent;
+  border: 0;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.overlay-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.overlay-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+}
+.overlay-reply {
+  flex: none;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: 10px 16px;
+  resize: none;
+  outline: none;
+}
+
+.overlay-empty {
+  color: var(--faint);
+  margin: 12px;
+}
+.overlay-foot {
+  flex: none;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+.overlay-error {
+  color: var(--err);
+}
