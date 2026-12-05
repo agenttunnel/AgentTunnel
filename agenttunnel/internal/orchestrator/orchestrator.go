@@ -859,6 +859,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
 		Subthreads:        subthreadsOffered(state),
+		Projects:          o.runner.projectChoices(),
 		Team:              teamBrief(t.leads, i, peerMailbox),
 		Pass:              pass,
 		Steering:          steering,

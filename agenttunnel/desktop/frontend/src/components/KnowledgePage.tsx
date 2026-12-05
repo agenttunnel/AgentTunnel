@@ -27,9 +27,10 @@ export const KnowledgePage = memo(function KnowledgePage({
   rpc: Rpc | null;
   projects: Named[];
   threads: Named[];
-  onOpenThread: (threadId: string) => void;
+  onOpenThread: (threadId: string, projectId?: string) => void;
 }) {
   const { graph, loading, error, refresh } = useKnowledgeGraph(rpc);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<string | null>(null);
   const [project, setProject] = useState("");
@@ -87,7 +88,20 @@ export const KnowledgePage = memo(function KnowledgePage({
         <button className="kg-refresh" onClick={refresh} disabled={loading}>
           Refresh
         </button>
+        <button className="primary" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen}>
+          Meeting notes…
+        </button>
       </div>
+      {notesOpen && (
+        <NotesForm
+          rpc={rpc}
+          projects={projects}
+          onStarted={(threadId, projectId) => {
+            setNotesOpen(false);
+            onOpenThread(threadId, projectId);
+          }}
+        />
+      )}
       {error && <div className="kg-error">{error}</div>}
       <div className="kg-body">
         <ul className="kg-list">
@@ -131,6 +145,73 @@ export const KnowledgePage = memo(function KnowledgePage({
     </div>
   );
 });
+
+/**
+ * NotesForm hands a meeting's minutes to a notes thread (notes.start): its lead
+ * turns them into requirements, explores the projects they touch, and files
+ * everything in the graph.
+ */
+function NotesForm({
+  rpc,
+  projects,
+  onStarted,
+}: {
+  rpc: Rpc | null;
+  projects: Named[];
+  onStarted: (threadId: string, projectId: string) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async () => {
+    if (!rpc || !text.trim() || !projectId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await rpc.call<{ threadId: string }>("notes.start", { projectId, title, text });
+      onStarted(res.threadId, projectId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="kg-notes">
+      <p className="kg-notes-help">
+        Paste the minutes. A notes thread turns them into engineering requirements, sends agents to explore the
+        projects they touch, and files the notes, requirements and findings here.
+      </p>
+      <div className="kg-notes-row">
+        <input placeholder="Title (optional)" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <select value={projectId} onChange={(e) => setProjectId(e.target.value)} title="The project the notes thread runs in">
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name ?? p.id}
+            </option>
+          ))}
+        </select>
+      </div>
+      <textarea
+        rows={10}
+        placeholder="Meeting notes"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      {projects.length === 0 && <div className="kg-error">Add a project first: the notes thread runs in one.</div>}
+      {error && <div className="kg-error">{error}</div>}
+      <div className="kg-notes-row">
+        <button className="primary" onClick={start} disabled={busy || !text.trim() || !projectId}>
+          {busy ? "Starting…" : "Turn into requirements"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** One node's body and links, loaded on select and again when links change. */
 function NodeReader({

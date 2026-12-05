@@ -325,7 +325,9 @@ type toolCallRequest struct {
 	// Title, NodeKind, Node and Links shape a knowledge graph call: the new
 	// node's title and kind, the node a kg-link starts from, and each
 	// "rel:node" (or bare node id) to link to.
-	Title    string   `json:"title"`
+	Title string `json:"title"`
+	// Project names the project a subthread runs in; empty is the caller's.
+	Project  string   `json:"project"`
 	NodeKind string   `json:"nodeKind"`
 	Node     string   `json:"node"`
 	Links    []string `json:"links"`
@@ -473,7 +475,7 @@ func (s *Server) handleSubthreadCall(w http.ResponseWriter, r *http.Request, req
 		http.Error(w, "only the orchestrator can start a subthread", http.StatusForbidden)
 		return
 	}
-	child, err := s.disp.startSubthread(r.Context(), req.ThreadID, req.Task)
+	child, err := s.disp.startSubthread(r.Context(), req.ThreadID, req.Task, req.Project)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, domain.ErrInvalidCommand) || errors.Is(err, domain.ErrThreadNotFound) {

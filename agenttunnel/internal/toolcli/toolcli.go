@@ -67,6 +67,7 @@ func Run(args []string) int {
 	command := fs.String("command", "", "shell command to run in the worktree (for shell)")
 	cwd := fs.String("cwd", "", "directory to run the command in, relative to the worktree (for shell)")
 	fromStdin := fs.Bool("stdin", false, "read the file's content from stdin instead of --text (for write-file)")
+	project := fs.String("project", "", "project id to run the subthread in; default is this thread's project (for subthread)")
 	title := fs.String("title", "", "the node's one-line title (for kg-add)")
 	node := fs.String("node", "", "the node a link starts from (for kg-link)")
 	var links stringList
@@ -100,6 +101,7 @@ func Run(args []string) int {
 		"path":           *filePath,
 		"command":        *command,
 		"cwd":            *cwd,
+		"project":        *project,
 	}
 	if *summary != "" {
 		payload["text"] = *summary
