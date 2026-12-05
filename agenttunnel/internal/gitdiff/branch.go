@@ -21,9 +21,9 @@ type BranchView struct {
 	Fetched bool
 	// Commits is the branch's own history, newest first, one line each.
 	Commits []string
-	// Stat is `git diff --stat` for the branch against the merge base.
+	// Stat is `git diff --stat` for the working tree against the merge base.
 	Stat string
-	// Diff is the three-dot diff, clipped to the byte budget given to Branch.
+	// Diff is the working tree against the merge base, clipped to the byte budget given to Branch.
 	Diff    string
 	Clipped bool
 }
@@ -45,7 +45,10 @@ func Branch(ctx context.Context, workdir, base string, maxDiffBytes int, refresh
 	if err != nil {
 		return v, err
 	}
-	span := v.Base + "...HEAD"
+	span, err := mergeBase(ctx, workdir, v.Base)
+	if err != nil {
+		return v, err
+	}
 	diff, err := run(ctx, workdir, "diff", "--no-color", "--no-ext-diff", span)
 	if err != nil {
 		return v, err
@@ -80,7 +83,11 @@ func BranchDiff(ctx context.Context, workdir, base string) (BranchView, Diff, er
 	if err != nil {
 		return v, Diff{}, err
 	}
-	out, err := run(ctx, workdir, "diff", "--no-color", "--no-ext-diff", v.Base+"...HEAD")
+	span, err := mergeBase(ctx, workdir, v.Base)
+	if err != nil {
+		return v, Diff{}, err
+	}
+	out, err := run(ctx, workdir, "diff", "--no-color", "--no-ext-diff", span)
 	if err != nil {
 		return v, Diff{}, err
 	}
@@ -90,6 +97,18 @@ func BranchDiff(ctx context.Context, workdir, base string) (BranchView, Diff, er
 	d := ParseDiff(out)
 	d.Raw = ""
 	return v, d, nil
+}
+
+// mergeBase is where the branch left base. Diffing the working tree against it
+// covers the branch's commits and its uncommitted edits to tracked files, so a
+// build that has not committed yet still reads as its change. A clean checkout
+// (a fetched pull request) diffs exactly like base...HEAD.
+func mergeBase(ctx context.Context, workdir, base string) (string, error) {
+	out, err := run(ctx, workdir, "merge-base", base, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // resolveBranch names the checked-out branch and the remote ref it is compared

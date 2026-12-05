@@ -141,6 +141,9 @@ type ThreadState struct {
 	// ParentThreadID is set on a subthread: the thread that started it. Its
 	// presence is also the depth check — a subthread starts no subthreads.
 	ParentThreadID contracts.ThreadID `json:"parentThreadId,omitempty"`
+	// PipelineFrom is the previous stage of a plan → build → review pipeline:
+	// the thread whose output this one carries on. Fixed at creation.
+	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
 	// Owner records who started the thread: the user or an orchestrator. It
 	// is fixed at creation. Empty means the user — logs recorded before
 	// owners existed carry no value.
@@ -292,6 +295,32 @@ func (s *ThreadState) Solo() bool { return s.SoloRuntime != nil }
 // Planning reports whether the thread is a plan thread: its turns draft a plan
 // and change nothing.
 func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
+
+// sharesWorktree reports whether the thread's checkout belongs to another
+// thread: a subthread's parent, or the build a pipeline review reads.
+func (s *ThreadState) sharesWorktree() bool {
+	return s.ParentThreadID != "" || (s.Worktree != nil && s.Worktree.Inherited)
+}
+
+// Pipeline stages. A thread's stage follows from its mode, so a thread that
+// switches plan mode off to build in place moves stage with it.
+const (
+	StagePlan   = "plan"
+	StageBuild  = "build"
+	StageReview = "review"
+)
+
+// Stage is the thread's place in a plan → build → review pipeline.
+func (s *ThreadState) Stage() string {
+	switch {
+	case s.Planning():
+		return StagePlan
+	case s.Interview:
+		return StageReview
+	default:
+		return StageBuild
+	}
+}
 
 // NewThreadState returns an empty read model for a thread.
 func NewThreadState(id contracts.ThreadID) *ThreadState {

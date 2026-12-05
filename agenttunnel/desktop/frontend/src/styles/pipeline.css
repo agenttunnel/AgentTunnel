@@ -1,0 +1,244 @@
+/* Plan → Build → Review strip, and the plan thread's Design tab. Theme tokens
+   only; nothing here animates. */
+.pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-4);
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-1);
+  font-size: var(--fs-sm);
+}
+.pl-stages {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pl-stages li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.pl-arrow {
+  color: var(--faint);
+}
+.pl-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 260px;
+  padding: 3px var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--dim);
+  font-size: var(--fs-xs);
+}
+.pl-stage.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.pl-stage.empty {
+  border-style: dashed;
+  color: var(--faint);
+}
+.pl-name {
+  font-weight: var(--fw-semibold);
+}
+.pl-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+}
+.pl-stage.on .pl-title {
+  color: var(--dim);
+}
+.pl-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.pl-stage.empty .pl-dot {
+  background: transparent;
+  border: 1px solid var(--faint);
+}
+.pl-dot.busy {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.pl-actions {
+  display: flex;
+  gap: var(--sp-1);
+  flex: none;
+}
+.pl-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-1);
+  flex-basis: 100%;
+}
+.pl-form textarea {
+  flex: 1;
+  resize: none;
+}
+@media (max-width: 900px) {
+  .pl-title {
+    display: none;
+  }
+}
+
+/* Design tab: a plan's diagrams as a board, each editable by hand or by ask. */
+.design {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4) var(--sp-5) var(--sp-8);
+}
+.design-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+.design-head h2,
+.design-empty h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.design-head p {
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: var(--fs-sm);
+}
+.design-views {
+  display: flex;
+  gap: var(--sp-1);
+}
+.design button.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.design-note {
+  margin: 0 0 var(--sp-3);
+  padding: 6px var(--sp-3);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.design-empty {
+  max-width: 520px;
+  margin: 12vh auto 0;
+  text-align: center;
+  color: var(--dim);
+}
+.design-doc {
+  max-width: 900px;
+}
+.design-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+  gap: var(--sp-3);
+  align-items: start;
+}
+.dg-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+}
+.dg-card.editing {
+  grid-column: 1 / -1;
+}
+.dg-card header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dg-card h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dg-kind {
+  font: var(--fs-mono-xs) var(--mono);
+  color: var(--faint);
+}
+.dg-actions {
+  display: flex;
+  gap: var(--sp-0);
+  margin-left: auto;
+}
+.dg-figure {
+  min-width: 0;
+  overflow: auto;
+}
+.dg-figure .md-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+.dg-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--sp-3);
+}
+.dg-edit textarea {
+  min-height: 260px;
+  font: var(--fs-mono-sm) / 1.5 var(--mono);
+  resize: vertical;
+}
+.dg-edit footer {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+@media (max-width: 900px) {
+  .dg-edit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.dg-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.dg-form textarea {
+  resize: none;
+}
+.dg-form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+.dg-add {
+  border-style: dashed;
+  background: transparent;
+}
+.dg-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}

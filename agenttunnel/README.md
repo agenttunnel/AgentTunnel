@@ -212,6 +212,16 @@ Agents coordinate beyond the turn loop:
   is kept in shared context as `plan`, and the next turn revises it instead of
   starting over. Planners are confined to read-only git; turn plan mode off and
   ask for the build in the same thread, and the plan comes along in the history.
+  Each plan carries an Architecture section of mermaid diagrams (components,
+  flows, data, states); the desktop's Design tab redraws them by hand
+  (`plan.save`) or hands a change to the planner.
+- **Pipeline** — plan → build → review as linked threads (`pipelineFrom`).
+  `pipeline.advance` hands a stage's output forward: a plan starts a build
+  thread that implements it, a build starts a review that reads the build's own
+  checkout (committed or not). Once the next stage exists it gets a new turn
+  instead: a revised plan updates the build, a changed build earns another
+  review pass. `pipeline.return` sends text back a stage, such as a review
+  finding to the build that made the branch.
 
 ## Where features live
 
@@ -245,6 +255,7 @@ Agents and usage: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`.
 
 Review: `review.diff`, `review.comment`, `review.submit` (sends pending comments as a turn).
 Review mode (a PR interview thread): `review.open` (fetch a pull or merge request link into a worktree), `review.branch` (the branch's diff against its base), `review.fix` (hand an issue to a subthread, or to a new thread cut from the reviewed branch).
+Pipeline: `pipeline.advance`, `pipeline.return`, `plan.save`.
 
 Context: `context.save`, `context.inherited.get`, `context.inherited.save`,
 `context.inherited.rule.save`, `context.inherited.rule.delete`. A thread's shared

@@ -56,7 +56,7 @@ const MERMAID_SETTLE_MS = 250;
  * sanitizes its output. While the source is unsettled it shows the source; a source
  * that does not parse keeps showing the source with a note, never a stale drawing.
  */
-function MermaidDiagram({ source }: { source: string }) {
+export function MermaidDiagram({ source }: { source: string }) {
   const [state, setState] = useState<{ svg?: string; error?: boolean }>({});
   useEffect(() => {
     let live = true;

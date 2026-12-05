@@ -312,6 +312,8 @@ One or two sentences: what is true when this is done.
 What you learned in the repository that shapes the plan, with file paths. Facts you checked, not guesses.
 ## Approach
 The approach you chose, and the main alternative you rejected with the reason.
+## Architecture
+The design as diagrams, each a fenced ` + "```mermaid" + ` block under a "### <diagram name>" heading with one line on what it shows. Always draw the components: a ` + "`flowchart`" + ` of the parts this plan touches and how they connect, with new parts styled ` + "`:::added`" + ` and changed parts ` + "`:::changed`" + ` (declare ` + "`classDef added stroke-width:3px`" + ` and ` + "`classDef changed stroke-dasharray:4 3`" + `). Add a ` + "`sequenceDiagram`" + ` for any flow that crosses components, and a ` + "`classDiagram`" + `, ` + "`erDiagram`" + ` or ` + "`stateDiagram-v2`" + ` when the plan changes types, stored data or a lifecycle. Name nodes after real packages, files and types. Keep each diagram small enough to read at a glance, and keep the diagrams and the steps telling the same story.
 ## Steps
 A numbered list. Each step names the files it touches, the change in a sentence or two, and how to verify it (a command or an observable result). Order the steps so each leaves the build working.
 ## Risks
@@ -323,7 +325,7 @@ What this plan deliberately does not do.
 
 Be specific: name real files and functions. Keep it as short as it can be while a stranger could execute it. Write code only where a short signature or snippet says more than words.`
 
-const planRevisionFormat = `When you revise a plan, add a "## Changes since last revision" section right after Goal that says what changed and why. Keep step numbers stable for steps that survive, and fold in the user's answers to the open questions.`
+const planRevisionFormat = `When you revise a plan, add a "## Changes since last revision" section right after Goal that says what changed and why. Keep step numbers stable for steps that survive, and fold in the user's answers to the open questions. The user may have edited a diagram by hand: treat the current plan's diagrams as their intent, keep their edits, and update the steps to match.`
 
 // planContext renders the conversation, the plan being revised, the request,
 // and steering: the sections the draft and merge prompts share.
