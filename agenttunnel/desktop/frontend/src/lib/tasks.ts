@@ -23,3 +23,10 @@ export function taskStates(tasks: readonly TaskItem[]): Map<string, TaskState> {
   }
   return out;
 }
+
+/** The dependencies a plan row names. Waiting on just the row above is what a
+ * list already says, so a linear plan shows no "after" chips. */
+export function shownDeps(tasks: readonly TaskItem[], i: number): string[] {
+  const deps = tasks[i]?.dependsOn ?? [];
+  return deps.length === 1 && deps[0] === tasks[i - 1]?.name ? [] : deps;
+}

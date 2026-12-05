@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Rpc } from "../lib/rpc";
 
 /** How often a connected app asks for a newer release. The daemon memoizes the
@@ -6,10 +6,9 @@ import type { Rpc } from "../lib/rpc";
  * here costs GitHub at most one call per window, however many tabs are open. */
 const UPDATE_CHECK_MS = 5 * 60_000;
 
-/** AppUpdate checks for a release once connected and every UPDATE_CHECK_MS,
- * and installs on click. Its state is its own, so a check never re-renders
- * the app. */
-export const AppUpdate = memo(function AppUpdate({ rpc }: { rpc: Rpc | null }) {
+/** useAppUpdate checks for a release once connected and every UPDATE_CHECK_MS,
+ * and installs on request. It returns UpdateChip's props. */
+export function useAppUpdate(rpc: Rpc | null): Props {
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -41,8 +40,13 @@ export const AppUpdate = memo(function AppUpdate({ rpc }: { rpc: Rpc | null }) {
     }
   }, [rpc]);
 
-  return <UpdateChip status={update} busy={updateBusy} error={updateError} onInstall={installUpdate} />;
-});
+  return { status: update, busy: updateBusy, error: updateError, onInstall: installUpdate };
+}
+
+/** True when UpdateChip has something to show. */
+export function appUpdateShown(s: UpdateStatus | null): boolean {
+  return !!s && (!!s.installed || (s.available && !!s.latest));
+}
 
 // What the daemon reports about updates (update.check / update.apply).
 export interface UpdateStatus {
@@ -53,7 +57,7 @@ export interface UpdateStatus {
   installed?: string;
 }
 
-interface Props {
+export interface Props {
   status: UpdateStatus | null;
   busy: boolean;
   error: string | null;

@@ -1,6 +1,6 @@
 // The plan dock's task states come from status and dependencies alone.
 import { expect, test } from "bun:test";
-import { taskStates, type TaskItem } from "../src/lib/tasks";
+import { shownDeps, taskStates, type TaskItem } from "../src/lib/tasks";
 
 const plan: TaskItem[] = [
   { name: "api", title: "API", status: "done" },
@@ -28,4 +28,17 @@ test("a running task stays running while a dependency is open", () => {
     { name: "b", title: "B", status: "doing", dependsOn: ["a"] },
   ]);
   expect(s.get("b")).toBe("running");
+});
+
+test("a row names its dependencies only when they are not just the row above", () => {
+  const linear: TaskItem[] = [
+    { name: "a", title: "A", status: "todo" },
+    { name: "b", title: "B", status: "todo", dependsOn: ["a"] },
+    { name: "c", title: "C", status: "todo", dependsOn: ["a"] },
+    { name: "d", title: "D", status: "todo", dependsOn: ["c", "b"] },
+  ];
+  expect(shownDeps(linear, 0)).toEqual([]);
+  expect(shownDeps(linear, 1)).toEqual([]);
+  expect(shownDeps(linear, 2)).toEqual(["a"]);
+  expect(shownDeps(linear, 3)).toEqual(["c", "b"]);
 });
