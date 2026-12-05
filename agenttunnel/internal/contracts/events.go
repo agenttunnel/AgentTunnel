@@ -235,6 +235,9 @@ type ThreadCreated struct {
 	ProjectID string `json:"projectId,omitempty"`
 	// ParentThreadID is set on a subthread: the thread that started it.
 	ParentThreadID ThreadID `json:"parentThreadId,omitempty"`
+	// PipelineFrom is the thread whose output this one carries on: the plan a
+	// build implements, or the build a review reads. Empty outside a pipeline.
+	PipelineFrom ThreadID `json:"pipelineFrom,omitempty"`
 	// Owner records who started the thread: user or orchestrator. Empty on
 	// logs recorded before owners existed, which read as the user.
 	Owner ThreadOwner `json:"owner,omitempty"`

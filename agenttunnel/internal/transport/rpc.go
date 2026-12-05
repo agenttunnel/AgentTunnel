@@ -400,6 +400,10 @@ type ThreadSummary struct {
 	Archived bool              `json:"archived"`
 	// ParentThreadID marks a subthread and names the thread that started it.
 	ParentThreadID contracts.ThreadID `json:"parentThreadId,omitempty"`
+	// PipelineFrom names the previous pipeline stage (the plan a build
+	// implements, the build a review reads); Stage is this thread's own.
+	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
+	Stage        string             `json:"stage"`
 	// Owner records who started the thread; absent means user (pre-change logs).
 	Owner    contracts.ThreadOwner  `json:"owner,omitempty"`
 	Worktree *contracts.WorktreeRef `json:"worktree,omitempty"`
@@ -1266,7 +1270,8 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
-					ParentThreadID: st.ParentThreadID, Owner: st.Owner, Worktree: st.Worktree,
+					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Stage: st.Stage(),
+					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					Waiting: st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -2206,6 +2211,33 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.reviewFix(ctx, p.ThreadID, p.Task, p.Title, p.Subthread)
+
+	case "pipeline.advance":
+		var p pipelineParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.pipelineAdvance(ctx, p)
+
+	case "plan.save":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Plan     string             `json:"plan"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.planSave(ctx, p.ThreadID, p.Plan)
+
+	case "pipeline.return":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Text     string             `json:"text"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.pipelineReturn(ctx, p.ThreadID, p.Text)
 
 	case "pr.status":
 		var p struct {

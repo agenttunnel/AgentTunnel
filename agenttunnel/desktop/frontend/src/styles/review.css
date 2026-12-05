@@ -1,23 +1,23 @@
-/* Review mode: the desk where a pull request is read. It is deliberately not
-   the app's chrome. Warm paper, ink, and a red pencil in a serif-and-mono
-   type pairing, whatever theme the rest of the app wears, so a review never
-   looks like a chat thread. Everything is scoped under .rv. */
+/* Review mode: the desk where a pull request is read. Its layout is its own
+   (index rail, printed diff, reviewer margin) so a review never reads as a
+   chat thread, but its colours and type come from the app theme. Everything
+   is scoped under .rv. */
 .rv {
-  --rv-paper: #f4efe3;
-  --rv-card: #fbf8f0;
-  --rv-ink: #1f1c16;
-  --rv-muted: #7a7263;
-  --rv-rule: #d9d0bb;
-  --rv-red: #a62b1f;
-  --rv-amber: #b0660c;
-  --rv-blue: #25607f;
-  --rv-pen: #1d3a5f;
-  --rv-add-bg: #e0eed1;
-  --rv-add-ink: #2a5d1a;
-  --rv-del-bg: #f6d8d0;
-  --rv-del-ink: #8f2a1d;
-  --rv-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  --rv-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  /* Every colour is an app token, so the review wears the active theme. */
+  --rv-paper: var(--bg);
+  --rv-card: var(--surface-1);
+  --rv-ink: var(--text);
+  --rv-muted: var(--faint);
+  --rv-rule: var(--border);
+  --rv-red: var(--err);
+  --rv-amber: var(--warn);
+  --rv-blue: var(--accent);
+  --rv-pen: var(--accent);
+  --rv-add-bg: var(--ok-soft);
+  --rv-add-ink: var(--ok);
+  --rv-del-bg: var(--err-soft);
+  --rv-del-ink: var(--err);
+  --rv-mono: var(--mono);
   container: rv / inline-size;
   flex: 1;
   min-height: 0;
@@ -25,7 +25,7 @@
   flex-direction: column;
   background: var(--rv-paper);
   color: var(--rv-ink);
-  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: var(--fs-base)/var(--lh-base) var(--sans);
 }
 .rv button {
   font: inherit;
@@ -80,7 +80,7 @@
   align-items: center;
   gap: 14px;
   padding: 12px 18px 10px;
-  border-bottom: 3px double var(--rv-rule);
+  border-bottom: 1px solid var(--rv-rule);
 }
 .rv-kind {
   flex: none;
@@ -88,10 +88,9 @@
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--rv-red);
-  border: 2px solid var(--rv-red);
+  border: 1px solid var(--rv-red);
   border-radius: 3px;
   padding: 5px 7px;
-  transform: rotate(-2deg);
 }
 .rv-title {
   flex: 1;
@@ -99,7 +98,7 @@
 }
 .rv-title h1 {
   margin: 0;
-  font: 600 19px/1.25 var(--rv-serif);
+  font: 600 19px/1.25 var(--sans);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -154,7 +153,7 @@
   .rv-switch .on {
     background: var(--rv-pen);
     border-color: var(--rv-pen);
-    color: var(--rv-card);
+    color: var(--accent-ink);
   }
   .rv-body {
     grid-template-columns: minmax(0, 1fr);
@@ -183,7 +182,7 @@
   border-bottom: 2px solid transparent;
   border-radius: 0;
   padding: 9px 4px 7px;
-  font: 600 12px var(--rv-serif);
+  font: 600 12px var(--sans);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--rv-muted);
@@ -209,7 +208,7 @@
 .rv-hint {
   margin: 4px 2px;
   color: var(--rv-muted);
-  font: italic 13px/1.5 var(--rv-serif);
+  font: 13px/1.5 var(--sans);
 }
 
 /* Findings: marginalia, ruled in the colour of their severity */
@@ -251,7 +250,7 @@
   background: transparent;
 }
 .rv-finding-head strong {
-  font: 600 14px/1.3 var(--rv-serif);
+  font: 600 14px/1.3 var(--sans);
 }
 .rv-finding-head code {
   grid-column: 2;
@@ -267,7 +266,7 @@
 }
 .rv-finding p {
   margin: 6px 0 0;
-  color: #3b362c;
+  color: var(--dim);
 }
 .rv-finding-foot {
   display: flex;
@@ -312,12 +311,13 @@
   border-radius: 3px;
 }
 .rv-fix > div {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 .rv-fix strong {
-  font: 600 13px var(--rv-serif);
+  font: 600 13px var(--sans);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -367,7 +367,7 @@
 }
 .rv-flag {
   font: 700 10px var(--rv-mono);
-  color: var(--rv-card);
+  color: var(--danger-ink);
   background: var(--rv-red);
   border-radius: 8px;
   padding: 1px 6px;
@@ -400,8 +400,8 @@
 .rv-clip {
   margin: 0;
   padding: 6px 16px;
-  background: #f3e4bd;
-  color: #5b4710;
+  background: var(--warn-soft);
+  color: var(--warn);
   font-size: 12px;
 }
 .rv-scroll {
@@ -425,7 +425,7 @@
 .rv-no {
   padding-right: 10px;
   text-align: right;
-  color: #aaa18c;
+  color: var(--faint);
   user-select: none;
 }
 .rv-sign {
@@ -472,7 +472,7 @@
   background: var(--rv-card);
   border: 1px solid var(--rv-rule);
   border-left: 4px solid var(--sev);
-  font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  font: var(--fs-base)/1.45 var(--sans);
   white-space: normal;
 }
 .rv-loose .rv-note {
@@ -484,7 +484,7 @@
   flex-direction: column;
 }
 .rv-note-body strong {
-  font: 600 14px var(--rv-serif);
+  font: 600 14px var(--sans);
 }
 .rv-empty {
   margin: auto;
@@ -492,14 +492,14 @@
   padding: 24px;
   text-align: center;
   color: var(--rv-muted);
-  font: italic 14px/1.5 var(--rv-serif);
+  font: 14px/1.5 var(--sans);
 }
 
 /* The reviewer's margin */
 .rv-margin h2 {
   margin: 0;
   padding: 9px 14px 7px;
-  font: 600 12px var(--rv-serif);
+  font: 600 12px var(--sans);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--rv-muted);
@@ -519,7 +519,7 @@
   max-width: 88%;
   margin: 0;
   padding: 6px 10px;
-  color: var(--rv-card);
+  color: var(--accent-ink);
   background: var(--rv-pen);
   border-radius: 10px 10px 2px 10px;
   white-space: pre-wrap;
@@ -527,7 +527,7 @@
 .rv-reply {
   padding-left: 12px;
   border-left: 3px solid var(--rv-red);
-  font: 14px/1.55 var(--rv-serif);
+  font: 14px/1.55 var(--sans);
 }
 .rv-reply.report {
   border-left-color: var(--rv-add-ink);
@@ -540,14 +540,14 @@
   color: var(--rv-add-ink);
 }
 .rv-reply :is(h1, h2, h3, h4) {
-  font-family: var(--rv-serif);
+  font-family: inherit;
   color: var(--rv-ink);
 }
 .rv-reply :is(p, ul, ol) {
   margin: 0.4em 0;
 }
 .rv-reply pre {
-  background: #ece5d3;
+  background: var(--log-code-bg, var(--surface-2));
   color: var(--rv-ink);
   border: 1px solid var(--rv-rule);
   border-radius: 3px;
@@ -559,20 +559,20 @@
 }
 .rv-filed {
   color: var(--rv-red);
-  font: italic 13px var(--rv-serif);
+  font: 13px var(--sans);
 }
 .rv-working {
   display: flex;
   align-items: center;
   gap: 10px;
   color: var(--rv-amber);
-  font: italic 13px var(--rv-serif);
+  font: 13px var(--sans);
 }
 .rv-live {
   padding-left: 12px;
   border-left: 3px dotted var(--rv-rule);
   color: var(--rv-muted);
-  font: 13px/1.5 var(--rv-serif);
+  font: 13px/1.5 var(--sans);
 }
 .rv-asks {
   display: flex;
@@ -597,8 +597,8 @@
 .rv-ask button {
   background: var(--rv-pen);
   border-color: var(--rv-pen);
-  color: var(--rv-card);
+  color: var(--accent-ink);
 }
 .rv-ask button:hover:not(:disabled) {
-  background: #2b4f7f;
+  background: var(--accent-2);
 }

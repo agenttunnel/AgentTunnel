@@ -72,7 +72,12 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 	case dirExists(st.Worktree.Path):
 		return nil
 	case st.Worktree.Inherited:
-		return d.refollowParent(ctx, id, st.ParentThreadID)
+		// A subthread shares its parent's checkout; a pipeline review its build's.
+		owner := st.ParentThreadID
+		if owner == "" {
+			owner = st.PipelineFrom
+		}
+		return d.refollowParent(ctx, id, owner)
 	default:
 		return d.replaceWorktree(ctx, id, hint)
 	}

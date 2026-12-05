@@ -12,7 +12,9 @@ import { ReviewDiff } from "./ReviewDiff";
 const MAX_SUBTHREADS = 4;
 
 type Branch = { branch: string; base: string; url: string; clipped: boolean; diff: DiffLike };
-type FixLink = { threadId: string; kind: "subthread" | "thread" };
+/** Where a fix runs: a subthread or the pipeline's build share this review's
+ * checkout; a new thread has a worktree of its own. */
+type FixLink = { threadId: string; kind: "subthread" | "thread" | "build" };
 /** What became of each finding: handed to a thread, or set aside. */
 type Fixes = Record<string, FixLink | "dismissed">;
 type Rail = "findings" | "fixes" | "files";
@@ -54,6 +56,8 @@ export type ReviewWorkspaceProps = {
   onError: (message: string) => void;
   /** The app's drawer toggle, shown on narrow windows. */
   lead?: ReactNode;
+  /** The plan → build → review strip, when this review is a pipeline stage. */
+  pipeline?: ReactNode;
 };
 
 /**
@@ -76,6 +80,7 @@ export function ReviewWorkspace({
   onThreadsChanged,
   onError,
   lead,
+  pipeline,
 }: ReviewWorkspaceProps) {
   const [branch, setBranch] = useState<Branch | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -102,8 +107,13 @@ export function ReviewWorkspace({
     };
   }, [rpc, thread.id]);
 
-  // The first pass fetches the base branch, so read the diff again each time a pass ends.
-  useEffect(() => (working ? undefined : load()), [working, load]);
+  // The pipeline's build and fix subthreads edit this review's checkout. Read
+  // the diff again whenever the last of them, or a review pass, goes idle.
+  const build = thread.pipelineFrom ? threads.find((t) => t.id === thread.pipelineFrom) : undefined;
+  const editing =
+    working ||
+    threads.some((t) => (t.id === thread.pipelineFrom || t.parentThreadId === thread.id) && (t.runningAgents ?? 0) > 0);
+  useEffect(() => (editing ? undefined : load()), [editing, load]);
 
   const messages = thread.messages ?? [];
   const findings = useMemo(
@@ -131,11 +141,14 @@ export function ReviewWorkspace({
       ? `A review starts at most ${MAX_SUBTHREADS} subthreads.`
       : "Works in this review's checkout and reports back here.";
 
-  const spawn = async (key: string, task: string, title: string, subthread: boolean) => {
-    setSpawning(key + (subthread ? ":sub" : ":new"));
+  const spawn = async (key: string, task: string, title: string, kind: FixLink["kind"]) => {
+    setSpawning(`${key}:${kind}`);
     try {
-      const res = await rpc.call<{ threadId: string }>("review.fix", { threadId: thread.id, task, title, subthread });
-      saveFixes({ ...fixes, [key]: { threadId: res.threadId, kind: subthread ? "subthread" : "thread" } });
+      const res =
+        kind === "build"
+          ? await rpc.call<{ threadId: string }>("pipeline.return", { threadId: thread.id, text: task })
+          : await rpc.call<{ threadId: string }>("review.fix", { threadId: thread.id, task, title, subthread: kind === "subthread" });
+      saveFixes({ ...fixes, [key]: { threadId: res.threadId, kind } });
       onThreadsChanged();
       return true;
     } catch (e) {
@@ -147,8 +160,18 @@ export function ReviewWorkspace({
   };
 
   const review = { url: branch?.url ?? thread.reviewUrl ?? "", branch: branch?.branch ?? "", base: branch?.base ?? "" };
-  const fixFinding = (f: Finding, subthread: boolean) =>
-    void spawn(f.key, fixTask(f, review), `Fix: ${f.title}`.slice(0, 80), subthread);
+  const fixFinding = (f: Finding, kind: FixLink["kind"]) =>
+    void spawn(f.key, fixTask(f, review), `Fix: ${f.title}`.slice(0, 80), kind);
+
+  /** Asks the reviewer to confirm a finished fix. A fix in this checkout is in
+   * the diff already; one on its own branch is compared from here. */
+  const recheck = (title: string, link: FixLink, child: ThreadSummary) => {
+    const where =
+      link.kind === "thread" && child.worktree?.branch
+        ? ` on its own branch ${child.worktree.branch} (compare with: git diff HEAD...${child.worktree.branch})`
+        : " in this checkout";
+    onSend(`Re-check "${title}". The ${link.kind} "${child.title}" says it fixed it${where}. Is it fixed, and did the fix break anything?`);
+  };
 
   const show = (f: Finding) => {
     if (f.file && files.some((x) => x.path === f.file)) setPicked(f.file);
@@ -189,6 +212,8 @@ export function ReviewWorkspace({
           </button>
         </div>
       </header>
+
+      {pipeline}
 
       <nav className="rv-switch" aria-label="Review panes">
         {(["rail", "diff", "chat"] as const).map((p) => (
@@ -256,27 +281,42 @@ export function ReviewWorkspace({
                           <span className={`rv-state ${(child.runningAgents ?? 0) > 0 ? "busy" : "done"}`}>
                             {(child.runningAgents ?? 0) > 0 ? "Fixing" : "Fix ready"} · {link.kind}
                           </span>
+                          {(child.runningAgents ?? 0) === 0 && (
+                            <button type="button" disabled={working} onClick={() => recheck(f.title, link, child)}>
+                              Re-check
+                            </button>
+                          )}
                           <button type="button" onClick={() => onOpenThread(link.threadId)}>
                             Open
                           </button>
                         </>
                       ) : (
                         <>
+                          {build && (
+                            <button
+                              type="button"
+                              disabled={!!spawning}
+                              title={`Send it back to "${build.title}", the build that made this branch`}
+                              onClick={() => fixFinding(f, "build")}
+                            >
+                              {spawning === f.key + ":build" ? "Sending…" : "Fix in build"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={!canSubthread || !!spawning}
                             title={subthreadWhy}
-                            onClick={() => fixFinding(f, true)}
+                            onClick={() => fixFinding(f, "subthread")}
                           >
-                            {spawning === f.key + ":sub" ? "Starting…" : "Fix in subthread"}
+                            {spawning === f.key + ":subthread" ? "Starting…" : "Fix in subthread"}
                           </button>
                           <button
                             type="button"
                             disabled={!!spawning}
                             title="A thread of its own, in a new worktree cut from this branch"
-                            onClick={() => fixFinding(f, false)}
+                            onClick={() => fixFinding(f, "thread")}
                           >
-                            {spawning === f.key + ":new" ? "Starting…" : "Fix in new thread"}
+                            {spawning === f.key + ":thread" ? "Starting…" : "Fix in new thread"}
                           </button>
                           <button type="button" className="quiet" onClick={() => saveFixes({ ...fixes, [f.key]: "dismissed" })}>
                             Set aside
@@ -304,19 +344,26 @@ export function ReviewWorkspace({
                 <div>
                   {(
                     [
-                      [true, "Subthread"],
-                      [false, "New thread"],
+                      ...(build ? [["build", "Build"] as const] : []),
+                      ["subthread", "Subthread"],
+                      ["thread", "New thread"],
                     ] as const
-                  ).map(([sub, label]) => (
+                  ).map(([kind, label]) => (
                     <button
                       key={label}
                       type="button"
-                      disabled={!custom.trim() || !!spawning || (sub && !canSubthread)}
-                      title={sub ? subthreadWhy : "A thread of its own, in a new worktree cut from this branch"}
+                      disabled={!custom.trim() || !!spawning || (kind === "subthread" && !canSubthread)}
+                      title={
+                        kind === "build"
+                          ? `Send it back to "${build?.title}"`
+                          : kind === "subthread"
+                            ? subthreadWhy
+                            : "A thread of its own, in a new worktree cut from this branch"
+                      }
                       onClick={async () => {
                         const key = `custom:${Date.now()}`;
                         const task = `${custom.trim()}\n\n(From a review of ${review.url || `branch ${review.branch}`}, branch ${review.branch}.)`;
-                        if (await spawn(key, task, custom.trim().split("\n")[0].slice(0, 80), sub)) setCustom("");
+                        if (await spawn(key, task, custom.trim().split("\n")[0].slice(0, 80), kind)) setCustom("");
                       }}
                     >
                       {label}
@@ -332,10 +379,18 @@ export function ReviewWorkspace({
                   link={link}
                   child={childOf(link)}
                   onOpen={onOpenThread}
+                  onRecheck={working ? undefined : recheck}
                 />
               ))}
               {strays.map((t) => (
-                <FixRow key={t.id} title={t.title} link={{ threadId: t.id, kind: "subthread" }} child={t} onOpen={onOpenThread} />
+                <FixRow
+                  key={t.id}
+                  title={t.title}
+                  link={{ threadId: t.id, kind: "subthread" }}
+                  child={t}
+                  onOpen={onOpenThread}
+                  onRecheck={working ? undefined : recheck}
+                />
               ))}
             </>
           )}
@@ -427,11 +482,14 @@ function FixRow({
   link,
   child,
   onOpen,
+  onRecheck,
 }: {
   title: string;
   link: FixLink;
   child: ThreadSummary | undefined;
   onOpen: (id: string) => void;
+  /** Absent while the reviewer is busy. */
+  onRecheck?: (title: string, link: FixLink, child: ThreadSummary) => void;
 }) {
   const busy = (child?.runningAgents ?? 0) > 0;
   return (
@@ -442,6 +500,11 @@ function FixRow({
           {!child ? "Thread removed" : busy ? "Working" : "Idle"} · {link.kind}
         </span>
       </div>
+      {child && !busy && (
+        <button type="button" disabled={!onRecheck} onClick={() => onRecheck?.(title, link, child)}>
+          Re-check
+        </button>
+      )}
       {child && (
         <button type="button" onClick={() => onOpen(link.threadId)}>
           Open

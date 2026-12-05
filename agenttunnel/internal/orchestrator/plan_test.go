@@ -260,7 +260,7 @@ func TestPlannersRunUnderTheGitGuard(t *testing.T) {
 func TestPlanPromptsFrameThePlan(t *testing.T) {
 	in := planInput{Request: "add storage", Panel: 2}
 	draft := buildPlanDraftPrompt(in, planLenses[0])
-	for _, want := range []string{"Do not edit files", "## Request\nadd storage", "## Open questions", "one of 2 planners", planLenses[0]} {
+	for _, want := range []string{"Do not edit files", "## Request\nadd storage", "## Open questions", "## Architecture", "```mermaid", "sequenceDiagram", "one of 2 planners", planLenses[0]} {
 		if !strings.Contains(draft, want) {
 			t.Fatalf("draft prompt lacks %q:\n%s", want, draft)
 		}
@@ -275,7 +275,7 @@ func TestPlanPromptsFrameThePlan(t *testing.T) {
 
 	in.Current, in.Revision = "the old plan", 2
 	revised := buildPlanDraftPrompt(in, "")
-	for _, want := range []string{"## Current plan (revision 1)\nthe old plan", "Changes since last revision"} {
+	for _, want := range []string{"## Current plan (revision 1)\nthe old plan", "Changes since last revision", "edited a diagram by hand"} {
 		if !strings.Contains(revised, want) {
 			t.Fatalf("revision prompt lacks %q:\n%s", want, revised)
 		}

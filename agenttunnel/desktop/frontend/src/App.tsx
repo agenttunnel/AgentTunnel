@@ -134,6 +134,8 @@ import {
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
+import { PipelineBar } from "./components/PipelineBar";
+import { PlanDesign } from "./components/PlanDesign";
 import type { ToolCall } from "./lib/toolCalls";
 import { Composer } from "./components/Composer";
 import {
@@ -241,6 +243,8 @@ export type ThreadState = {
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
   reviewUrl?: string;
+  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
+  pipelineFrom?: string;
   messages: Message[] | null;
   mailbox: MailboxMessage[] | null;
   agents: Record<string, Agent> | null;
@@ -271,6 +275,10 @@ export type ThreadSummary = {
   firstPrompt?: string;
   /** Set on a subthread: the thread that started it. */
   parentThreadId?: string;
+  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
+  pipelineFrom?: string;
+  /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
+  stage?: "plan" | "build" | "review";
   /** Who started this thread; absent (older threads) means user. */
   owner?: "user" | "orchestrator";
   updatedAt?: string;
@@ -868,7 +876,7 @@ export default function App() {
 
   // "panel" shows the detail panel picked in the tab strip (asideActive).
   const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
+    "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
   >(activeId, "chat", "at.tab");
   const shownPanel = tab === "panel" ? asideActive : null;
   // The event subscription closes over the first render's tab, so it reads visibility here.
@@ -4298,6 +4306,28 @@ export default function App() {
     !!thread?.interview &&
     !!activeId &&
     ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
+  // A plan thread, or one that was, has a design to show.
+  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan;
+  // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
+  // or build thread that has output to hand on.
+  const pipelineBar =
+    activeId && rpcRef.current ? (
+      <PipelineBar
+        rpc={rpcRef.current}
+        threads={threads}
+        threadId={activeId}
+        working={running.length > 0 || busy}
+        ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
+        reviewHarness={
+          thread?.soloRuntime?.harness ||
+          settings?.roles.find((r) => r.id === "reviewer")?.harness ||
+          settings?.roles.find((r) => r.id === "orchestrator")?.harness
+        }
+        onOpenThread={selectThreadStable}
+        onThreadsChanged={refreshThreadList}
+        onError={setError}
+      />
+    ) : null;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
   const soloTint = thread?.soloRuntime ? `solo-identity ${soloHue(thread.id)}` : "";
@@ -4376,6 +4406,15 @@ export default function App() {
             >
               Chat
             </div>
+            {hasDesign && (
+              <div
+                className={`tab ${tab === "design" ? "on" : ""}`}
+                {...tabProps(tab === "design", () => setTab("design"))}
+                title="The plan's architecture: diagrams to edit by hand or with the planner"
+              >
+                Design
+              </div>
+            )}
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
@@ -4561,6 +4600,8 @@ export default function App() {
           </div>
         </div>
 
+        {!reviewMode && pipelineBar}
+
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
         {activeId && (
@@ -4590,8 +4631,18 @@ export default function App() {
             onThreadsChanged={refreshThreadList}
             onError={setError}
             lead={<DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />}
+            pipeline={pipelineBar}
           />
-        ) : tab === "files" ? null : tab === "chat" ? (
+        ) : tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
+          <PlanDesign
+            key={thread.id}
+            rpc={rpcRef.current}
+            thread={thread}
+            working={running.length > 0 || busy}
+            onSend={(text) => activeId && void sendGroup(activeId, text)}
+            onError={setError}
+          />
+        ) : tab === "chat" || tab === "design" ? (
           <>
             <div
               className="stream"

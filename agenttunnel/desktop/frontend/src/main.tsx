@@ -7,6 +7,7 @@ import "./styles/conversation.css";
 import "./styles/navigation.css";
 import "./styles/layout.css";
 import "./styles/review.css";
+import "./styles/pipeline.css";
 import { inDesktopShell, installExternalLinks } from "./lib/rpc";
 
 installExternalLinks();
