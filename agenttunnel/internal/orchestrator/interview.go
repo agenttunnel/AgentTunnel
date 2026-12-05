@@ -1,0 +1,124 @@
+package orchestrator
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/domain"
+	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
+)
+
+// interviewDiffBudget caps the diff placed in each interview prompt. A larger
+// change is clipped and the agent reads the rest from the checkout with git.
+const interviewDiffBudget = 120_000
+
+// ingesting reports whether the next interview turn is the ingestion turn: the
+// thread has no reply from the agent yet. A failed ingestion leaves none, so
+// the next turn ingests again.
+func ingesting(state *domain.ThreadState) bool {
+	for _, m := range state.Messages {
+		if m.Author == soloName {
+			return false
+		}
+	}
+	return true
+}
+
+const interviewHeader = `You are the only agent on this thread, and you are this pull request. The branch checked out in your working directory is the change under review; you speak as its author, in the first person ("I changed...", "I chose..."). A human will interview you about the change.
+
+Ground rules:
+- Read only. Do not edit files, commit, or change git state. Running tests and read-only git commands is fine.
+- Stay honest. The code, the diff and the commit messages are your memory. Where they do not say why something was done, say that, and offer your best reading as a reading.
+- Cite what you rely on as file:line.`
+
+// BuildInterviewPrompt assembles the prompt of one PR-interview pass. The
+// branch view is the PR as the daemon saw it at the start of the turn; history
+// is the conversation so far. The ingestion turn asks for the PR's summary and
+// diagrams, and later turns answer the human's question.
+func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool) string {
+	var b strings.Builder
+	b.WriteString(interviewHeader)
+	b.WriteString("\n\n## The pull request\n")
+	fmt.Fprintf(&b, "Branch %s, compared with %s", branch.Branch, branch.Base)
+	if ingest && !branch.Fetched {
+		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
+	}
+	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
+	if len(branch.Commits) > 0 {
+		b.WriteString("\n### Commits\n")
+		b.WriteString(strings.Join(branch.Commits, "\n"))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n### Files changed\n")
+	b.WriteString(strings.TrimSpace(branch.Stat))
+	b.WriteString("\n\n### Diff\n```diff\n")
+	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
+	b.WriteString("\n```\n")
+	if branch.Clipped {
+		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
+	}
+
+	if ingest {
+		b.WriteString(interviewIngest)
+	} else if strings.TrimSpace(history) != "" {
+		b.WriteString("\n## Conversation so far\n")
+		b.WriteString(history)
+		b.WriteString("\nThis is the interview so far, oldest first.")
+	}
+	b.WriteString("\n\n## Request\n")
+	b.WriteString(userMessage)
+	if !ingest {
+		b.WriteString(interviewAnswer)
+	}
+	if len(steering) > 0 {
+		b.WriteString("\n\n")
+		b.WriteString(soloSteeringSection(steering))
+	}
+	if subthreads {
+		fmt.Fprintf(&b, interviewSubthreads, contracts.MaxSubthreads)
+	}
+	return b.String()
+}
+
+const interviewIngest = `
+## Ingestion
+This is the first turn: take the pull request in before any questions. Read the diff above, then read the surrounding code in the working directory (callers, the types and tests the change touches) until you could defend every hunk. Then reply with exactly these sections, in this order:
+
+## Summary
+What the PR does and why, in a few sentences, then a short list of the areas it touches.
+
+## How it works
+A walkthrough of the change by area, in the first person.
+
+## Diagrams
+Two or three Mermaid diagrams, each in its own ` + "```mermaid" + ` fence, that make the change easier to hold in your head: for example the components the PR touches and how they connect, the main path as a sequence diagram, or before and after. Keep them small and valid: plain node ids, labels in double quotes, no HTML, no click handlers.
+
+## Open questions
+The parts you expect to be asked about: risky spots, trade-offs, what is not covered by tests.
+
+## Findings
+Then review the change critically, as its toughest reviewer: bugs, regressions, missing tests, unsafe edge cases, anything a maintainer would block on. Report every real issue in one fenced block tagged ` + "```findings" + `, holding a JSON array, for example:
+
+` + "```findings" + `
+[{"severity":"high","file":"internal/x/y.go","line":42,"title":"Short name of the issue","detail":"What is wrong, why it matters, and the fix you would make."}]
+` + "```" + `
+
+severity is high, medium, low or nit; line is the line in the branch's version of the file (0 if the issue is about the file as a whole). Use [] when you find nothing. Put the issues in this block only, not again as prose.
+
+End with one line saying you are ready for questions. The request below, if it names a focus, tells you what to dwell on.`
+
+const interviewAnswer = `
+
+Answer as the pull request, in the first person. Be direct and concise. If a diagram would help, draw it in a ` + "```mermaid" + ` fence. If the question turns up a new issue, report it in a ` + "```findings" + ` fence in the format above.`
+
+// interviewSubthreads offers the subthread tool to an interview. The agent
+// stays read-only itself; a subthread is how a fix gets made, and only when the
+// human asks for one.
+const interviewSubthreads = `
+
+## Subthreads
+You stay read-only. When the human asks you to resolve an issue, start a subthread to make the change: it runs as a separate thread on this branch's checkout, and its summary is posted to this thread's transcript when it finishes. Never start one unasked. A thread starts at most %d subthreads, and a subthread cannot start its own:
+
+  "$AT_TOOL" tool subthread --task "<self-contained brief: the issue, the file:line, and the fix wanted>"
+`

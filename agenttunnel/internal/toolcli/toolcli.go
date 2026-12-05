@@ -31,21 +31,21 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|revive|kg-add|kg-link|kg-search> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
 
 	fs := flag.NewFlagSet("tool "+kind, flag.ContinueOnError)
 	role := fs.String("role", "executor", "role that should run the task")
-	name := fs.String("name", "", "short task name, used by --depends-on")
+	name := fs.String("name", "", "short task name, used by --depends-on; the card title (for context)")
 	lane := fs.String("lane", "", "pipeline this task belongs to (for the agents view)")
 	task := fs.String("task", "", "task description (for dispatch, spawn, task-create and subthread)")
 	brief := fs.String("brief", "", "agent definition for a wildcard dispatch; it becomes the agent's instructions (for dispatch)")
 	harness := fs.String("harness", "", "harness override (for dispatch and spawn)")
 	model := fs.String("model", "", "model override (for dispatch and spawn)")
 	dependsOn := fs.String("depends-on", "", "comma separated task names this depends on")
-	text := fs.String("text", "", "text for a note or progress update")
+	text := fs.String("text", "", "text for a note or progress update; the card text (for context)")
 	summary := fs.String("summary", "", "summary for done")
 	to := fs.String("to", "", "recipient agent name, or 'orchestrator' (for message); the subagent to steer (for steer) or to revive (for revive)")
 	status := fs.String("status", "", "todo|doing|done (for task-update)")
@@ -72,6 +72,7 @@ func Run(args []string) int {
 	node := fs.String("node", "", "the node a link starts from (for kg-link)")
 	var links stringList
 	fs.Var(&links, "link", "rel:node-id (or a bare node id) to link to; repeat for each (for kg-add and kg-link)")
+	prURL := fs.String("url", "", "pull or merge request link to attach to the thread (for pr-attach)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -102,6 +103,7 @@ func Run(args []string) int {
 		"command":        *command,
 		"cwd":            *cwd,
 		"project":        *project,
+		"url":            *prURL,
 	}
 	if *summary != "" {
 		payload["text"] = *summary
@@ -149,7 +151,13 @@ func Run(args []string) int {
 		}
 	}
 	if *dependsOn != "" {
-		payload["dependsOn"] = strings.Split(*dependsOn, ",")
+		var deps []string
+		for _, d := range strings.Split(*dependsOn, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				deps = append(deps, d)
+			}
+		}
+		payload["dependsOn"] = deps
 	}
 	if payload["threadId"] == "" {
 		fmt.Fprintln(os.Stderr, "tool: AT_THREAD_ID is not set; run this from inside an agent session")

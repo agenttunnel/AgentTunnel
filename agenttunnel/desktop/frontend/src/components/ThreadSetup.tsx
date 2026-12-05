@@ -20,6 +20,8 @@ export type ThreadSetupProps = {
   addingLead: boolean;
   setLeadRuntime: (index: number, rt: LeadRuntimeView) => Promise<void>;
   setSolo: (rt: LeadRuntimeView | null) => Promise<void>;
+  /** Turns plan mode on with this panel of planners, or off with null. */
+  setPlan: (rts: LeadRuntimeView[] | null) => Promise<void>;
   /** Replaces this thread's auto-mode allowlist; empty inherits the environment's. */
   setAutoApprovedModels: (models: Record<string, string[]>) => Promise<void>;
   /** Discovered models per harness, for the per-thread auto-mode picker. */
@@ -55,13 +57,21 @@ const STATUS_PERIOD_OPTIONS: DropdownOption[] = [
   { value: "600", label: "Every 10 minutes" },
 ];
 
+/** Solo and plan both run without an orchestrator team, so the team controls
+ * park while either is on. */
+function parkedBy(thread: ThreadState | null): "solo" | "plan" | null {
+  if (thread?.soloRuntime) return "solo";
+  if (thread?.planRuntimes?.length) return "plan";
+  return null;
+}
+
 function leadCount(thread: ThreadState | null): number {
   return thread?.leads && thread.leads > 0 ? thread.leads : 1;
 }
 
-/** The enabled-role chips above the role table; dimmed while solo parks them. */
+/** The enabled-role chips above the role table; dimmed while solo or plan mode parks them. */
 function ModelSummary({ settings, thread }: { settings: SettingsView; thread: ThreadState | null }) {
-  const soloOn = !!thread?.soloRuntime;
+  const soloOn = !!parkedBy(thread);
   return (
     <div className="model-summary" style={soloOn ? { opacity: 0.45 } : undefined}>
       {thread?.autoMode && <span className="ms-auto">auto</span>}
@@ -76,9 +86,10 @@ function ModelSummary({ settings, thread }: { settings: SettingsView; thread: Th
   );
 }
 
-/** Auto mode: the orchestrator picks each task's runtime. Parked while solo. */
+/** Auto mode: the orchestrator picks each task's runtime. Parked while solo or plan. */
 function AutoModeToggle({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "toggle">) {
-  const soloOn = !!thread?.soloRuntime;
+  const mode = parkedBy(thread);
+  const soloOn = !!mode;
   return (
     <div
       className={`toggle${thread?.autoMode ? " on" : ""}`}
@@ -88,7 +99,7 @@ function AutoModeToggle({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "t
       aria-disabled={soloOn || undefined}
       title={
         soloOn
-          ? "Parked while solo mode is on — the solo agent runs the whole turn itself"
+          ? `Parked while ${mode} mode is on — there is no orchestrator team`
           : "Auto mode: the orchestrator picks each task's model and harness"
       }
     >
@@ -208,16 +219,142 @@ export function SoloPickers({
   );
 }
 
+/** The most planners a panel holds; mirrors contracts.MaxPlanners. */
+export const MAX_PLANNERS = 4;
+
+/** The first harness a mode can pin: the thread's current one, else the
+ * Orchestrator role's, else the first enabled one. */
+function firstHarness(
+  current: string,
+  settings: SettingsView | null,
+  harnessOptionsFor: ThreadSetupProps["harnessOptionsFor"],
+): string {
+  const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
+  return current || orchHarness || harnessOptionsFor("")[0]?.value || "";
+}
+
+/** The plan on/off toggle. Turning plan on starts a solo plan on one harness;
+ * add planners to make it a multi-model plan. */
+function PlanModeToggle({
+  settings,
+  thread,
+  setPlan,
+  harnessOptionsFor,
+}: Pick<ThreadSetupProps, "settings" | "thread" | "setPlan" | "harnessOptionsFor">) {
+  const planOn = !!thread?.planRuntimes?.length;
+  const harness = firstHarness(thread?.soloRuntime?.harness ?? "", settings, harnessOptionsFor);
+  return (
+    <div
+      className={`toggle${planOn ? " on" : ""}`}
+      {...switchProps(planOn, () =>
+        thread && (planOn ? setPlan(null) : harness && setPlan([{ harness }])),
+      )}
+      title="Plan mode: planners read the repo and draft a plan, and change nothing"
+    >
+      <span className="sw" /> Plan mode
+    </div>
+  );
+}
+
+/** The plan panel: one row per planner. A single planner is a solo plan; more
+ * draft independently and the first one merges their drafts. */
+export type PlanPickersProps = Pick<
+  ThreadSetupProps,
+  "thread" | "setPlan" | "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
+>;
+
+export function PlanPickers({
+  thread,
+  setPlan,
+  refreshModels,
+  addModel,
+  modelOptions,
+  harnessOptionsFor,
+}: PlanPickersProps) {
+  const panel = thread?.planRuntimes ?? [];
+  const patch = (i: number, next: LeadRuntimeView) =>
+    setPlan(panel.map((rt, j) => (j === i ? next : rt)));
+  return (
+    <div className="plan-panel">
+      {panel.map((rt, i) => {
+        const harness = rt.harness ?? "";
+        const model = rt.model ?? "";
+        const variant = rt.variant ?? "";
+        return (
+          <div className="role-edit" key={i}>
+            <span className="rn">{panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}</span>
+            <Dropdown
+              value={harness}
+              options={harnessOptionsFor(harness)}
+              disabled={!thread}
+              onChange={(v) => patch(i, { harness: v })}
+            />
+            <Dropdown
+              value={model}
+              options={modelOptions(harness, model)}
+              searchable
+              placeholder="model (default)"
+              disabled={!thread}
+              onRefresh={() => refreshModels(harness).catch(() => undefined)}
+              addLabel="Add model"
+              onAdd={(m) => {
+                addModel(harness, m)
+                  .then(() => patch(i, { harness, model: m, variant }))
+                  .catch(() => undefined);
+              }}
+              onChange={(v) => patch(i, { harness, model: v, variant })}
+            />
+            <ThinkingPicker
+              harness={harness}
+              value={variant}
+              disabled={!thread}
+              onChange={(v) => patch(i, { harness, model, variant: v })}
+            />
+            {panel.length > 1 && (
+              <button
+                type="button"
+                className="lead-add"
+                aria-label={`Remove planner ${i + 1}`}
+                title="Remove planner"
+                onClick={() => setPlan(panel.filter((_, j) => j !== i))}
+              >
+                −
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className="lead-add"
+        aria-label="Add a planner"
+        title="Add a planner"
+        disabled={!thread || panel.length === 0 || panel.length >= MAX_PLANNERS}
+        onClick={() => setPlan([...panel, { harness: panel[panel.length - 1]?.harness ?? "" }])}
+      >
+        +
+      </button>
+      <p className="hint">
+        {panel.length > 1
+          ? "Each planner drafts on its own, from its own angle; planner 1 merges the drafts and records where they differed."
+          : "One planner drafts the plan. Add a planner on another model to get independent drafts merged into one."}
+      </p>
+    </div>
+  );
+}
+
 /** The one-line explanation of what the current mode parks or applies. */
 function ModeHint({ thread }: Pick<ThreadSetupProps, "thread">) {
-  const soloOn = !!thread?.soloRuntime;
+  const mode = parkedBy(thread);
   return (
     <p className="hint">
-      {soloOn
+      {mode === "solo"
         ? "Solo mode is on — this thread runs one agent and no orchestrator team. Other settings are parked."
-        : thread?.autoMode
-          ? "Auto mode is on — the orchestrator picks each task's model and harness. Other roles are parked."
-          : "Roles are global: their harness and model apply to every thread on the next turn. Leads below are per thread."}
+        : mode === "plan"
+          ? "Plan mode is on — planners draft a plan and change nothing. Other settings are parked."
+          : thread?.autoMode
+            ? "Auto mode is on — the orchestrator picks each task's model and harness. Other roles are parked."
+            : "Roles are global: their harness and model apply to every thread on the next turn. Leads below are per thread."}
     </p>
   );
 }
@@ -244,7 +381,8 @@ function RoleTable({
   | "harnessOptionsFor"
   | "toggleRoleEnabled"
 > & { settings: SettingsView }) {
-  const soloOn = !!thread?.soloRuntime;
+  const mode = parkedBy(thread);
+  const soloOn = !!mode;
   return (
     <>
       {settings.roles.map((r) => {
@@ -256,7 +394,7 @@ function RoleTable({
             title={
               parked
                 ? soloOn
-                  ? "Parked while solo mode is on — the solo agent runs this thread alone"
+                  ? `Parked while ${mode} mode is on — this thread has no orchestrator team`
                   : "Parked while auto mode is on — the orchestrator decides this role's runtime"
                 : undefined
             }
@@ -349,13 +487,14 @@ function LeadsBlock({
   | "modelOptions"
   | "harnessOptionsFor"
 > & { settings: SettingsView }) {
-  const soloOn = !!thread?.soloRuntime;
+  const mode = parkedBy(thread);
+  const soloOn = !!mode;
   const count = leadCount(thread);
   return (
     <div
       className="lead-block"
       style={soloOn ? { opacity: 0.45 } : undefined}
-      title={soloOn ? "Parked while solo mode is on — one agent, no team" : undefined}
+      title={soloOn ? `Parked while ${mode} mode is on — no team` : undefined}
     >
       <div className="lead-head">
         <span className="rn">Leads</span>
@@ -422,7 +561,8 @@ function LeadsBlock({
 
 /** The peer-messaging toggle and its parking explanation. */
 function PeerMessaging({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "toggle">) {
-  const soloOn = !!thread?.soloRuntime;
+  const mode = parkedBy(thread);
+  const soloOn = !!mode;
   const multiLead = leadCount(thread) > 1;
   const peerOn = !!thread?.peerMailbox || multiLead;
   return (
@@ -439,7 +579,7 @@ function PeerMessaging({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "to
       </div>
       <p className="hint">
         {soloOn
-          ? "Parked while solo mode is on — a solo thread has no team to message."
+          ? `Parked while ${mode} mode is on — there is no team to message.`
           : multiLead
             ? "Required with more than one lead."
             : "Lets leads message each other. Needed when you run more than one lead."}
@@ -458,6 +598,7 @@ export function ThreadSetup({
   addingLead,
   setLeadRuntime,
   setSolo,
+  setPlan,
   setAutoApprovedModels,
   harnessInfo,
   updateRole,
@@ -475,6 +616,7 @@ export function ThreadSetup({
   unschedule,
 }: ThreadSetupProps) {
   const soloOn = !!thread?.soloRuntime;
+  const planOn = !!thread?.planRuntimes?.length;
 
   return (
     <>
@@ -509,6 +651,22 @@ export function ThreadSetup({
               <SoloPickers
                 thread={thread}
                 setSolo={setSolo}
+                refreshModels={refreshModels}
+                addModel={addModel}
+                modelOptions={modelOptions}
+                harnessOptionsFor={harnessOptionsFor}
+              />
+            )}
+            <PlanModeToggle
+              settings={settings}
+              thread={thread}
+              setPlan={setPlan}
+              harnessOptionsFor={harnessOptionsFor}
+            />
+            {planOn && (
+              <PlanPickers
+                thread={thread}
+                setPlan={setPlan}
                 refreshModels={refreshModels}
                 addModel={addModel}
                 modelOptions={modelOptions}

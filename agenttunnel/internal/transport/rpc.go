@@ -209,6 +209,10 @@ type Dispatcher struct {
 	worktreeMu       sync.Mutex
 	worktreeFailures map[contracts.ThreadID]string
 
+	// forge fetches pull request heads for review mode; the zero value means
+	// the real CLIs. Only tests set it.
+	forge scm.Client
+
 	// shellStarted, when set by a test, runs once a thread.runCommand child is
 	// live. Nil in production.
 	shellStarted func()
@@ -401,6 +405,10 @@ type ThreadSummary struct {
 	Archived bool              `json:"archived"`
 	// ParentThreadID marks a subthread and names the thread that started it.
 	ParentThreadID contracts.ThreadID `json:"parentThreadId,omitempty"`
+	// PipelineFrom names the previous pipeline stage (the plan a build
+	// implements, the build a review reads); Stage is this thread's own.
+	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
+	Stage        string             `json:"stage"`
 	// Owner records who started the thread; absent means user (pre-change logs).
 	Owner    contracts.ThreadOwner  `json:"owner,omitempty"`
 	Worktree *contracts.WorktreeRef `json:"worktree,omitempty"`
@@ -408,6 +416,8 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
+	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 
 	// Staleness is derived: a thread with running agents never goes stale.
 	RunningAgents     int  `json:"runningAgents"`
@@ -512,6 +522,17 @@ type (
 		Model    string             `json:"model,omitempty"`
 		Variant  string             `json:"variant,omitempty"`
 	}
+	// setPlanParams sets or clears a thread's plan panel. An empty list clears
+	// it: the decider and projector define that semantics.
+	setPlanParams struct {
+		ThreadID contracts.ThreadID      `json:"threadId"`
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	// setInterviewParams turns a solo thread's PR interview on or off.
+	setInterviewParams struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Enabled  bool               `json:"enabled"`
+	}
 	setRoleRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Role     string             `json:"role"`
@@ -552,7 +573,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	defer done()
 	// The turn-start gate runs before any agent: the thread's worktree must exist
 	// (cut on the first turn, restored if it vanished) or the turn does not run.
-	if err := d.ensureWorktree(ctx, threadID); err != nil {
+	if err := d.ensureWorktree(ctx, threadID, text); err != nil {
 		return nil, err
 	}
 	// Attachment files resolve before the turn is recorded: a message that
@@ -665,7 +686,7 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 	}
 	go func() {
 		defer done()
-		if err := d.ensureWorktree(base, threadID); err != nil {
+		if err := d.ensureWorktree(base, threadID, text); err != nil {
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
 			return
 		}
@@ -930,14 +951,21 @@ func (d *Dispatcher) CancelStaleAgents(ctx context.Context) error {
 			return err
 		}
 		for _, id := range st.AgentOrder {
-			if s := st.Agents[id].Status; s != contracts.AgentRunning && s != contracts.AgentPending {
+			a := st.Agents[id]
+			if a.Status != contracts.AgentRunning && a.Status != contracts.AgentPending {
 				continue
 			}
 			if err := d.engine.Dispatch(ctx, contracts.Command{
 				ID: d.nextID(), Type: contracts.CmdAgentStatusSet, ThreadID: threadID,
-				Status: &contracts.AgentStatusChanged{AgentID: id, Status: contracts.AgentCancelled, Reason: "daemon restarted"},
+				Status: &contracts.AgentStatusChanged{AgentID: id, Status: contracts.AgentCancelled, Reason: orchestrator.RestartReason},
 			}); err != nil {
 				return fmt.Errorf("cancel stale agent %s: %w", id, err)
+			}
+			// A subagent that was running leaves a result saying so; one still
+			// pending never started and has nothing to report, and a lead's
+			// text is not kept as a result.
+			if a.Status == contracts.AgentRunning && !a.IsOrchestrator() && d.runner != nil {
+				d.runner.RecordInterrupted(ctx, threadID, a)
 			}
 		}
 	}
@@ -1247,8 +1275,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
-					ParentThreadID: st.ParentThreadID, Owner: st.Owner, Worktree: st.Worktree,
-					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime,
+					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Stage: st.Stage(),
+					Owner: st.Owner, Worktree: st.Worktree,
+					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					Waiting: st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
 					LastSeenAt: st.LastSeenAt, Unseen: unseen,
@@ -1403,6 +1432,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if st.SoloRuntime != nil {
 			return nil, errors.New("turn solo mode off to submit review comments")
 		}
+		if st.Planning() {
+			return nil, errors.New("turn plan mode off to submit review comments")
+		}
 		var pending []contracts.ReviewCommentAdded
 		var ids []string
 		for _, c := range st.ReviewComments {
@@ -1544,6 +1576,23 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, errors.New("runner is unavailable")
 		}
 		return map[string]any{"ok": true, "stopped": d.runner.StopAgent(p.AgentID)}, nil
+
+	case "agents.resume":
+		var p agentLogParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if p.ThreadID == "" || p.AgentID == "" {
+			return nil, errors.New("threadId and agentId are required")
+		}
+		if d.runner == nil {
+			return nil, errors.New("runner is unavailable")
+		}
+		command, err := d.runner.ResumeCommand(ctx, p.ThreadID, p.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"command": command}, nil
 
 	case "thread.rename":
 		var p struct {
@@ -1879,6 +1928,31 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setPlan":
+		var p setPlanParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdPlanRuntimeSet, ThreadID: p.ThreadID,
+			PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: p.Runtimes},
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.setInterview":
+		var p setInterviewParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: p.ThreadID, Interview: &p.Enabled,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setRoleRuntime":
 		var p setRoleRuntimeParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2112,6 +2186,64 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return gitdiff.WorkingTreeDiff(ctx, wd)
 
+	case "review.open":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			URL      string             `json:"url"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewOpen(ctx, p.ThreadID, p.URL)
+
+	case "review.branch":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewBranch(ctx, p.ThreadID)
+
+	case "review.fix":
+		var p struct {
+			ThreadID  contracts.ThreadID `json:"threadId"`
+			Task      string             `json:"task"`
+			Title     string             `json:"title"`
+			Subthread bool               `json:"subthread"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewFix(ctx, p.ThreadID, p.Task, p.Title, p.Subthread)
+
+	case "pipeline.advance":
+		var p pipelineParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.pipelineAdvance(ctx, p)
+
+	case "plan.save":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Plan     string             `json:"plan"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.planSave(ctx, p.ThreadID, p.Plan)
+
+	case "pipeline.return":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Text     string             `json:"text"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.pipelineReturn(ctx, p.ThreadID, p.Text)
+
 	case "pr.status":
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
@@ -2128,6 +2260,8 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 
 	case "pr.list":
 		return d.prList(ctx, req)
+	case "pr.attach":
+		return d.prAttach(ctx, req)
 
 	case "pr.states":
 		// Takes thread ids, never directories: the daemon resolves each thread's
@@ -2420,6 +2554,56 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := inh.DeleteRule(p.Name); err != nil {
 			return nil, err
 		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.context.get":
+		var p threadParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		nb, err := d.notebook(p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"keys": notebookView(nb)}, nil
+
+	case "thread.context.entry.save":
+		var p notebookEntryParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.Value) == "" {
+			return nil, errors.New("an empty entry is a delete; use thread.context.entry.delete")
+		}
+		nb, err := d.notebook(p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if err := nb.Edit(p.Key, p.Index, p.Value, contextstore.UserAuthor); err != nil {
+			return nil, err
+		}
+		if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
+			return nil, err
+		}
+		d.auditLog("context.entry.save", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
+		return map[string]any{"ok": true}, nil
+
+	case "thread.context.entry.delete":
+		var p notebookEntryParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		nb, err := d.notebook(p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if err := nb.Remove(p.Key, p.Index); err != nil {
+			return nil, err
+		}
+		if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
+			return nil, err
+		}
+		d.auditLog("context.entry.delete", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
 		return map[string]any{"ok": true}, nil
 
 	case "knowledge.graph", "knowledge.node":
@@ -2950,6 +3134,54 @@ func (d *Dispatcher) inherited() *contextstore.InheritedContext {
 		return nil
 	}
 	return d.runner.Inherited()
+}
+
+// notebookEntryParams addresses one entry of a thread's shared notebook.
+type notebookEntryParams struct {
+	ThreadID contracts.ThreadID `json:"threadId"`
+	Key      string             `json:"key"`
+	Index    int                `json:"index"`
+	Value    string             `json:"value"`
+}
+
+// notebook returns a thread's shared notebook: the context the orchestrator,
+// the context agent, and subagents read on every dispatch.
+func (d *Dispatcher) notebook(id contracts.ThreadID) (*contextstore.Notebook, error) {
+	if d.runner == nil {
+		return nil, errors.New("thread context is unavailable")
+	}
+	return d.runner.Notebook(id), nil
+}
+
+// notebookView lists a notebook's keys in first-write order, with each entry's
+// position so an edit or delete can address it.
+func notebookView(nb *contextstore.Notebook) []notebookKeyView {
+	keys := nb.Keys()
+	out := make([]notebookKeyView, 0, len(keys))
+	for _, k := range keys {
+		entries := nb.Get(k)
+		if len(entries) == 0 {
+			continue
+		}
+		view := notebookKeyView{Key: k, Entries: make([]notebookEntryView, len(entries))}
+		for i, e := range entries {
+			view.Entries[i] = notebookEntryView{Index: i, Author: e.Author, At: e.At, Value: e.Value}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+type notebookKeyView struct {
+	Key     string              `json:"key"`
+	Entries []notebookEntryView `json:"entries"`
+}
+
+type notebookEntryView struct {
+	Index  int       `json:"index"`
+	Author string    `json:"author"`
+	At     time.Time `json:"at"`
+	Value  string    `json:"value"`
 }
 
 func decode(raw json.RawMessage, v any) error {

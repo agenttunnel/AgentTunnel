@@ -13,7 +13,7 @@ import {
 import { uploadImage, type Conn, type Rpc } from "../lib/rpc";
 import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { useRotatingPlaceholder } from "../lib/placeholder";
-import { dropMention, mentionAt, MAX_ATTACHMENTS, MENTION_RESULTS, type FileMatch } from "../lib/mentions";
+import { dropMention, mentionAt, MAX_ATTACHMENTS, type FileMatch } from "../lib/mentions";
 import { matchCommands, slashQuery, type SlashCommand } from "../lib/commands";
 import { useStoreField } from "../lib/store";
 import {
@@ -43,6 +43,8 @@ import { VoiceRecorder } from "./VoiceRecorder";
 import { MentionMenu } from "./MentionMenu";
 import { SlashMenu } from "./SlashMenu";
 import { BtwPanel, type BtwEntry } from "./BtwPanel";
+import { TaskDock } from "./TaskDock";
+import type { TaskItem } from "../lib/tasks";
 
 // Paste and image ids outlive a composer remount (switching tabs), like the
 // drafts they key, so a new paste never reuses a live token's id.
@@ -81,6 +83,8 @@ export type ComposerProps = {
   onPickSlash: (cmd: SlashCommand, runNow: boolean) => void;
   /** The thread's sent prompts, oldest first, for ArrowUp recall. */
   userPrompts: () => string[];
+  /** The thread's plan, docked above the input. */
+  tasks: TaskItem[] | null | undefined;
 };
 
 /**
@@ -112,6 +116,7 @@ export const Composer = memo(function Composer({
   slashCommands,
   onPickSlash: pickSlash,
   userPrompts,
+  tasks,
 }: ComposerProps) {
   const drafts = useStoreField(composerStore, "drafts");
   const pastes = useStoreField(composerStore, "pastes");
@@ -219,7 +224,6 @@ export const Composer = memo(function Composer({
         .call<{ matches: FileMatch[] }>("files.search", {
           threadId: activeId,
           query: mentionQuery,
-          limit: MENTION_RESULTS,
         })
         .then((res) => {
           if (!stale) setMentionResults({ query: mentionQuery, matches: res.matches });
@@ -456,6 +460,7 @@ export const Composer = memo(function Composer({
       onDrop={onComposerDrop}
       hidden={hidden}
     >
+      <TaskDock tasks={tasks} />
       {btwList && <BtwPanel entries={btwList} onClose={onCloseBtw} />}
       {slashOpen && (
         <SlashMenu

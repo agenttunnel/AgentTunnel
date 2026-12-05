@@ -22,6 +22,18 @@ func TestOrchestratorPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
 	}
 }
 
+// The lead is told to prefer a subthread for separable work, and to keep work
+// that shares the plan's results as dispatched tasks.
+func TestOrchestratorPromptPrefersViableSubthreads(t *testing.T) {
+	role := contracts.Role{SystemPrompt: "SYS"}
+	with := BuildOrchestratorPrompt(OrchestratorPrompt{Role: role, UserMessage: "x", Subthreads: true})
+	for _, want := range []string{"prefer a subthread", "--depends-on it", "tool subthread --task"} {
+		if !strings.Contains(with, want) {
+			t.Fatalf("lead prompt missing %q:\n%s", want, with)
+		}
+	}
+}
+
 // Each thread's notebook is its own: a subthread running beside its parent must
 // not read the parent's notes, or write its own into them.
 func TestNotebooksArePerThread(t *testing.T) {
@@ -77,5 +89,19 @@ func TestSoloPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
 	}
 	if strings.Contains(without, "subthread") {
 		t.Fatalf("a solo thread that cannot start subthreads must not mention them:\n%s", without)
+	}
+}
+
+// Every thread shape is told to plan first: the solo prompt, the lead prompt and
+// the council facilitator all document the task-list tools the composer shows.
+func TestPlanStageIsPromptedForEveryThreadShape(t *testing.T) {
+	o := &Orchestrator{}
+	for name, prompt := range map[string]string{
+		"solo":        BuildSoloPrompt("", "x", nil, false),
+		"facilitator": o.councilFacilitatorPrompt(CouncilSpec{Topic: "q"}, nil),
+	} {
+		if !strings.Contains(prompt, "tool task-create --name") || !strings.Contains(prompt, "--depends-on") {
+			t.Errorf("%s prompt should document task-create with dependencies:\n%s", name, prompt)
+		}
 	}
 }

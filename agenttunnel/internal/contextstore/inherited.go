@@ -1,12 +1,14 @@
 package contextstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const guideSeed = `# Inherited context
@@ -86,19 +88,65 @@ func (c *InheritedContext) Render() (string, error) {
 	}
 	if log, err := os.ReadFile(filepath.Join(c.dir, "LOG.md")); err == nil {
 		b.WriteString("\n")
-		b.Write(log)
+		b.WriteString(tailLog(string(log)))
 	}
 	return b.String(), nil
 }
 
-// Record appends a learning to LOG.md.
+// Bounds on the agent-written learnings log. The guide and rules are written by
+// the user and stay whole; the log grows with every learning, so a prompt
+// carries only its newest part.
+const (
+	logRenderBudget = 8000
+	learningBytes   = 500
+)
+
+// tailLog keeps the log's newest lines within the budget, saying how many older
+// lines were left out. Lines that open the file (its heading) always stay.
+func tailLog(log string) string {
+	if len(log) <= logRenderBudget {
+		return log
+	}
+	lines := strings.SplitAfter(log, "\n")
+	head := 0
+	for head < len(lines) && (strings.TrimSpace(lines[head]) == "" || strings.HasPrefix(lines[head], "#")) {
+		head++
+	}
+	start, used := len(lines), 0
+	for start > head && used+len(lines[start-1]) <= logRenderBudget {
+		start--
+		used += len(lines[start])
+	}
+	var b strings.Builder
+	for _, l := range lines[:head] {
+		b.WriteString(l)
+	}
+	if omitted := start - head; omitted > 0 {
+		fmt.Fprintf(&b, "\n%d older lines omitted; the full log is LOG.md in the context folder.\n\n", omitted)
+	}
+	for _, l := range lines[start:] {
+		b.WriteString(l)
+	}
+	return b.String()
+}
+
+// Record appends a learning to LOG.md as one line, clipped so a single
+// learning cannot take over the log's prompt budget.
 func (c *InheritedContext) Record(learning string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.Ensure(); err != nil {
 		return err
 	}
-	line := "- " + strings.TrimSpace(learning) + " (" + c.clock().UTC().Format(time.RFC3339) + ")\n"
+	learning = strings.Join(strings.Fields(learning), " ")
+	if len(learning) > learningBytes {
+		n := learningBytes
+		for n > 0 && !utf8.RuneStart(learning[n]) {
+			n--
+		}
+		learning = learning[:n] + "…"
+	}
+	line := "- " + learning + " (" + c.clock().UTC().Format(time.RFC3339) + ")\n"
 	f, err := os.OpenFile(filepath.Join(c.dir, "LOG.md"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err

@@ -65,14 +65,21 @@ func TestFailedRunNotebookEntryCarriesMarker(t *testing.T) {
 	}
 }
 
-func TestLongResultIsClippedWithMarker(t *testing.T) {
-	script := `i=0; while [ $i -lt 600 ]; do printf '{"type":"text","text":"0123456789"}\n'; i=$((i+1)); done`
+// A long result keeps its opening and its ending: an executor's CHECKS/STATUS
+// verdict is its last line, and the clip must not be the thing that drops it.
+func TestLongResultKeepsHeadAndTailWithMarker(t *testing.T) {
+	script := `printf '{"type":"text","text":"HEAD-LINE "}\n'
+i=0; while [ $i -lt 600 ]; do printf '{"type":"text","text":"0123456789"}\n'; i=$((i+1)); done
+printf '{"type":"text","text":" STATUS: pass"}\n'`
 	r, eng, ctx := newHarness(t, script)
 	runBatch(t, r, []contracts.DispatchTask{{AgentID: "agent-l", Name: "long", Role: contracts.RoleExecutor, Task: "go"}})
 	state, _ := eng.State(ctx, "t1")
 	got := state.Shared["result_long"]
-	if !strings.Contains(got, "…[clipped, ") || !strings.HasSuffix(got, "read the full log with tool agent-logs]") {
-		t.Fatalf("result_long lacks the clip marker: %q", got[max(0, len(got)-120):])
+	if !strings.HasPrefix(got, "HEAD-LINE") || !strings.Contains(got, "STATUS: pass") {
+		t.Fatalf("result_long lost its head or its verdict: %q ... %q", got[:20], got[max(0, len(got)-160):])
+	}
+	if !strings.Contains(got, "bytes clipped") || !strings.HasSuffix(got, "read the full log with tool agent-logs]") {
+		t.Fatalf("result_long lacks the clip marker: %q", got[max(0, len(got)-160):])
 	}
 	if len(got) > resultNotebookBytes+200 {
 		t.Fatalf("result_long = %d bytes, want it clipped near %d", len(got), resultNotebookBytes)
@@ -85,8 +92,8 @@ func TestLaterPassCancelsDependentOfEarlierFailure(t *testing.T) {
 	runBatch(t, r, []contracts.DispatchTask{{AgentID: "agent-r", Name: "review", Role: contracts.RoleExecutor, Task: "review", DependsOn: []string{"impl"}}})
 	state, _ := eng.State(ctx, "t1")
 	got := state.Agents["agent-r"]
-	if got.Status != contracts.AgentCancelled || got.Reason != "unsatisfied dependencies" {
-		t.Fatalf("review = %s (%q), want cancelled: unsatisfied dependencies", got.Status, got.Reason)
+	if got.Status != contracts.AgentCancelled || got.Reason != "dependency impl failed" {
+		t.Fatalf("review = %s (%q), want cancelled: dependency impl failed", got.Status, got.Reason)
 	}
 }
 

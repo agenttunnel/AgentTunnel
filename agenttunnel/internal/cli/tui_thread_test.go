@@ -326,3 +326,34 @@ func TestTUIThreadSidebarShowsUsageAgentsAndRoles(t *testing.T) {
 		t.Error("narrow frame shows the sidebar")
 	}
 }
+
+// Enter on a half-typed /command takes the highlighted hint rather than
+// sending the fragment: an argument-less command runs, one that takes an
+// argument waits for it, and an exact name goes through untouched.
+func TestTUIThreadEnterCompletesPartialSlashCommand(t *testing.T) {
+	m := newTuiModel(time.Now())
+	m.screen = tuiScreenThread
+	m.thread = threadListRow{ID: "th_1"}
+	var sent []string
+	enter := func(line string) {
+		m.input.set(line)
+		tuiThreadKey(m, new(*turnTracker), tuiKey{Kind: keyEnter}, 20, func(s string) { sent = append(sent, s) })
+	}
+
+	enter("/hel")
+	if len(sent) != 1 || sent[0] != "/help" {
+		t.Fatalf("/hel sent %q, want /help", sent)
+	}
+	enter("/ren")
+	if len(sent) != 1 || m.input.string() != "/rename " {
+		t.Fatalf("/ren sent %q, composer %q; want it to wait for the title", sent, m.input.string())
+	}
+	enter("/btw")
+	if len(sent) != 2 || sent[1] != "/btw" {
+		t.Fatalf("exact /btw sent %q", sent)
+	}
+	enter("/nosuch")
+	if len(sent) != 3 || sent[2] != "/nosuch" {
+		t.Fatalf("unknown /nosuch sent %q, want it as text", sent)
+	}
+}

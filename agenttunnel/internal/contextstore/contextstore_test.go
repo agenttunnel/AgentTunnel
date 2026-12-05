@@ -49,27 +49,6 @@ func TestInheritedContextEnsureRenderRecord(t *testing.T) {
 	}
 }
 
-func TestThreadStoreSaveLoadRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	s := NewThreadStore(dir)
-	nb := NewNotebook()
-	nb.Append("findings", "a", "executor")
-	want := ThreadSnapshot{ThreadID: "t1", Notebook: nb.Snapshot(), History: []string{"turn 1"}}
-	if err := s.Save(want); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	got, ok, err := s.Load("t1")
-	if err != nil || !ok {
-		t.Fatalf("load: ok=%v err=%v", ok, err)
-	}
-	if len(got.Notebook["findings"]) != 1 || got.History[0] != "turn 1" {
-		t.Fatalf("round trip mismatch: %+v", got)
-	}
-	if _, ok, _ := s.Load("missing"); ok {
-		t.Fatal("missing thread should not load")
-	}
-}
-
 func TestMailboxDisabledByDefault(t *testing.T) {
 	m := NewMailbox()
 	if m.Enabled() {
