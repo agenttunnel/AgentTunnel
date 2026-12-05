@@ -4,7 +4,8 @@ package scripts
 // AGENTTUNNEL_BASE_URL points at file://, the install and app directories live
 // under t.TempDir, and the agenttunnel binary in the fake archive is a recorder
 // that logs its argv. Nothing here starts a daemon or touches launchctl,
-// systemctl, or schtasks: the recorder stands in for the real CLI.
+// systemctl, or schtasks: the recorder stands in for the real CLI, and a fake
+// launchctl first on PATH records the login-item calls.
 
 import (
 	"archive/tar"
@@ -24,6 +25,8 @@ type installEnv struct {
 	install string
 	app     string
 	log     string // argv log written by the recorder
+	stubs   string // PATH directory holding the fake launchctl
+	launchd string // argv log written by the fake launchctl
 }
 
 func newInstallEnv(t *testing.T) installEnv {
@@ -35,8 +38,16 @@ func newInstallEnv(t *testing.T) installEnv {
 		install: filepath.Join(root, "bin"),
 		app:     filepath.Join(root, "apps"),
 		log:     filepath.Join(root, "argv.log"),
+		stubs:   filepath.Join(root, "stubs"),
+		launchd: filepath.Join(root, "launchctl.log"),
 	}
-	if err := os.MkdirAll(e.release, 0o755); err != nil {
+	for _, dir := range []string{e.release, e.stubs} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchctl := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + e.launchd + "'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(e.stubs, "launchctl"), []byte(launchctl), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return e
@@ -95,9 +106,10 @@ func (e installEnv) writeRelease(t *testing.T, version string) {
 		body string
 		mode int64
 	}{
-		"atd":                 {"#!/bin/sh\necho atd " + version + "\n", 0o755},
-		"agenttunnel":         {e.recorderScript(), 0o755},
-		"agenttunnel-desktop": {"#!/bin/sh\necho desktop " + version + "\n", 0o755},
+		"atd":         {"#!/bin/sh\necho atd " + version + "\n", 0o755},
+		"agenttunnel": {e.recorderScript(), 0o755},
+		// --help names --background, as a desktop app with the launcher does.
+		"agenttunnel-desktop": {"#!/bin/sh\n[ \"$1\" = --help ] && echo 'usage: agenttunnel-desktop --background' >&2\necho desktop " + version + "\n", 0o755},
 	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -137,6 +149,8 @@ func (e installEnv) run(t *testing.T, extra []string, args ...string) (string, e
 	}
 	env = append(env,
 		"HOME="+filepath.Join(e.root, "home"),
+		"XDG_CONFIG_HOME="+filepath.Join(e.root, "home", ".config"),
+		"PATH="+e.stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AGENTTUNNEL_BASE_URL=file://"+e.release,
 		"AGENTTUNNEL_INSTALL_DIR="+e.install,
 		"AGENTTUNNEL_APP_DIR="+e.app,
@@ -293,6 +307,13 @@ func TestInstallSkipsServiceInAgentSession(t *testing.T) {
 	if !strings.Contains(out, "agent session") || !strings.Contains(out, "daemon install") {
 		t.Fatalf("skip is not explained with the manual command:\n%s", out)
 	}
+	// Adding the Option+T login item is the user's call too.
+	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
+		t.Fatalf("install added the login item inside an agent session: %v", err)
+	}
+	if got := e.launchctlLines(t); len(got) != 0 {
+		t.Fatalf("install called launchctl inside an agent session: %q", got)
+	}
 }
 
 func TestUninstallRemovesServiceBeforeBinaries(t *testing.T) {
@@ -357,4 +378,109 @@ func TestUninstallRemovesFilesFromCLIWithoutDaemonUninstall(t *testing.T) {
 			t.Fatalf("%s was not removed: %v", name, err)
 		}
 	}
+}
+
+// launcherItem is where install.sh puts the Option+T login item on this host.
+func (e installEnv) launcherItem() string {
+	home := filepath.Join(e.root, "home")
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "LaunchAgents", "com.agenttunnel.launcher.plist")
+	}
+	return filepath.Join(home, ".config", "autostart", "agenttunnel-launcher.desktop")
+}
+
+// launchctlLines returns the fake launchctl's log, one line per call.
+func (e installEnv) launchctlLines(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(e.launchd)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestInstallAddsLauncherLoginItem(t *testing.T) {
+	e := newInstallEnv(t)
+	e.writeRelease(t, "v1")
+
+	out, err := e.run(t, nil)
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(e.launcherItem())
+	if err != nil {
+		t.Fatalf("no login item: %v\n%s", err, out)
+	}
+	desktop := filepath.Join(e.install, "agenttunnel-desktop")
+	item := string(data)
+	if runtime.GOOS == "darwin" {
+		if !strings.Contains(item, "<string>"+desktop+"</string>") || !strings.Contains(item, "<string>--background</string>") {
+			t.Fatalf("LaunchAgent does not run %s --background:\n%s", desktop, item)
+		}
+		// Loaded right away, replacing any copy an earlier install left running.
+		got := e.launchctlLines(t)
+		uid := strings.TrimSpace(mustOutput(t, "id", "-u"))
+		want := []string{
+			"bootout gui/" + uid + "/com.agenttunnel.launcher",
+			"bootstrap gui/" + uid + " " + e.launcherItem(),
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("launchctl calls = %q, want %q", got, want)
+		}
+	} else if !strings.Contains(item, "Exec=\""+desktop+"\" --background") {
+		t.Fatalf("autostart entry does not run %s --background:\n%s", desktop, item)
+	}
+}
+
+func TestInstallWithNoLauncherSkipsLoginItem(t *testing.T) {
+	e := newInstallEnv(t)
+	e.writeRelease(t, "v1")
+
+	out, err := e.run(t, []string{"AGENTTUNNEL_NO_LAUNCHER=1"})
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
+		t.Fatalf("AGENTTUNNEL_NO_LAUNCHER=1 still wrote the login item: %v", err)
+	}
+	if got := e.launchctlLines(t); len(got) != 0 {
+		t.Fatalf("AGENTTUNNEL_NO_LAUNCHER=1 still called launchctl: %q", got)
+	}
+}
+
+func TestUninstallRemovesLauncherLoginItem(t *testing.T) {
+	e := newInstallEnv(t)
+	e.writeRelease(t, "v1")
+	if out, err := e.run(t, nil); err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	if err := os.Remove(e.launchd); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	out, err := e.run(t, nil, "--uninstall")
+	if err != nil {
+		t.Fatalf("uninstall failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
+		t.Fatalf("login item was not removed: %v", err)
+	}
+	if runtime.GOOS == "darwin" {
+		got := e.launchctlLines(t)
+		if len(got) != 1 || !strings.HasPrefix(got[0], "bootout gui/") {
+			t.Fatalf("launchctl calls = %q, want one bootout of the launcher", got)
+		}
+	}
+}
+
+func mustOutput(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command(name, args...).Output()
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return string(out)
 }

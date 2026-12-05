@@ -47,6 +47,7 @@ type Wire = ThreadState & {
   controlledBy?: string;
   model?: unknown;
   sharedOrder?: string[] | null;
+  sharedAuthors?: Record<string, string> | null;
   subthreads?: string[] | null;
 };
 
@@ -161,7 +162,15 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       return n;
     }
     case "thread.task-added":
-      n.tasks = [...(s.tasks ?? []), { name: str(p.name), title: str(p.title), status: "todo" }];
+      n.tasks = [
+        ...(s.tasks ?? []),
+        {
+          name: str(p.name),
+          title: str(p.title),
+          status: "todo",
+          ...(Array.isArray(p.dependsOn) && p.dependsOn.length > 0 ? { dependsOn: p.dependsOn as string[] } : {}),
+        },
+      ];
       return n;
     case "thread.task-status-changed":
       n.tasks = (s.tasks ?? []).map((t) => (t.name === p.name ? { ...t, status: str(p.status) } : t));
@@ -213,6 +222,13 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       n.agents = { ...s.agents, [id]: { ...prev, model: str(p.model) } };
       return n;
     }
+    case "agent.session-observed": {
+      const id = str(p.agentId);
+      const prev = s.agents?.[id];
+      if (!prev) return null;
+      n.agents = { ...s.agents, [id]: { ...prev, harnessSession: str(p.session) } };
+      return n;
+    }
     case "agent.usage-recorded": {
       const id = str(p.agentId);
       const usage = { ...zeroUsage, ...(p.usage as Partial<TokenUsage> | undefined) };
@@ -232,8 +248,17 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     }
     case "context.shared-set": {
       const key = str(p.key);
+      if (p.removed) {
+        const { [key]: _value, ...shared } = s.shared ?? {};
+        const { [key]: _author, ...authors } = s.sharedAuthors ?? {};
+        n.shared = shared;
+        n.sharedAuthors = authors;
+        n.sharedOrder = (s.sharedOrder ?? []).filter((k) => k !== key);
+        return n;
+      }
       if (!s.shared || !(key in s.shared)) n.sharedOrder = [...(s.sharedOrder ?? []), key];
       n.shared = { ...s.shared, [key]: str(p.value) };
+      n.sharedAuthors = { ...s.sharedAuthors, [key]: str(p.authorId) };
       return n;
     }
     case "mailbox.posted": {

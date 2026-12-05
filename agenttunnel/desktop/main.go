@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
@@ -50,7 +51,7 @@ func main() {
 	// agent-callable subcommand; a single directory argument opens a thread in
 	// that project (forwarded to the running app when there is one); anything
 	// else is a usage error — never boot a second window.
-	dir, thread := "", ""
+	dir, thread, background := "", "", false
 	if args := os.Args[1:]; len(args) > 0 {
 		switch {
 		case args[0] == "tool":
@@ -61,6 +62,8 @@ func main() {
 		case args[0] == "--version":
 			fmt.Println("agenttunnel-desktop", version)
 			os.Exit(0)
+		case len(args) == 1 && args[0] == "--background":
+			background = true
 		case len(args) == 1:
 			d, err := launchDirArg(args[0])
 			if err != nil {
@@ -89,8 +92,13 @@ func main() {
 
 	state := stateDir()
 	// An instance is already running: hand the request to it and stay out of
-	// the way — two daemons must never share one state directory.
-	if forwardToRunning(state, dir, thread) {
+	// the way — two daemons must never share one state directory. A background
+	// start has nothing to hand over; the running app already hosts the launcher.
+	if background {
+		if appRunning(state) {
+			return
+		}
+	} else if forwardToRunning(state, dir, thread) {
 		return
 	}
 
@@ -100,17 +108,17 @@ func main() {
 	// background) answers discovery. Attach to it: never start a second daemon
 	// and never touch its state files.
 	if target, ok := findDaemon(state); ok {
-		runAttached(state, target, dir, thread)
+		runAttached(state, target, dir, thread, background)
 		return
 	}
 
-	runOwned(ctx, cancel, state, dir, thread)
+	runOwned(ctx, cancel, state, dir, thread, background)
 }
 
 // runAttached shows a window against a daemon this process does not own. The
 // daemon (and its discovery files) belongs to whoever started it, so this path
 // writes nothing and removes nothing on the way out.
-func runAttached(state string, target daemonTarget, dir, thread string) {
+func runAttached(state string, target daemonTarget, dir, thread string, background bool) {
 	conn := shellConn{
 		wsURL:        target.wsURL,
 		httpURL:      target.httpURL,
@@ -121,14 +129,14 @@ func runAttached(state string, target daemonTarget, dir, thread string) {
 		attached:     true,
 	}
 	// Closing the window ends this shell; the external daemon keeps running.
-	app := newApp(conn, state, true, nil, clientprefs.FetchFunc(target.httpURL, target.token))
+	app := newApp(conn, state, background, nil, clientprefs.FetchFunc(target.httpURL, target.token))
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
 // runOwned starts the embedded daemon and shows a window onto it.
-func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread string) {
+func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread string, background bool) {
 	// Take the daemon lock and re-check for a live daemon under it: a service
 	// manager may have started atd since main's unlocked check. Attach then.
 	lock, target, attach, err := claimStart(ctx, state, startWait)
@@ -136,7 +144,7 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 		log.Fatalf("agenttunnel-desktop: wait for the daemon lock in %s: %v", state, err)
 	}
 	if attach {
-		runAttached(state, target, dir, thread)
+		runAttached(state, target, dir, thread, background)
 		return
 	}
 	defer lock.Release()
@@ -199,7 +207,7 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 		launchThread: thread,
 		host:         ln.Addr().String(),
 	}
-	app := newApp(conn, state, false, func(a *application.App) {
+	app := newApp(conn, state, background, func(a *application.App) {
 		windowClosed.Store(true)
 		if keepRunning.Load() {
 			// The daemon stays; drop this window's launch lock so a fresh
@@ -254,8 +262,10 @@ type shellConn struct {
 
 func (c shellConn) payload() map[string]any {
 	return map[string]any{
-		"wsUrl":        c.wsURL,
-		"httpUrl":      c.httpURL,
+		"wsUrl": c.wsURL,
+		// Empty: the page calls /attachments and /prefs on its own origin, and
+		// the window proxies them to the daemon (see clientAssets).
+		"httpUrl":      "",
 		"token":        c.token,
 		"launchDir":    c.launchDir,
 		"launchThread": c.launchThread,
@@ -267,32 +277,65 @@ func (c shellConn) payload() map[string]any {
 
 // clientAssets serves the embedded SPA. The index is seeded with the saved
 // client preferences before the app's scripts run, so the window opens with
-// the theme and layout chosen on any client. Every other asset is served by
-// Wails as before.
-func clientAssets(saved webui.PrefsFunc) http.Handler {
+// the theme and layout chosen on any client. The page's HTTP calls to
+// /attachments and /prefs are proxied to the daemon. Every other asset is
+// served by Wails as before.
+func clientAssets(daemonURL, token string, saved webui.PrefsFunc) http.Handler {
 	files := application.AssetFileServerFS(assets)
 	// `all:frontend/dist` guarantees the directory exists, so fs.Sub cannot fail.
 	spa, _ := fs.Sub(assets, "frontend/dist")
 	seeded := webui.HandlerFor(spa, saved)
+	daemon := daemonProxy(daemonURL, token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+		switch r.URL.Path {
+		case "/attachments", "/prefs":
+			daemon.ServeHTTP(w, r)
+		case "/", "/index.html":
 			seeded.ServeHTTP(w, r)
-			return
+		default:
+			files.ServeHTTP(w, r)
 		}
-		files.ServeHTTP(w, r)
 	})
 }
 
+// daemonProxy forwards the page's same-origin calls to the daemon and adds its
+// bearer. The window's page is not the daemon's origin, so a direct fetch would
+// need CORS, which the daemon does not serve; the web surface proxies these
+// same routes for the same reason.
+func daemonProxy(base, token string) http.Handler {
+	target, err := url.Parse(base)
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "daemon address is invalid", http.StatusBadGateway)
+		})
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	director := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		director(r)
+		r.Host = target.Host
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	return proxy
+}
+
 // newApp creates the window and wires the shell's capability events. A nil
-// onWindowClosing leaves the platform's close behavior alone (attached mode).
-// saved supplies the client preferences the page starts from.
-func newApp(conn shellConn, state string, terminateOnClose bool, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
+// onWindowClosing (attached mode) quits the shell with its window: the hidden
+// launcher overlay must not keep it alive. saved supplies the client
+// preferences the page starts from.
+//
+// background is the login-item start (`--background`): the main window starts
+// hidden and closing it only hides it, because this process is what answers
+// Option+T. Reopening the app or a forwarded open shows the window again; Cmd+Q
+// still quits.
+func newApp(conn shellConn, state string, background bool, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
 		Description: "Multi-agent coding workflow",
-		Assets:      application.AssetOptions{Handler: clientAssets(saved)},
+		Assets:      application.AssetOptions{Handler: clientAssets(conn.httpURL, conn.token, saved)},
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: terminateOnClose,
+			// An attached shell ends with its window; an owned daemon decides in onWindowClosing.
+			ApplicationShouldTerminateAfterLastWindowClosed: onWindowClosing == nil && !background,
 		},
 	})
 
@@ -308,9 +351,18 @@ func newApp(conn shellConn, state string, terminateOnClose bool, onWindowClosing
 			Backdrop:                application.MacBackdropTranslucent,
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
-		URL: "/",
+		URL:    "/",
+		Hidden: background,
 	})
-	if onWindowClosing != nil {
+	if background {
+		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			e.Cancel()
+			win.Hide()
+		})
+	} else {
+		if onWindowClosing == nil {
+			onWindowClosing = func(a *application.App) { go a.Quit() }
+		}
 		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
 			onWindowClosing(app)
 		})
@@ -318,6 +370,7 @@ func newApp(conn shellConn, state string, terminateOnClose bool, onWindowClosing
 
 	installShellEvents(app, conn, state)
 	installAttention(app)
+	installOverlay(app, win)
 	return app
 }
 
@@ -381,6 +434,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: agenttunnel-desktop            start the app")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop <dir>      open a thread in that project (creates the project if unknown)")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --thread <id>  show an existing thread")
+	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --background   start hidden; Option+T opens the launcher (the login item)")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop tool ...   agent-callable tool")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --version  print the release version")
 }

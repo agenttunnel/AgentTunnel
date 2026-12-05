@@ -17,9 +17,10 @@ const subthreadSender = contracts.AgentID("subthread")
 // startSubthread opens a new thread for unrelated work the parent's lead wants
 // kept in its own context, and runs the task as that thread's first turn. The
 // subthread is a thread of its own with its own orchestrator, filed under the
-// parent's project. The turn runs in the background; the parent's tool call
-// returns as soon as the subthread exists.
-func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.ThreadID, task string) (contracts.ThreadID, error) {
+// parent's project, or under projectID when the lead names another project.
+// The turn runs in the background; the parent's tool call returns as soon as
+// the subthread exists.
+func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.ThreadID, task, projectID string) (contracts.ThreadID, error) {
 	if d.orch == nil || d.runner == nil {
 		return "", errors.New("subthreads are unavailable")
 	}
@@ -33,13 +34,23 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 	if !st.Exists {
 		return "", fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, parent)
 	}
-	// The child shares the parent's worktree, so the parent's must be live first:
-	// re-cut if it vanished. If that cannot be done, no subthread is created.
-	if err := d.ensureWorktree(ctx, parent); err != nil {
-		return "", err
-	}
-	if st, err = d.engine.State(ctx, parent); err != nil {
-		return "", err
+	projectID = strings.TrimSpace(projectID)
+	foreign := projectID != "" && projectID != st.ProjectID
+	if foreign {
+		// Another project has nothing to share with the parent's checkout.
+		if _, err := d.projectPath(projectID); err != nil {
+			return "", fmt.Errorf("%w: %v", domain.ErrInvalidCommand, err)
+		}
+	} else {
+		// The child shares the parent's worktree, so the parent's must be live
+		// first: re-cut if it vanished. If that cannot be done, no subthread is
+		// created.
+		if err := d.ensureWorktree(ctx, parent, ""); err != nil {
+			return "", err
+		}
+		if st, err = d.engine.State(ctx, parent); err != nil {
+			return "", err
+		}
 	}
 
 	// The spawn is validated against the parent first, so a refused subthread
@@ -51,11 +62,19 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 	}); err != nil {
 		return "", err
 	}
-	if err := d.engine.Dispatch(ctx, contracts.Command{
+	create := contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
 		ProjectID: st.ProjectID, ParentThreadID: parent, Worktree: inheritWorktree(st.Worktree),
 		Owner: contracts.ThreadOwnerOrchestrator,
-	}); err != nil {
+	}
+	if foreign {
+		// A subthread in another project gets its own worktree there, so its
+		// agents never touch that project's checkout. A project that is not a
+		// repository runs on its path, as a top-level thread would.
+		create.ProjectID = projectID
+		create.Worktree = d.createWorktreeRef(ctx, projectID, subthreadTitle(task), child)
+	}
+	if err := d.engine.Dispatch(ctx, create); err != nil {
 		return "", err
 	}
 	// The first turn is what materializes the subthread in its own log.
@@ -80,7 +99,7 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 		defer stopReports()
 		// The same gate as a user turn: if the shared directory vanished since the
 		// spawn, the child re-follows the parent's live worktree before any agent runs.
-		runErr := d.ensureWorktree(turnCtx, child)
+		runErr := d.ensureWorktree(turnCtx, child, "")
 		if runErr == nil {
 			runErr = d.orch.RunTurn(turnCtx, child, task)
 		}
@@ -143,4 +162,14 @@ func (d *Dispatcher) reportSubthread(turnCtx context.Context, parent, child cont
 		ID: d.nextID(), Type: contracts.CmdMessageAppend, ThreadID: parent,
 		Message: &contracts.MessageSent{MessageID: d.nextID(), Author: string(subthreadSender), Text: body},
 	})
+}
+
+// subthreadTitle names a cross-project subthread's worktree branch after the
+// first words of its task.
+func subthreadTitle(task string) string {
+	words := strings.Fields(task)
+	if len(words) > 6 {
+		words = words[:6]
+	}
+	return strings.Join(words, " ")
 }

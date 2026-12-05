@@ -15,6 +15,7 @@ import type { Rpc } from "../lib/rpc";
 import { createStore, useStoreField, type SetState } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, type ThemeId } from "../lib/themes";
+import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { BrowserNotifyToggle } from "./BrowserNotifyToggle";
 import { Dropdown, type DropdownOption } from "./Dropdown";
@@ -94,7 +95,7 @@ export const SettingsSheet = memo(function SettingsSheet({
   refreshModels: (harness: string) => Promise<void>;
   addModel: (harness: string, model: string) => Promise<void>;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
-  persistRole: (row: RoleConfigView) => Promise<void>;
+  persistRole: (row: RoleConfigView, prev?: RoleConfigView) => Promise<void>;
 }) {
   const workdirInput = useStoreField(settingsForm, "workdir");
   const approvedByHarness = useStoreField(settingsForm, "approvedByHarness");
@@ -253,6 +254,7 @@ export const SettingsSheet = memo(function SettingsSheet({
               ))}
             </div>
           </section>
+          <MinimalSection />
           <section className="set-section">
             <h4>New thread defaults</h4>
             <p className="hint">
@@ -484,7 +486,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                       // A thinking level belongs to one harness; a new harness starts at its default.
                       const row = { ...r, harness: v, variant: "" };
                       updateRole(r.id, { harness: v, variant: "" });
-                      persistRole(row).catch(() => undefined);
+                      persistRole(row, r).catch(() => undefined);
                       refreshModels(v).catch(() => undefined);
                     }}
                   />
@@ -502,14 +504,14 @@ export const SettingsSheet = memo(function SettingsSheet({
                         .then(() => {
                           const row = { ...r, model: m };
                           updateRole(r.id, { model: m });
-                          persistRole(row).catch(() => undefined);
+                          persistRole(row, r).catch(() => undefined);
                         })
                         .catch(() => undefined);
                     }}
                     onChange={(v) => {
                       const row = { ...r, model: v };
                       updateRole(r.id, { model: v });
-                      persistRole(row).catch(() => undefined);
+                      persistRole(row, r).catch(() => undefined);
                     }}
                   />
                   <ThinkingPicker
@@ -518,7 +520,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                     onChange={(v) => {
                       const row = { ...r, variant: v };
                       updateRole(r.id, { variant: v });
-                      persistRole(row).catch(() => undefined);
+                      persistRole(row, r).catch(() => undefined);
                     }}
                   />
                 </div>
@@ -539,3 +541,51 @@ export const SettingsSheet = memo(function SettingsSheet({
     </div>
   );
 });
+
+/** The minimal-mode switch and, while it is on, the modules it can bring back. */
+function MinimalSection() {
+  const minimal = useMinimal();
+  let group = "";
+  return (
+    <section className="set-section">
+      <h4>Minimal mode</h4>
+      <p className="hint">
+        Keep only the thread list, the chat, and the composer. Turn modules back on as you need
+        them; anything you open on purpose still shows.
+      </p>
+      <div
+        className={`toggle ${minimal.on ? "on" : ""}`}
+        {...switchProps(minimal.on, () => setMinimal(!minimal.on))}
+      >
+        <span className="sw" /> Minimal mode
+      </div>
+      {minimal.on && (
+        <div className="minimal-modules">
+          {MINIMAL_MODULES.map((m) => {
+            const head = m.group !== group ? m.group : null;
+            group = m.group;
+            const enabled = minimal.modules.includes(m.id);
+            return (
+              <div key={m.id}>
+                {head && <div className="minimal-group">{head}</div>}
+                <div className="minimal-module">
+                  <span className="mm-text">
+                    <span className="mm-label">{m.label}</span>
+                    <span className="mm-note">{m.note}</span>
+                  </span>
+                  <div
+                    className={`toggle ${enabled ? "on" : ""}`}
+                    {...switchProps(enabled, () => setMinimalModule(m.id, !enabled))}
+                    aria-label={`${enabled ? "Hide" : "Show"} ${m.label}`}
+                  >
+                    <span className="sw" />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -238,5 +238,9 @@ func (o *Orchestrator) councilFacilitatorPrompt(spec CouncilSpec, positions map[
 	sb.WriteString("\n\nProduce the outcome: state the council's recommendation, note any dissent and who " +
 		"holds it, and give 2-4 concrete next steps. Pick the strongest recommendation the positions support " +
 		"rather than averaging them; do not invent agreement that is not there. Around 300 words.")
+	sb.WriteString("\n\n## Plan stage\n")
+	sb.WriteString("Record those next steps as the thread's task list before you write the outcome, so the user can track them. " +
+		"Use --depends-on for steps that must wait on another, and leave every task todo: the council plans, it does not do the work.\n\n" +
+		"  \"$AT_TOOL\" tool task-create --name <short-name> --task \"<task title>\" [--depends-on <name>,<name>]")
 	return sb.String()
 }

@@ -21,8 +21,9 @@ curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/i
 The installer:
 
 - puts `AgentTunnel.app` in `~/Applications` (macOS),
-- puts `atd`, `agenttunnel`, and `agenttunnel-desktop` in `~/.local/bin`, and
-- registers `atd` as an always-on service (launchd, `systemd --user`, or Task Scheduler) so the daemon runs from login.
+- puts `atd`, `agenttunnel`, and `agenttunnel-desktop` in `~/.local/bin`,
+- registers `atd` as an always-on service (launchd, `systemd --user`, or Task Scheduler) so the daemon runs from login, and
+- adds a login item that starts the desktop app hidden, so the [⌥T launcher](desktop-app.html) works from any app (macOS: started right away; Linux: from the next login).
 
 Make sure `~/.local/bin` is on your `PATH`.
 
@@ -31,9 +32,12 @@ Make sure `~/.local/bin` is on your `PATH`.
 | Variable | Effect |
 | --- | --- |
 | `AGENTTUNNEL_NO_SERVICE=1` | skip the always-on service |
+| `AGENTTUNNEL_NO_LAUNCHER=1` | skip the login item that keeps ⌥T available |
 | `AGENTTUNNEL_INSTALL_DIR` | install the binaries somewhere other than `~/.local/bin` |
 | `AGENTTUNNEL_APP_DIR` | install the app somewhere other than `~/Applications` |
 | `AGENTTUNNEL_VERSION=vX.Y.Z` | pin a release. Use `main-<sha>` for a prerelease. |
+
+Re-running the installer restarts the login item on the new app. Quitting the app with ⌘Q keeps it quit until the next login.
 
 ## Linux desktop dependencies
 
@@ -60,4 +64,4 @@ go build ./...
 
 ## Uninstall
 
-Run the installer with `--uninstall`. Your threads and settings in `~/.agenttunnel` are kept. See [Configuration](configuration.html) for what that directory holds.
+Run the installer with `--uninstall`. It stops and removes the always-on service and the login item, then removes the app and commands. Your threads and settings in `~/.agenttunnel` are kept. See [Configuration](configuration.html) for what that directory holds.

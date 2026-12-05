@@ -1,13 +1,13 @@
-/* Responsive shell: how the three panes (sidebar / thread / aside) fold as the
- * window narrows. style.css lays out the docked desktop shell; this file only
- * changes it below a breakpoint, so wide windows render exactly as before.
+/* Responsive shell: how the sidebar folds as the window narrows. The thread
+ * pane also hosts the detail panels as tabs. style.css lays out the docked
+ * desktop shell; this file only changes it below a breakpoint, so wide windows
+ * render exactly as before.
  *
- *   >= 1100px  sidebar, thread and aside all dock (resizable).
- *   768-1099   the aside becomes a slide-over drawer from the right.
- *   < 768      both side panels are drawers; the thread fills the window.
+ *   >= 768px   sidebar and thread dock (sidebar resizable).
+ *   < 768      the sidebar is a drawer; the thread fills the window.
  *
- * The drawer breakpoints are mirrored in src/lib/useDrawers.ts. Drawers move
- * with transform only and keep their DOM mounted, so opening one never
+ * The drawer breakpoint is mirrored in src/lib/useDrawers.ts. The drawer moves
+ * with transform only and keeps its DOM mounted, so opening it never
  * re-renders or re-lays-out the thread. */
 
 /* The web UI has no macOS traffic lights to clear. */
@@ -53,7 +53,6 @@
 /* A drawer is a fixed panel parked off-screen. visibility drops it from the tab
  * order and the accessibility tree while closed; the delayed visibility
  * transition lets the slide-out finish before it hides. */
-.app.as-drawer:not(.compact) > .col.aside,
 .app.sb-drawer:not(.compact) > .col.sidebar {
   position: fixed;
   top: 0;
@@ -70,13 +69,6 @@
     transform var(--dur-slow) var(--ease-out),
     visibility 0s linear var(--dur-slow);
 }
-.app.as-drawer:not(.compact) > .col.aside {
-  right: 0;
-  width: min(var(--aside-w, 360px), 420px, 92vw);
-  padding-right: env(safe-area-inset-right);
-  border-left: 1px solid var(--border);
-  transform: translateX(100%);
-}
 .app.sb-drawer:not(.compact) > .col.sidebar {
   left: 0;
   width: min(320px, 86vw);
@@ -84,7 +76,6 @@
   border-right: 1px solid var(--border);
   transform: translateX(-100%);
 }
-.app.as-drawer.drawer-open-aside:not(.compact) > .col.aside,
 .app.sb-drawer.drawer-open-sidebar:not(.compact) > .col.sidebar {
   visibility: visible;
   transform: none;
@@ -93,22 +84,24 @@
 /* No ring on the whole column: a drawer focuses its panel programmatically
    after a keyboard shortcut, which matches :focus-visible and would box the
    full column. The controls inside keep their own focus rings. */
-.app > .col.aside:focus,
 .app > .col.sidebar:focus {
   outline: none;
 }
 
-/* --- tablet: the aside slides over --------------------------------------- */
+/* The thread's tab strip (view tabs plus open detail panels) scrolls when it
+ * runs out of room, while the header's toggles keep their size. */
+.chat-head .tabs {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chat-head .tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* --- tablet ----------------------------------------------------------------- */
 @media (max-width: 1099px) {
-  .app.as-drawer:not(.compact) {
-    grid-template-columns: var(--sb-track) 6px minmax(0, 1fr);
-  }
-  .app.as-drawer:not(.compact) > .split-right {
-    display: none;
-  }
-  .app.as-drawer:not(.compact) .drawer-toggle-right {
-    display: inline-flex;
-  }
   /* The titlebar keeps only the update chip and the connection dot on a phone. */
   .update-chip {
     max-width: 30vw;
@@ -117,18 +110,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  /* The view tabs give way first: they scroll under a fade, while the
-   * header's toggles and the drawer button keep their size. */
+  /* On a tablet the scrolling strip fades out at its edge. */
   .chat-head .tabs {
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
     mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-  }
-  .chat-head .tabs::-webkit-scrollbar {
-    display: none;
   }
   .chat-head .toggles > * {
     white-space: nowrap;
@@ -281,11 +265,130 @@
   }
 }
 
-/* --- very wide: the composer keeps a readable measure ---------------------- */
-/* Messages hold a 900px column; on a 2K+ window the composer would otherwise
- * stretch two thousand pixels. It stays centered at a comfortable width. */
-@media (min-width: 1600px) {
-  .composer {
-    padding-inline: max(20px, calc((100% - 1100px) / 2));
-  }
+/* --- split panes -------------------------------------------------------- */
+/* The thread view is one stable container; each pane is an absolutely placed
+ * cell (lib/panes paneRects). A cell is the column the single view used to be,
+ * so a lone pane lays out exactly as before. */
+.pane-root {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.pane-cell {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Only a split view needs opaque cells and dividers; a lone pane is unchanged. */
+.pane-root.split .pane-cell {
+  background: var(--bg);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+.pane-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+.pane-bar.on {
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane-x {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.pane-x:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+/* The drop zone: the half of the pane the drop would split off. */
+.pane-drop {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent-line);
+}
+.pane-drop.left { left: 0; top: 0; bottom: 0; width: 50%; }
+.pane-drop.right { right: 0; top: 0; bottom: 0; width: 50%; }
+.pane-drop.top { left: 0; right: 0; top: 0; height: 50%; }
+.pane-drop.bottom { left: 0; right: 0; bottom: 0; height: 50%; }
+
+/* A companion pane: a thread's messages, read live, with no composer. */
+.pane-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pane-msg {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--dim);
+}
+.pane-msg.user {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--hover);
+  color: var(--text);
+}
+.pane-msg.shell pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  color: var(--faint);
+}
+.pane-author {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  margin-bottom: 2px;
+}
+.pane-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+
+/* The rule between view tabs and detail-panel tabs in the thread's tab strip. */
+.tabs-sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--sp-2);
+  background: var(--border);
 }

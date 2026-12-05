@@ -15,6 +15,25 @@ Its window has three areas:
 Panels resize by dragging their edge. `Ctrl+S` (`Cmd+S` on macOS) toggles compact
 mode on a thread; `/compact` hides the side panes and top bar too.
 
+## Launcher
+
+Press **⌥T** (`Alt+T` off macOS) from any app to open a Raycast-style launcher
+over whatever you are doing. It is a floating panel, so it opens over the
+current app and closes when it loses focus.
+
+- Type a prompt to start a thread in the project you used last; other projects
+  are listed below it. Or type to find an existing thread.
+- With nothing typed, threads are ordered by urgency: **needs you**, then
+  **done**, then **working**.
+- Inside a thread you can read the latest reply, answer an agent's questions,
+  reply, steer a running turn, stop it (`Cmd+.`), or open the thread in the main
+  window (`Cmd+O` / `Cmd+Enter`).
+
+The launcher is a normal client, so it shows the same threads as the window,
+whether the app runs its own daemon or attaches to one (for example a headless
+`atd`). The installer adds a login item that starts the app hidden so ⌥T works
+without the window; see [Install](install.html).
+
 ## Thread tabs
 
 Switch tabs with `Alt`+digit (`Option`+digit on macOS):
@@ -153,9 +172,10 @@ cleared when the window reloads.
 
 ## Appearance and notifications
 
-Settings → **Appearance** offers five themes: **Warp** (the default), **T3
-Chat**, **Nord**, **Rosé Pine**, and **Solarized Light**. The theme applies to
-the whole app and is saved per viewer.
+Settings → **Appearance** offers ten themes: **Warp** (the default), **Matte
+Black**, **T3 Chat**, **Nord**, **Rosé Pine**, **Tokyo Night**, **Gruvbox
+Dark**, **Dracula**, **Solarized Light**, and **Catppuccin Latte**. The theme
+applies to the whole app and is saved per viewer.
 
 Solo threads take an identity color derived from their id, so the same thread
 keeps its color across restarts and clients. Graph nodes and agent avatars use

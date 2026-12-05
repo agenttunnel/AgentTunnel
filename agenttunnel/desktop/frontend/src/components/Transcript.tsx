@@ -24,7 +24,7 @@ function isFailedBlock(m: Message): boolean {
 
 /** The lead's own reply: the turn's answer, set as prose rather than a log row. */
 function isAnswer(m: Message): boolean {
-  return m.author === "orchestrator" || m.author === "solo";
+  return m.author === "orchestrator" || m.author === "solo" || m.author === "plan";
 }
 
 /** Turns a flat message list into turns: each user message opens one block. */
@@ -108,6 +108,7 @@ const ROLE_LABEL: Record<string, string> = {
   subthread: "Subthread",
   status: "Status",
   solo: "Solo",
+  plan: "Plan",
 };
 
 /** Long non-answer blocks (shell output, pasted prompts, status dumps) start

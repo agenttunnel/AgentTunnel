@@ -74,6 +74,11 @@ curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/i
 and `agenttunnel-desktop` (the desktop client) to `~/.local/bin`. Add that directory to `PATH` if it is
 not there already.
 
+The installer also adds a login item that starts the desktop app hidden, so the
+**⌥T launcher** (`Alt+T` off macOS) opens from any app. It is a LaunchAgent on
+macOS, started right away, and an XDG autostart entry on Linux, effective from
+the next login. Skip it with `AGENTTUNNEL_NO_LAUNCHER=1`.
+
 Install somewhere else, pin a release, or choose where the macOS app lands:
 
 ```bash
@@ -130,6 +135,10 @@ Then `agenttunnel-desktop` starts the app from anywhere. Opening a project:
 ```bash
 agenttunnel-desktop ~/code/my-project    # new thread in that project
 ```
+
+`agenttunnel-desktop --background` starts with the window hidden: the process
+answers ⌥T and serves the daemon until you quit it. That is what the installer's
+login item runs.
 
 An unknown directory becomes a new project (named after the directory); a known
 one (including through a symlink) reuses its existing project. If the app is
@@ -217,6 +226,25 @@ Agents coordinate beyond the turn loop:
   that command waits; a turn that ends or a daemon that restarts closes it.
 - **Council** — `thread.council.start` runs a set of roles through parallel
   rounds of debate and synthesizes an outcome.
+- **Plan threads** — `thread.setPlan` turns a thread into a planning thread:
+  its turns draft a plan and change nothing. One planner is a solo plan; two to
+  four planners on different models draft independently, each from its own
+  angle, and the first merges the drafts into one plan that records where they
+  differed. The plan (goal, findings, approach, numbered steps with
+  verification, risks, open questions with recommended answers, out of scope)
+  is kept in shared context as `plan`, and the next turn revises it instead of
+  starting over. Planners are confined to read-only git; turn plan mode off and
+  ask for the build in the same thread, and the plan comes along in the history.
+  Each plan carries an Architecture section of mermaid diagrams (components,
+  flows, data, states); the desktop's Design tab redraws them by hand
+  (`plan.save`) or hands a change to the planner.
+- **Pipeline** — plan → build → review as linked threads (`pipelineFrom`).
+  `pipeline.advance` hands a stage's output forward: a plan starts a build
+  thread that implements it, a build starts a review that reads the build's own
+  checkout (committed or not). Once the next stage exists it gets a new turn
+  instead: a revised plan updates the build, a changed build earns another
+  review pass. `pipeline.return` sends text back a stage, such as a review
+  finding to the build that made the branch.
 
 ## Where features live
 
@@ -257,16 +285,24 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   `thread.runCommand`, `thread.council.start`.
 - **Thread runtime**: `thread.setAutoMode`, `thread.setAutoApprovedModels`,
   `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-  `thread.setSolo`, `thread.setRoleRuntime`, `thread.setStatusPeriod`.
+  `thread.setSolo`, `thread.setPlan`, `thread.setRoleRuntime`,
+  `thread.setStatusPeriod`.
 - **Scheduling**: `thread.schedule`, `thread.unschedule`.
 - **Checkpoints**: `thread.checkpoints`, `thread.checkpoint.diff`,
   `thread.rewind`.
 - **Agents and usage**: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`,
   `usage.limits`, `stats.harnesses`, `stats.teams`, `stats.models`.
 - **Review**: `review.diff`, `review.comment`, `review.submit` (sends pending
-  comments as a turn). **Questions**: `question.answer`, `question.dismiss`.
-- **Context**: `context.inherited.get`, `context.inherited.save`,
-  `context.inherited.rule.save`, `context.inherited.rule.delete`.
+  comments as a turn), plus review mode (`review.open` fetches a pull or merge
+  request link into a worktree, `review.branch` diffs the branch against its
+  base, `review.fix` hands an issue to a subthread or a new thread cut from the
+  reviewed branch). **Questions**: `question.answer`, `question.dismiss`.
+- **Pipeline**: `pipeline.advance`, `pipeline.return`, `plan.save`.
+- **Context**: `context.save`, `context.inherited.get`, `context.inherited.save`,
+  `context.inherited.rule.save`, `context.inherited.rule.delete`. A thread's
+  shared notebook: `thread.context.get`, `thread.context.entry.save`,
+  `thread.context.entry.delete`; agents save titled cards with
+  `tool context --name <title> --text <text>`.
 - **Files**: `files.tree`, `files.search`, `files.read`, `markdown.read`,
   `fs.list`, `fs.read`, `fs.write`, `fs.browse`.
 - **Projects and worktrees**: `project.list`, `project.create`,

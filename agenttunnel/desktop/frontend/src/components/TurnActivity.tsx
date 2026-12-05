@@ -76,7 +76,20 @@ function useThrottledAnnouncement(text: string, everyMs = 4000): string {
   return said;
 }
 
-export type TurnActivityProps = {
+/** True while the lead's reply streams into the transcript. Re-renders its
+ * caller only when that flips, not on every chunk. */
+export function useReplyStreaming(reply: ReplySource | null): boolean {
+  return useSyncExternalStore(
+    liveLogStore.subscribe,
+    useCallback(
+      () => (reply ? streamingReply(liveLogStore.get().lines, reply.leads, reply.since) !== null : false),
+      [reply],
+    ),
+  );
+}
+
+/** The running turn, as the plan dock shows it. App memoizes it. */
+export type TurnState = {
   /** Running lead agent ids joined by \u001f: whose log lines are "the lead". */
   leads: string;
   /** Turn start (ms): lines before it belong to an earlier turn. */
@@ -85,39 +98,26 @@ export type TurnActivityProps = {
   helpers: number;
   /** Pending questions waiting on the user. */
   waiting: number;
-  logsOpen: boolean;
-  onToggleLogs: () => void;
-  onStop: () => void;
-  onJumpToQuestion: () => void;
-  onLines: () => void;
-  /** The open thread, so the log can narrow to the agent selected in the tree. */
-  threadId?: string | null;
-  agents: Agents;
-  reply: ReplySource | null;
+  logOpen: boolean;
 };
 
 /**
- * The running turn's status line and its Working log. The line says what the
- * lead is doing now, with an elapsed timer and one indicator; it unmounts the
- * moment no agent runs. It reads the live log through narrow selectors, so a
- * streamed chunk re-renders it only when the status itself changes. The log
- * starts collapsed once the reply streams into the transcript, unless the
- * user opens it for this turn. Mount it keyed by turn so that choice resets.
+ * The running turn's status: what the lead is doing now, an elapsed timer,
+ * and the Working log toggle. It lives in the plan dock on the composer, so
+ * the turn's status and its plan are one place to watch. It reads the live
+ * log through a narrow selector, so a streamed chunk re-renders it only when
+ * the status itself changes. Stop is the composer's stop button.
  */
-export const TurnActivity = memo(function TurnActivity({
-  leads,
-  since,
-  helpers,
-  waiting,
-  logsOpen,
-  onToggleLogs,
-  onStop,
+export const TurnStatus = memo(function TurnStatus({
+  turn,
+  onToggleLog,
   onJumpToQuestion,
-  onLines,
-  threadId,
-  agents,
-  reply,
-}: TurnActivityProps) {
+}: {
+  turn: TurnState;
+  onToggleLog: () => void;
+  onJumpToQuestion: () => void;
+}) {
+  const { leads, since, helpers, waiting, logOpen } = turn;
   const leadSet = useRef<{ key: string; set: Set<string> }>({ key: "", set: new Set() });
   if (leadSet.current.key !== leads) leadSet.current = { key: leads, set: new Set(leads ? leads.split("\u001f") : []) };
   const set = leadSet.current.set;
@@ -130,19 +130,6 @@ export const TurnActivity = memo(function TurnActivity({
     }, [set, since]),
   );
   const [kind, detail] = statusKey.split("\u001f") as [LeadStatus["kind"], string];
-  const streaming = useSyncExternalStore(
-    liveLogStore.subscribe,
-    useCallback(
-      () => (reply ? streamingReply(liveLogStore.get().lines, reply.leads, reply.since) !== null : false),
-      [reply],
-    ),
-  );
-  const [manual, setManual] = useState<boolean | null>(null);
-  const open = manual ?? (logsOpen && !streaming);
-  const toggle = () => {
-    setManual(!open);
-    if (!open !== logsOpen) onToggleLogs();
-  };
 
   const label =
     waiting > 0
@@ -151,50 +138,53 @@ export const TurnActivity = memo(function TurnActivity({
   const announced = useThrottledAnnouncement(label);
 
   return (
-    <div className={`activity agents${open ? "" : " collapsed"}${waiting > 0 ? " waiting" : ""}`}>
-      <div className="act-head">
-        <span className="act-led" aria-hidden="true" />
-        <span className="act-label">
-          <span className="act-kind">{label}</span>
-          {waiting === 0 && detail && (
-            <code className="act-detail" title={detail}>
-              {clip(detail, 80)}
-            </code>
-          )}
-          {helpers > 0 && (
-            <span className="act-helpers">
-              · {helpers} {helpers === 1 ? "agent" : "agents"} working
-            </span>
-          )}
-        </span>
-        <span className="visually-hidden" role="status" aria-live="polite">
-          {announced}
-        </span>
-        {waiting > 0 && (
-          <button type="button" className="act-answer" onClick={onJumpToQuestion}>
-            Answer
-          </button>
+    <div className={`act-head${waiting > 0 ? " waiting" : ""}`}>
+      <span className="act-led" aria-hidden="true" />
+      <span className="act-label">
+        <span className="act-kind">{label}</span>
+        {waiting === 0 && detail && (
+          <code className="act-detail" title={detail}>
+            {clip(detail, 80)}
+          </code>
         )}
-        <Elapsed since={since} />
-        <button
-          type="button"
-          className="act-toggle"
-          onClick={toggle}
-          aria-expanded={open}
-          title={open ? "Hide the working log" : "Show the working log"}
-        >
-          {open ? "▾" : "▸"} Log
+        {helpers > 0 && (
+          <span className="act-helpers">
+            · {helpers} {helpers === 1 ? "agent" : "agents"} working
+          </span>
+        )}
+      </span>
+      <span className="visually-hidden" role="status" aria-live="polite">
+        {announced}
+      </span>
+      {waiting > 0 && (
+        <button type="button" className="act-answer" onClick={onJumpToQuestion}>
+          Answer
         </button>
-        <button
-          type="button"
-          className="stop-btn"
-          onClick={onStop}
-          title="Stop this turn — running agents are cancelled"
-        >
-          Stop
-        </button>
-      </div>
-      {open && <LiveLog onLines={onLines} agents={agents} reply={reply} threadId={threadId} />}
+      )}
+      <Elapsed since={since} />
+      <button
+        type="button"
+        className="act-toggle"
+        onClick={onToggleLog}
+        aria-expanded={logOpen}
+        title={logOpen ? "Hide the working log" : "Show the working log"}
+      >
+        {logOpen ? "▾" : "▸"} Log
+      </button>
+    </div>
+  );
+});
+
+/** The running turn's Working log, in the transcript under the reply. */
+export const TurnLog = memo(function TurnLog(props: {
+  onLines: () => void;
+  threadId?: string | null;
+  agents: Agents;
+  reply: ReplySource | null;
+}) {
+  return (
+    <div className="activity agents">
+      <LiveLog {...props} />
     </div>
   );
 });

@@ -60,10 +60,11 @@
     transform: rotate(360deg);
   }
 }
+/* Reduced motion stops the spin but keeps the open arc, so a running agent
+   still reads as in progress rather than as a plain disc. */
 @media (prefers-reduced-motion: reduce) {
   .ag-glyph.ag-running {
     animation: none;
-    border-color: var(--warn);
   }
 }
 
@@ -348,6 +349,12 @@ button.team-progress:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ad-resume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
 }
 .ad-summary {
   display: flex;
@@ -651,4 +658,242 @@ button.team-progress:hover {
 .graph-depends.dim,
 .graph-pair.dim {
   opacity: 0.25;
+}
+
+/* --- context composer ----------------------------------------------------
+ * Fixed geometry: the sizes below must match G in lib/contextCompose.ts, which
+ * draws the edges by arithmetic. */
+.cx {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.cx-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.cx-count {
+  font-weight: 600;
+}
+.cx-hint {
+  flex: 1;
+  color: var(--faint);
+  font-size: 12px;
+}
+.cx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.cx-canvas {
+  position: relative;
+}
+.cx-edges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.cx-edge {
+  fill: none;
+  stroke: hsl(var(--hue) 55% 60% / 0.35);
+  stroke-width: 1.5;
+}
+.cx-edge.compose {
+  stroke-dasharray: 4 3;
+}
+.cx-edge.compose.on {
+  stroke: hsl(var(--hue) 65% 62%);
+  stroke-dasharray: none;
+  stroke-width: 2;
+}
+.cx-owner,
+.cx-card,
+.cx-group,
+.cx-new {
+  position: absolute;
+  box-sizing: border-box;
+}
+.cx-owner {
+  width: 168px;
+  height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid hsl(var(--hue) 55% 60% / 0.55);
+}
+.cx-owner.lead {
+  border-color: var(--agent-line);
+}
+.cx-owner-name,
+.cx-card-title,
+.cx-chip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-owner-name {
+  font-weight: 600;
+}
+.cx-owner-sub {
+  font-size: 11px;
+  color: var(--faint);
+}
+.cx-card {
+  width: 268px;
+  height: 92px;
+  padding: 8px 10px 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-left: 3px solid hsl(var(--hue) 55% 60%);
+  cursor: grab;
+  user-select: none;
+}
+.cx-card:hover,
+.cx-card:focus-visible {
+  border-color: var(--border-strong);
+  border-left-color: hsl(var(--hue) 55% 60%);
+}
+.cx-card.in-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  border-left-color: hsl(var(--hue) 55% 60%);
+}
+.cx-card-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.cx-card-text {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  font-size: 12px;
+  color: var(--dim);
+}
+.cx-card-owner {
+  font-size: 11px;
+  color: hsl(var(--hue) 55% 60%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-group {
+  width: 268px;
+  padding: 0 8px 8px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+}
+.cx-group.active {
+  border-color: var(--accent-line);
+}
+.cx-group.over,
+.cx-new.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cx-group-head {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cx-group-head input {
+  flex: 1;
+  min-width: 0;
+}
+.cx-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+}
+.cx-chip,
+.cx-chip-empty {
+  height: 28px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.cx-chip {
+  background: var(--surface-2);
+  border-left: 3px solid hsl(var(--hue) 55% 60%);
+}
+.cx-chip-title {
+  flex: 1;
+  min-width: 0;
+}
+.cx-chip-empty {
+  color: var(--faint);
+  border: 1px dashed var(--border-strong);
+}
+.cx-x {
+  padding: 0 6px;
+  line-height: 1;
+  background: none;
+  border: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.cx-x:hover {
+  color: var(--text);
+}
+.cx-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  color: var(--faint);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cx-new:hover,
+.cx-new:focus-visible {
+  color: var(--text);
+}
+.cx-empty {
+  padding: 32px 24px;
+  color: var(--dim);
+  max-width: 560px;
+}
+.cx-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.cx-switch {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+}
+.cx-switch button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+/* --- Review tab live panel ---------------------------------------------- */
+/* The team rows scroll on their own so a big team never pushes the diff out of reach. */
+.review-live-team {
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-soft);
 }

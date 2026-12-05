@@ -11,8 +11,8 @@ type ThreadImageProps = {
 
 /**
  * ThreadImage renders one image attached to a message: the bytes are fetched
- * over HTTP into a blob objectURL (revoked on unmount), shown as a fixed-width
- * thumbnail that opens full size on click. No image bytes ever enter React
+ * over HTTP into a blob objectURL (revoked on unmount), shown uncropped at a
+ * fixed height with its pixel size, and opens full size on click. No image bytes ever enter React
  * state — only the objectURL string.
  */
 export const ThreadImage = memo(function ThreadImage({
@@ -54,6 +54,7 @@ export const ThreadImage = memo(function ThreadImage({
     return () => window.removeEventListener("keydown", onKey);
   }, [full]);
 
+  const size = image.width && image.height ? `${image.width}×${image.height}` : "";
   if (error !== null) {
     return (
       <span className="thread-img thread-img-error" title={error}>
@@ -66,13 +67,16 @@ export const ThreadImage = memo(function ThreadImage({
   }
   return (
     <>
-      <img
-        className="thread-img"
-        src={url}
-        alt={image.name ?? "attached image"}
-        loading="lazy"
-        onClick={() => setFull(true)}
-      />
+      <button type="button" className="thread-img-btn" onClick={() => setFull(true)} title="Open full size">
+        <img
+          className="thread-img"
+          src={url}
+          alt={image.name ?? "attached image"}
+          loading="lazy"
+          style={size ? { aspectRatio: `${image.width} / ${image.height}` } : undefined}
+        />
+        {size && <span className="thread-img-size">{size}</span>}
+      </button>
       {full && (
         <div
           ref={previewRef}

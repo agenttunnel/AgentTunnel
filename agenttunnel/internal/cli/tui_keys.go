@@ -31,6 +31,10 @@ const (
 	keyCtrlK
 	// keyCtrlB shows or hides the thread screen's sidebar.
 	keyCtrlB
+	// keyCtrlR opens the reverse search over the prompt history (ctrl+r).
+	keyCtrlR
+	// keyCtrlO expands or collapses the most recent long tool card (ctrl+o).
+	keyCtrlO
 	// keyEditor hands the prompt to $EDITOR (ctrl+g), for text too long to
 	// write on a few rows.
 	keyEditor

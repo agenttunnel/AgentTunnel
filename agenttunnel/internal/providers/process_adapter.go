@@ -80,6 +80,15 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 	if err != nil {
 		return err
 	}
+	// The invocation's files outlive a failed start only if nothing removes
+	// them, so release them on every early return. Once the goroutines below
+	// own the run, the wait goroutine releases them after the child exits.
+	launched := false
+	defer func() {
+		if !launched && inv.Cleanup != nil {
+			inv.Cleanup()
+		}
+	}()
 	cmd := exec.CommandContext(ctx, inv.Binary, inv.Args...)
 	setProcessGroup(cmd)
 	// Context cancellation must reap the whole process group, or an orphaned
@@ -117,6 +126,13 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 	}
 	p.cmd = cmd
 	p.stdin = stdin
+	// The child is live from here, so an early return must stop and reap it
+	// before the deferred Cleanup removes files it may still be reading.
+	abort := func(err error) error {
+		p.killTree(cmd)
+		_ = cmd.Wait()
+		return err
+	}
 
 	switch {
 	case len(inv.StdinJSONFrames) > 0:
@@ -124,14 +140,14 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 		// answers the whole message at EOF, and Send has nothing to add.
 		for _, f := range inv.StdinJSONFrames {
 			if _, err := io.WriteString(stdin, f); err != nil {
-				return err
+				return abort(err)
 			}
 			if _, err := io.WriteString(stdin, "\n"); err != nil {
-				return err
+				return abort(err)
 			}
 		}
 		if err := stdin.Close(); err != nil {
-			return err
+			return abort(err)
 		}
 		p.stdin = nil
 	case inv.PromptVia == "stdin" && stdin != nil && spec.Prompt != "":
@@ -156,13 +172,13 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 	}
 	go func() {
 		defer wg.Done()
-		if err := p.pump(stdout, tr, contracts.LogText); err != nil {
+		if err := p.pump(stdout, tr, false); err != nil {
 			pumpFailed(err)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if err := p.pump(stderr, tr, contracts.LogRaw); err != nil {
+		if err := p.pump(stderr, tr, true); err != nil {
 			pumpFailed(err)
 		}
 	}()
@@ -178,8 +194,12 @@ func (p *ProcessAdapter) Start(ctx context.Context, spec SessionSpec) error {
 		} else if err != nil {
 			p.emit(Event{Kind: contracts.LogError, Text: err.Error()})
 		}
+		if inv.Cleanup != nil {
+			inv.Cleanup()
+		}
 		p.finish(err)
 	}()
+	launched = true
 	return nil
 }
 
@@ -280,16 +300,23 @@ func (p *ProcessAdapter) Wait(ctx context.Context) error {
 	}
 }
 
-func (p *ProcessAdapter) pump(r io.Reader, tr Translator, kind contracts.LogKind) error {
+// pump streams one pipe. stderr marks the events it emits, so a run can tell
+// the child's diagnostics from its stdout.
+func (p *ProcessAdapter) pump(r io.Reader, tr Translator, stderr bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), p.maxLine)
 	for sc.Scan() {
 		line := sc.Text()
 		if tr == nil {
-			p.emit(Event{Kind: kind, Text: line})
+			kind := contracts.LogText
+			if stderr {
+				kind = contracts.LogRaw
+			}
+			p.emit(Event{Kind: kind, Text: line, Stderr: stderr})
 			continue
 		}
 		for _, ev := range tr.Translate(line) {
+			ev.Stderr = stderr
 			p.emit(ev)
 		}
 	}
