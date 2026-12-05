@@ -101,6 +101,7 @@ import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
 import { getPref, setPref } from "./lib/prefs";
+import { useMinimal } from "./lib/minimal";
 import { applyTheme, loadTheme } from "./lib/themes";
 import {
   buildCommands,
@@ -892,6 +893,10 @@ export default function App() {
   const [tab, setTab, setTabDefault] = useThreadScoped<
     "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
   >(activeId, "chat", "at.tab");
+  // Minimal mode leaves out every module the user has not turned on. A hidden
+  // tab still shows while it is the active one, and the panel tabs while a panel is open.
+  const minimal = useMinimal();
+  const showPanels = minimal.shows("details") || tab === "panel";
   const shownPanel = tab === "panel" ? asideActive : null;
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
@@ -3538,6 +3543,7 @@ export default function App() {
           Agent<b>Tunnel</b>
         </span>
       </div>
+      {minimal.shows("titleTools") && (
       <HistoryButtons
         canUndo={history.canUndo}
         canRedo={history.canRedo}
@@ -3546,9 +3552,14 @@ export default function App() {
         onUndo={history.undo}
         onRedo={history.redo}
       />
+      )}
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
-      <Updates rpc={rpcRef.current} />
-      <PaletteButton onOpen={() => openPalette(false)} />
+      {minimal.shows("titleTools") && (
+        <>
+          <Updates rpc={rpcRef.current} />
+          <PaletteButton onOpen={() => openPalette(false)} />
+        </>
+      )}
       <StatusPopover
         status={status}
         attached={!!conn?.attached}
@@ -4439,7 +4450,7 @@ export default function App() {
           onMenu={openThreadMenuStable}
           onDelete={requestDeleteThreadStable}
         />
-        <SidebarFooter rpc={rpcRef.current} />
+        {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} />}
       </div>
 
       <SplitHandle
@@ -4482,6 +4493,7 @@ export default function App() {
                 Design
               </div>
             )}
+            {(minimal.shows("review") || tab === "review") && (
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
@@ -4490,6 +4502,8 @@ export default function App() {
               Review
               {comments.length > 0 && <span className="pill">{comments.length}</span>}
             </div>
+            )}
+            {(minimal.shows("files") || tab === "files") && (
             <div
               className={`tab ${tab === "files" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "files", () => setTab("files"))}
@@ -4497,6 +4511,7 @@ export default function App() {
             >
               Files
             </div>
+            )}
             <div
               className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "context", () => setTab("context"))}
@@ -4507,7 +4522,7 @@ export default function App() {
                 <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
               )}
             </div>
-            {!soloOnly && (
+            {!soloOnly && (minimal.shows("graph") || tab === "graph") && (
               <div
                 className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
                 {...tabProps(tab === "graph", () => setTab("graph"))}
@@ -4519,7 +4534,7 @@ export default function App() {
                 )}
               </div>
             )}
-            {!soloOnly && (
+            {!soloOnly && (minimal.shows("p2p") || tab === "p2p") && (
               <div
                 className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
                 {...tabProps(tab === "p2p", () => setTab("p2p"))}
@@ -4531,6 +4546,7 @@ export default function App() {
                 )}
               </div>
             )}
+            {(minimal.shows("board") || tab === "board") && (
             <div
               className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "board", () => setTab("board"))}
@@ -4541,6 +4557,7 @@ export default function App() {
                 <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
               )}
             </div>
+            )}
             {docPath !== null && (
               <div
                 className={`tab ${tab === "doc" ? "on" : ""}`}
@@ -4563,8 +4580,8 @@ export default function App() {
               </div>
             )}
             {/* Left of the rule the tabs switch the view; right of it, detail panels. */}
-            <span className="tabs-sep" aria-hidden="true" />
-            {asideTabs.filter((id) => !(soloOnly && id === "agents")).map((id) => (
+            {showPanels && <span className="tabs-sep" aria-hidden="true" />}
+            {showPanels && asideTabs.filter((id) => !(soloOnly && id === "agents")).map((id) => (
               <div
                 key={id}
                 className={`tab ${shownPanel === id ? "on" : ""}`}
@@ -4601,6 +4618,7 @@ export default function App() {
                 )}
               </div>
             ))}
+            {showPanels && (
             <div
               className="tab tab-add"
               role="button"
@@ -4621,6 +4639,7 @@ export default function App() {
             >
               +
             </div>
+            )}
           </div>
           {panelMenu && (
             <ContextMenu
@@ -4635,6 +4654,7 @@ export default function App() {
             />
           )}
           <div className="toggles">
+            {minimal.shows("status") && (
             <TeamProgress
               agents={agents}
               questions={thread?.questions}
@@ -4642,7 +4662,8 @@ export default function App() {
               tasks={tab === "chat" ? null : thread?.tasks}
               onClick={() => openPanel("agents")}
             />
-            {projectId && (
+            )}
+            {minimal.shows("headerActions") && projectId && (
               <button title="Open this project's board" onClick={showProjectBoard}>
                 <svg
                   viewBox="0 0 24 24"
@@ -4662,7 +4683,7 @@ export default function App() {
                 <span className="pb-label">Project board</span>
               </button>
             )}
-            {!soloOnly && (
+            {minimal.shows("headerActions") && !soloOnly && (
               <div
                 className={`toggle ${thread?.peerMailbox ? "on" : ""}`}
                 {...switchProps(!!thread?.peerMailbox, () =>
@@ -4861,7 +4882,7 @@ export default function App() {
                     />
                   ),
               )}
-              {showNextStep && (
+              {showNextStep && minimal.shows("nextStep") && (
                 <NextStep
                   hasPR={!!(activeId && threadStates[activeId]?.pr)}
                   onFiles={() => setTab("files")}
