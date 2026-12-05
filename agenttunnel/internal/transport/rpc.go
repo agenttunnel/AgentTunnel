@@ -24,6 +24,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/fileedit"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
 	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
+	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
 	"github.com/agenttunnel/agenttunnel-go/internal/logstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/models"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
@@ -86,6 +87,8 @@ type DispatcherDeps struct {
 	// Checkpoints snapshots worktrees around each turn. Nil runs turns with no
 	// checkpoints, and rewind is conversation-only.
 	Checkpoints *checkpoint.Store
+	// Knowledge is the environment's knowledge graph; nil leaves it unavailable.
+	Knowledge *knowledge.Graph
 	// BaseCtx is the daemon's lifetime context. Detached turns run against it,
 	// so a client socket closing cannot cancel them; only the daemon going
 	// away or thread.turn.stop can. Nil falls back to context.Background.
@@ -183,6 +186,7 @@ type Dispatcher struct {
 	master         *orchestrator.Master
 	attach         *attachments.Store
 	checkpoints    *checkpoint.Store
+	knowledge      *knowledge.Graph
 	prBoard        *scm.Board
 	dirtyBoard     *scm.DirtyBoard
 	baseCtx        context.Context
@@ -254,6 +258,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		remote:         d.Remote,
 		attach:         d.Attachments,
 		checkpoints:    d.Checkpoints,
+		knowledge:      d.Knowledge,
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
 		prBoard:        scm.NewBoard(scm.Fetch, prBoardTTL),
@@ -2416,6 +2421,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+
+	case "knowledge.graph", "knowledge.node":
+		return d.handleKnowledge(req)
 
 	case "project.list":
 		return d.projectList(ctx), nil

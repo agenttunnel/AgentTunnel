@@ -31,7 +31,7 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|revive> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|revive|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
@@ -50,7 +50,7 @@ func Run(args []string) int {
 	to := fs.String("to", "", "recipient agent name, or 'orchestrator' (for message); the subagent to steer (for steer) or to revive (for revive)")
 	status := fs.String("status", "", "todo|doing|done (for task-update)")
 	question := fs.String("question", "", "the question to ask the human (for ask)")
-	questionKind := fs.String("kind", "", "choice|multi|text: the shape of the answer (for ask)")
+	questionKind := fs.String("kind", "", "choice|multi|text: the shape of the answer (for ask); notes|requirement|finding|decision|context: the node kind (for kg-add)")
 	var options stringList
 	fs.Var(&options, "option", "an answer option; repeat for each (for ask)")
 	notify := fs.String("notify", "", "agent or 'orchestrator' that also hears the answer (for ask)")
@@ -67,6 +67,10 @@ func Run(args []string) int {
 	command := fs.String("command", "", "shell command to run in the worktree (for shell)")
 	cwd := fs.String("cwd", "", "directory to run the command in, relative to the worktree (for shell)")
 	fromStdin := fs.Bool("stdin", false, "read the file's content from stdin instead of --text (for write-file)")
+	title := fs.String("title", "", "the node's one-line title (for kg-add)")
+	node := fs.String("node", "", "the node a link starts from (for kg-link)")
+	var links stringList
+	fs.Var(&links, "link", "rel:node-id (or a bare node id) to link to; repeat for each (for kg-add and kg-link)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -109,6 +113,12 @@ func Run(args []string) int {
 	}
 	if kind == "shell" {
 		payload["timeoutSec"] = *timeout
+	}
+	if strings.HasPrefix(kind, "kg-") {
+		payload["nodeKind"] = *questionKind
+		payload["title"] = *title
+		payload["node"] = *node
+		payload["links"] = []string(links)
 	}
 	if kind == "write-file" {
 		// The content is exactly one of --text or --stdin. Stdin is read only when
@@ -212,6 +222,9 @@ func Run(args []string) int {
 	if kind == "shell" {
 		return printShell(resp.Body)
 	}
+	if strings.HasPrefix(kind, "kg-") {
+		return printKnowledge(resp.Body)
+	}
 	if kind == "subthread" {
 		// The new thread's id is the only handle on the subthread the lead can
 		// quote back, so it is printed instead of a bare ok.
@@ -224,6 +237,28 @@ func Run(args []string) int {
 		}
 	}
 	fmt.Println("ok")
+	return 0
+}
+
+// printKnowledge prints what a knowledge call answered: a new node's id, the
+// search results as text, or ok for a link.
+func printKnowledge(body io.Reader) int {
+	var reply struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(body).Decode(&reply); err != nil {
+		fmt.Fprintf(os.Stderr, "tool: %v\n", err)
+		return 1
+	}
+	switch {
+	case reply.ID != "":
+		fmt.Println(reply.ID)
+	case reply.Text != "":
+		fmt.Println(reply.Text)
+	default:
+		fmt.Println("ok")
+	}
 	return 0
 }
 

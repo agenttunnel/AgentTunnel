@@ -8033,3 +8033,163 @@ section.turn {
   text-align: center;
   pointer-events: none;
 }
+
+/* Knowledge page: filters on top, the node list beside one node's reader. */
+.kg-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+}
+.kg-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.kg-search {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+.kg-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.kg-kinds button {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  text-transform: capitalize;
+}
+.kg-kinds button span {
+  color: var(--faint);
+  margin-left: 4px;
+}
+.kg-kinds button.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.kg-error {
+  color: var(--err);
+  font-size: 12px;
+}
+.kg-body {
+  display: grid;
+  grid-template-columns: minmax(240px, 2fr) 3fr;
+  gap: var(--sp-4);
+  min-height: 0;
+}
+.kg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: auto;
+  max-height: 70vh;
+}
+.kg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+.kg-row:hover {
+  background: var(--hover);
+}
+.kg-row.on {
+  background: var(--accent-soft);
+}
+.kg-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-row-meta,
+.kg-id {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+}
+.kg-kind {
+  flex: none;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--dim);
+}
+.kg-kind-requirement {
+  color: var(--accent);
+}
+.kg-kind-finding {
+  color: var(--agent);
+}
+.kg-kind-decision {
+  color: var(--ok);
+}
+.kg-kind-notes {
+  color: var(--warn);
+}
+.kg-empty {
+  padding: 12px;
+  color: var(--faint);
+  font-size: 12px;
+}
+.kg-detail {
+  min-width: 0;
+  overflow: auto;
+  max-height: 70vh;
+}
+.kg-reader h3 {
+  margin: 6px 0 4px;
+}
+.kg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--faint);
+  font-size: 12px;
+  margin-bottom: var(--sp-3);
+}
+.kg-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: left;
+}
+.kg-link:hover {
+  text-decoration: underline;
+}
+.kg-links {
+  list-style: none;
+  padding: 0;
+  margin: var(--sp-3) 0 0;
+  border-top: 1px solid var(--border-soft);
+}
+.kg-links li {
+  display: flex;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 13px;
+}
+.kg-rel {
+  flex: none;
+  min-width: 110px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+}

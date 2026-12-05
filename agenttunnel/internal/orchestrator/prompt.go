@@ -27,6 +27,15 @@ const askHelp = "Ask the human only when you are blocked on a decision only they
 	"  \"$AT_TOOL\" tool ask --kind choice|multi|text --question \"<question>\" [--option \"<answer>\" ...] [--notify <agent>]\n\n" +
 	"choice takes one option, multi takes several, text takes a free answer. The command blocks until the human answers and prints the answer, so run it as a normal foreground command. If it reports no answer, carry on on a stated assumption."
 
+// knowledgeHelp documents the knowledge graph tools for every agent. The graph
+// spans every project in the environment and outlives the thread, so it is for
+// what a later thread should be able to build on, not for working notes.
+const knowledgeHelp = "The environment keeps a knowledge graph shared by every project and thread. Search it before you dig into something another thread may already have found, and file what a later thread should build on:\n\n" +
+	"  \"$AT_TOOL\" tool kg-search --text \"<words>\"\n" +
+	"  \"$AT_TOOL\" tool kg-add --kind requirement|finding|decision|context|notes --title \"<one line>\" --text \"<detail>\" [--link <rel>:<node id> ...]\n" +
+	"  \"$AT_TOOL\" tool kg-link --node <node id> --link <rel>:<node id>\n\n" +
+	"kg-add prints the new node's id. Name links as verbs read from the new node: derived_from, supports, contradicts, answers, relates_to. Keep working notes in the shared notebook; the graph is for durable facts."
+
 // BuildSubagentPrompt assembles a subagent's prompt from its role prompt, its
 // task, the user's request the task serves (omitted when empty, clipped when
 // long, so the agent can judge its slice against what was asked), the inherited context, the shared notebook and the open review threads,
@@ -83,6 +92,8 @@ func BuildSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	b.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
 	b.WriteString("\n")
 	b.WriteString(askHelp)
+	b.WriteString("\n\n")
+	b.WriteString(knowledgeHelp)
 	b.WriteString("\n")
 	if peerMailbox {
 		b.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
@@ -287,6 +298,8 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
 	b.WriteString("\n\n## Asking the human\n")
 	b.WriteString(askHelp)
+	b.WriteString("\n\n## Knowledge graph\n")
+	b.WriteString(knowledgeHelp)
 	if in.Subthreads && !in.Final {
 		b.WriteString("\n\n## Subthreads\n")
 		b.WriteString("Start a subthread only for work that is genuinely unrelated to this thread's plan and better kept in its own context. ")

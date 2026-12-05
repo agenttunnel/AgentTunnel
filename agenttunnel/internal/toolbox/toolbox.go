@@ -84,6 +84,12 @@ const (
 	// queued in the tool inbox and drained by the orchestrator's toolTasks
 	// after the pass, not answered at once.
 	KindRevive Kind = "revive"
+	// KindKnowledgeAdd, KindKnowledgeLink and KindKnowledgeSearch file, join
+	// and find nodes in the environment's knowledge graph. Answered at once,
+	// and any agent may call them; see transport's handleKnowledgeCall.
+	KindKnowledgeAdd    Kind = "kg-add"
+	KindKnowledgeLink   Kind = "kg-link"
+	KindKnowledgeSearch Kind = "kg-search"
 )
 
 // IsReview reports whether a kind is a review-thread call.

@@ -23,3 +23,9 @@ Subagents can talk back while they run. A subagent sends a message to the lead o
 
 The `tool` commands run inside agent sessions. You don't need to run them yourself.
 
+
+## Knowledge graph
+
+The environment keeps one knowledge graph shared by every project. It outlives any thread, so a later turn in any project can build on what an earlier one found. Agents search it with `tool kg-search`, file requirements, findings, decisions, context and notes with `tool kg-add`, and join them with named links (`derived_from`, `supports`, `contradicts`, `answers`) through `--link` or `tool kg-link`. Each node records the thread, project and agent that filed it.
+
+The **Knowledge** page in the desktop app lists the graph by kind and project and opens a node with its links. The graph is stored in `<state>/knowledge/graph.jsonl`, and the `knowledge.graph` and `knowledge.node` RPCs read it.
