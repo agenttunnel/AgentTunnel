@@ -74,10 +74,11 @@ curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/i
 and `agenttunnel-desktop` (the desktop client) to `~/.local/bin`. Add that directory to `PATH` if it is
 not there already.
 
-The installer also adds a login item that starts the desktop app hidden, so the
-**⌥T launcher** (`Alt+T` off macOS) opens from any app. It is a LaunchAgent on
-macOS, started right away, and an XDG autostart entry on Linux, effective from
-the next login. Skip it with `AGENTTUNNEL_NO_LAUNCHER=1`.
+The installer registers `atd` as an always-on service, and that daemon owns the
+**⌥T launcher** (`Alt+T` off macOS): it opens from any app, even with the
+desktop app closed. On macOS the daemon registers the shortcut with Carbon; on
+Linux and Windows the desktop app answers it while it runs. Skip the service
+with `AGENTTUNNEL_NO_SERVICE=1` (then ⌥T works only while the app is open).
 
 Install somewhere else, pin a release, or choose where the macOS app lands:
 
@@ -136,9 +137,10 @@ Then `agenttunnel-desktop` starts the app from anywhere. Opening a project:
 agenttunnel-desktop ~/code/my-project    # new thread in that project
 ```
 
-`agenttunnel-desktop --background` starts with the window hidden: the process
-answers ⌥T and serves the daemon until you quit it. That is what the installer's
-login item runs.
+`agenttunnel-desktop --background` starts with the window hidden and serves the
+daemon until you quit it. `agenttunnel-desktop --overlay` shows only the launcher
+panel and quits when it closes; that is what the daemon starts on an ⌥T press
+when no app is running.
 
 An unknown directory becomes a new project (named after the directory); a known
 one (including through a symlink) reuses its existing project. If the app is

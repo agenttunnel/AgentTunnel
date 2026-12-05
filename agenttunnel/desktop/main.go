@@ -51,7 +51,7 @@ func main() {
 	// agent-callable subcommand; a single directory argument opens a thread in
 	// that project (forwarded to the running app when there is one); anything
 	// else is a usage error — never boot a second window.
-	dir, thread, background := "", "", false
+	dir, thread, background, overlay := "", "", false, false
 	if args := os.Args[1:]; len(args) > 0 {
 		switch {
 		case args[0] == "tool":
@@ -64,6 +64,11 @@ func main() {
 			os.Exit(0)
 		case len(args) == 1 && args[0] == "--background":
 			background = true
+		case len(args) == 1 && args[0] == "--overlay":
+			// `atd` starts this when the launcher shortcut is pressed and no
+			// desktop shell is attached: show the panel for this press, then
+			// quit when it closes. See installOverlay.
+			overlay = true
 		case len(args) == 1:
 			d, err := launchDirArg(args[0])
 			if err != nil {
@@ -94,22 +99,36 @@ func main() {
 	// An instance is already running: hand the request to it and stay out of
 	// the way — two daemons must never share one state directory. A background
 	// start has nothing to hand over; the running app already hosts the launcher.
+	// A launcher-only start (--overlay) is started by atd only when no shell is
+	// attached, so it always comes up as its own panel.
 	if background {
 		if appRunning(state) {
 			return
 		}
-	} else if forwardToRunning(state, dir, thread) {
+	} else if !overlay && forwardToRunning(state, dir, thread) {
 		return
 	}
 
 	keepRunning.Store(loadPrefs(state).KeepRunning)
 
+	mode := overlayAttached
+	if overlay {
+		mode = overlaySpawned
+	}
+
 	// A daemon someone else owns (an `agenttunnel` autostart, or a desktop left in the
 	// background) answers discovery. Attach to it: never start a second daemon
 	// and never touch its state files.
 	if target, ok := findDaemon(state); ok {
-		runAttached(state, target, dir, thread, background)
+		runAttached(state, target, dir, thread, background, mode)
 		return
+	}
+	// A spawned panel exists for the duration of one press and belongs to the
+	// daemon that started it; booting a daemon of its own would leave a second
+	// environment behind once it quits.
+	if overlay {
+		fmt.Fprintln(os.Stderr, "agenttunnel-desktop: no daemon is running for the launcher")
+		os.Exit(1)
 	}
 
 	runOwned(ctx, cancel, state, dir, thread, background)
@@ -118,7 +137,7 @@ func main() {
 // runAttached shows a window against a daemon this process does not own. The
 // daemon (and its discovery files) belongs to whoever started it, so this path
 // writes nothing and removes nothing on the way out.
-func runAttached(state string, target daemonTarget, dir, thread string, background bool) {
+func runAttached(state string, target daemonTarget, dir, thread string, background bool, mode overlayMode) {
 	conn := shellConn{
 		wsURL:        target.wsURL,
 		httpURL:      target.httpURL,
@@ -129,7 +148,7 @@ func runAttached(state string, target daemonTarget, dir, thread string, backgrou
 		attached:     true,
 	}
 	// Closing the window ends this shell; the external daemon keeps running.
-	app := newApp(conn, state, background, nil, clientprefs.FetchFunc(target.httpURL, target.token))
+	app := newApp(conn, state, background, mode, nil, clientprefs.FetchFunc(target.httpURL, target.token))
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
@@ -144,7 +163,7 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 		log.Fatalf("agenttunnel-desktop: wait for the daemon lock in %s: %v", state, err)
 	}
 	if attach {
-		runAttached(state, target, dir, thread, background)
+		runAttached(state, target, dir, thread, background, overlayAttached)
 		return
 	}
 	defer lock.Release()
@@ -211,7 +230,7 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 		launchThread: thread,
 		host:         ln.Addr().String(),
 	}
-	app := newApp(conn, state, background, func(a *application.App) {
+	app := newApp(conn, state, background, overlayAttached, func(a *application.App) {
 		windowClosed.Store(true)
 		if keepRunning.Load() {
 			// The daemon stays; drop this window's launch lock so a fresh
@@ -332,7 +351,11 @@ func daemonProxy(base, token string) http.Handler {
 // hidden and closing it only hides it, because this process is what answers
 // Option+T. Reopening the app or a forwarded open shows the window again; Cmd+Q
 // still quits.
-func newApp(conn shellConn, state string, background bool, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
+//
+// mode overlaySpawned is `--overlay`: no main window at all, just the launcher
+// panel, shown immediately. The app exists for one summon and quits when the
+// panel is dismissed.
+func newApp(conn shellConn, state string, background bool, mode overlayMode, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
 		Description: "Multi-agent coding workflow",
@@ -343,38 +366,50 @@ func newApp(conn shellConn, state string, background bool, onWindowClosing func(
 		},
 	})
 
-	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "AgentTunnel",
-		Width:            1320,
-		Height:           860,
-		MinWidth:         960,
-		MinHeight:        620,
-		BackgroundColour: application.NewRGB(9, 10, 16),
-		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 44,
-			Backdrop:                application.MacBackdropTranslucent,
-			TitleBar:                application.MacTitleBarHiddenInset,
-		},
-		URL:    "/",
-		Hidden: background,
-	})
-	if background {
-		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-			e.Cancel()
-			win.Hide()
+	var win *application.WebviewWindow
+	if mode != overlaySpawned {
+		win = app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Title:            "AgentTunnel",
+			Width:            1320,
+			Height:           860,
+			MinWidth:         960,
+			MinHeight:        620,
+			BackgroundColour: application.NewRGB(9, 10, 16),
+			Mac: application.MacWindow{
+				InvisibleTitleBarHeight: 44,
+				Backdrop:                application.MacBackdropTranslucent,
+				TitleBar:                application.MacTitleBarHiddenInset,
+			},
+			URL:    "/",
+			Hidden: background,
 		})
-	} else {
-		if onWindowClosing == nil {
-			onWindowClosing = func(a *application.App) { go a.Quit() }
+		if background {
+			win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+				e.Cancel()
+				win.Hide()
+			})
+		} else {
+			if onWindowClosing == nil {
+				onWindowClosing = func(a *application.App) { go a.Quit() }
+			}
+			win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+				onWindowClosing(app)
+			})
 		}
-		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
-			onWindowClosing(app)
-		})
 	}
 
 	installShellEvents(app, conn, state)
 	installAttention(app)
-	installOverlay(app, win)
+	// An owned daemon has no standalone atd to hold the chord, so this process
+	// does. An attached app leaves it to the daemon it talks to.
+	launcher := installOverlay(app, win, mode)
+	if mode == overlaySpawned {
+		// The daemon started this process for a press that has already happened:
+		// show the panel once the event loop is up, then it dismisses as usual.
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			go launcher.show()
+		})
+	}
 	return app
 }
 
@@ -438,7 +473,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: agenttunnel-desktop            start the app")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop <dir>      open a thread in that project (creates the project if unknown)")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --thread <id>  show an existing thread")
-	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --background   start hidden; Option+T opens the launcher (the login item)")
+	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --background   start hidden; the daemon keeps running")
+	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --overlay      show only the launcher, then quit (started by atd)")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop tool ...   agent-callable tool")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --version  print the release version")
 }

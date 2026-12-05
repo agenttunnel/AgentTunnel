@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -50,7 +51,15 @@ type Server struct {
 	// opt-in: the desktop shell and the CLI host their own copy of the page, and
 	// an off-loopback daemon must not expose a browser UI. ServeWebUI sets it.
 	webUI *webUISurface
+
+	// holdsLauncher reports whether this daemon owns the system-wide launcher
+	// shortcut. It is set once at startup and read by app.info, so a shell knows
+	// whether it must bind the chord itself.
+	holdsLauncher atomic.Bool
 }
+
+// SetHoldsLauncher records that this daemon owns the launcher shortcut.
+func (s *Server) SetHoldsLauncher(ok bool) { s.holdsLauncher.Store(ok) }
 
 // webUISurface is the SPA hosted on the daemon's own listener.
 type webUISurface struct {
@@ -789,6 +798,19 @@ func (s *Server) handleAppOpen(c *conn, req Request) {
 	c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
 }
 
+// HasShell reports whether a desktop shell is attached, i.e. whether a press of
+// the launcher shortcut can be answered in place instead of starting the app.
+func (s *Server) HasShell() bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	for c := range s.conns {
+		if c.shell {
+			return true
+		}
+	}
+	return false
+}
+
 // conn is one JSON-RPC client: a /ws socket, or a Session whose frames arrive
 // through a relay. Both share the same dispatch and subscription behavior.
 type conn struct {
@@ -797,6 +819,10 @@ type conn struct {
 	engine *domain.Engine
 	disp   *Dispatcher
 	srv    *Server
+
+	// shell marks a desktop client (client.hello), so a launcher press can be
+	// routed to it instead of starting a new app process.
+	shell bool
 
 	writeMu sync.Mutex
 	subMu   sync.Mutex
@@ -847,6 +873,17 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 		c.srv.handleAppOpen(c, req)
 		return
 	}
+	if req.Method == "client.hello" {
+		// A desktop shell announces itself so the daemon can route the launcher
+		// shortcut to its panel instead of starting an app process.
+		var p struct {
+			Shell bool `json:"shell"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		c.shell = c.shell || p.Shell
+		c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
+		return
+	}
 	if req.Method == "daemon.shutdown" {
 		// Acknowledge before tearing the server down: the client's `agenttunnel daemon
 		// stop` waits for this reply, then for daemon.json to disappear.
@@ -873,16 +910,23 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 // copied, never mutated: other clients may hold it.
 func (s *Server) withWebURL(result any) any {
 	info, ok := result.(map[string]any)
-	if !ok || s.webUI == nil {
+	if !ok {
 		return result
+	}
+	out := make(map[string]any, len(info)+2)
+	for k, v := range info {
+		out[k] = v
+	}
+	// launcherShortcut tells a shell whether this daemon holds the launcher
+	// chord. If it does not, an attached app must bind it itself or the
+	// shortcut would answer to nobody.
+	out["launcherShortcut"] = s.holdsLauncher.Load()
+	if s.webUI == nil {
+		return out
 	}
 	base := strings.TrimSuffix(s.webUI.endpoint(), "/")
 	if base == "" {
-		return result
-	}
-	out := make(map[string]any, len(info)+1)
-	for k, v := range info {
-		out[k] = v
+		return out
 	}
 	out["webUrl"] = base
 	return out

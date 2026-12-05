@@ -307,9 +307,9 @@ func TestInstallSkipsServiceInAgentSession(t *testing.T) {
 	if !strings.Contains(out, "agent session") || !strings.Contains(out, "daemon install") {
 		t.Fatalf("skip is not explained with the manual command:\n%s", out)
 	}
-	// Adding the Option+T login item is the user's call too.
+	// Adding or removing anything at the user's login is their call too.
 	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
-		t.Fatalf("install added the login item inside an agent session: %v", err)
+		t.Fatalf("install added a login item inside an agent session: %v", err)
 	}
 	if got := e.launchctlLines(t); len(got) != 0 {
 		t.Fatalf("install called launchctl inside an agent session: %q", got)
@@ -380,7 +380,8 @@ func TestUninstallRemovesFilesFromCLIWithoutDaemonUninstall(t *testing.T) {
 	}
 }
 
-// launcherItem is where install.sh puts the Option+T login item on this host.
+// launcherItem is where an install from before the daemon-owned shortcut put
+// the Option+T login item on this host. Install removes it.
 func (e installEnv) launcherItem() string {
 	home := filepath.Join(e.root, "home")
 	if runtime.GOOS == "darwin" {
@@ -402,7 +403,8 @@ func (e installEnv) launchctlLines(t *testing.T) []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
-func TestInstallAddsLauncherLoginItem(t *testing.T) {
+// A fresh install adds no login item: the always-on daemon owns the shortcut.
+func TestInstallAddsNoLauncherLoginItem(t *testing.T) {
 	e := newInstallEnv(t)
 	e.writeRelease(t, "v1")
 
@@ -410,44 +412,68 @@ func TestInstallAddsLauncherLoginItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install failed: %v\n%s", err, out)
 	}
-	data, err := os.ReadFile(e.launcherItem())
-	if err != nil {
-		t.Fatalf("no login item: %v\n%s", err, out)
+	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
+		t.Fatalf("install added a launcher login item: %v", err)
 	}
-	desktop := filepath.Join(e.install, "agenttunnel-desktop")
-	item := string(data)
-	if runtime.GOOS == "darwin" {
-		if !strings.Contains(item, "<string>"+desktop+"</string>") || !strings.Contains(item, "<string>--background</string>") {
-			t.Fatalf("LaunchAgent does not run %s --background:\n%s", desktop, item)
-		}
-		// Loaded right away, replacing any copy an earlier install left running.
-		got := e.launchctlLines(t)
-		uid := strings.TrimSpace(mustOutput(t, "id", "-u"))
-		want := []string{
-			"bootout gui/" + uid + "/com.agenttunnel.launcher",
-			"bootstrap gui/" + uid + " " + e.launcherItem(),
-		}
-		if strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Fatalf("launchctl calls = %q, want %q", got, want)
-		}
-	} else if !strings.Contains(item, "Exec=\""+desktop+"\" --background") {
-		t.Fatalf("autostart entry does not run %s --background:\n%s", desktop, item)
+	if got := e.launchctlLines(t); len(got) != 0 {
+		t.Fatalf("install called launchctl for a login item: %q", got)
 	}
 }
 
-func TestInstallWithNoLauncherSkipsLoginItem(t *testing.T) {
+// An install from before the daemon-owned shortcut left a resident app holding
+// Option+T. Install removes it so the daemon can take the combination.
+func TestInstallRemovesOldLauncherLoginItem(t *testing.T) {
 	e := newInstallEnv(t)
+	item := e.launcherItem()
+	if err := os.MkdirAll(filepath.Dir(item), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(item, []byte("old launcher item"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	e.writeRelease(t, "v1")
 
-	out, err := e.run(t, []string{"AGENTTUNNEL_NO_LAUNCHER=1"})
+	out, err := e.run(t, nil)
 	if err != nil {
 		t.Fatalf("install failed: %v\n%s", err, out)
 	}
-	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
-		t.Fatalf("AGENTTUNNEL_NO_LAUNCHER=1 still wrote the login item: %v", err)
+	if _, err := os.Stat(item); !os.IsNotExist(err) {
+		t.Fatalf("the old login item survived the install: %v", err)
+	}
+	if !strings.Contains(out, "removed the old") {
+		t.Fatalf("install did not say it removed the old login item:\n%s", out)
+	}
+	if runtime.GOOS == "darwin" {
+		got := e.launchctlLines(t)
+		want := "bootout gui/" + strings.TrimSpace(mustOutput(t, "id", "-u")) + "/com.agenttunnel.launcher"
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("launchctl calls = %q, want [%q]", got, want)
+		}
+	}
+}
+
+// Removing a login item changes what starts at the user's login, so an agent
+// session leaves it alone.
+func TestInstallKeepsOldLauncherItemInAgentSession(t *testing.T) {
+	e := newInstallEnv(t)
+	item := e.launcherItem()
+	if err := os.MkdirAll(filepath.Dir(item), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(item, []byte("old launcher item"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.writeRelease(t, "v1")
+
+	out, err := e.run(t, []string{"AT_AGENT_ID=agent-test"})
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(item); err != nil {
+		t.Fatalf("install removed the login item inside an agent session: %v", err)
 	}
 	if got := e.launchctlLines(t); len(got) != 0 {
-		t.Fatalf("AGENTTUNNEL_NO_LAUNCHER=1 still called launchctl: %q", got)
+		t.Fatalf("install called launchctl inside an agent session: %q", got)
 	}
 }
 
@@ -457,6 +483,14 @@ func TestUninstallRemovesLauncherLoginItem(t *testing.T) {
 	if out, err := e.run(t, nil); err != nil {
 		t.Fatalf("install failed: %v\n%s", err, out)
 	}
+	// Leave an item behind as an older install would have.
+	item := e.launcherItem()
+	if err := os.MkdirAll(filepath.Dir(item), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(item, []byte("old launcher item"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(e.launchd); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -465,7 +499,7 @@ func TestUninstallRemovesLauncherLoginItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall failed: %v\n%s", err, out)
 	}
-	if _, err := os.Stat(e.launcherItem()); !os.IsNotExist(err) {
+	if _, err := os.Stat(item); !os.IsNotExist(err) {
 		t.Fatalf("login item was not removed: %v", err)
 	}
 	if runtime.GOOS == "darwin" {
