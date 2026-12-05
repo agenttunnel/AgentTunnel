@@ -179,6 +179,10 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 	}
 	// Agents call the tool endpoint at this address.
 	d.SetEndpoint("http://" + ln.Addr().String())
+	// The daemon serves the web app on its own loopback address too, so the
+	// launcher's "open in web app" has somewhere to go. The page hands out the
+	// daemon token, so it stays loopback-only.
+	d.Server.ServeWebUI(func() string { return "http://" + ln.Addr().String() })
 
 	// Serve before publishing the lock: a second window that reads
 	// daemon.json immediately must find a daemon that answers.

@@ -24,15 +24,24 @@ current app and closes when it loses focus.
 - Type a prompt to start a thread in the project you used last; other projects
   are listed below it. Or type to find an existing thread.
 - With nothing typed, threads are ordered by urgency: **needs you**, then
-  **done**, then **working**.
+  **done**, then **working**. A row shows the thread's status, its project, and
+  how long it has been quiet.
+- The preview beside the list shows the highlighted thread at a glance: its
+  branch and age, how many agents are running, done and failed, the plan
+  checklist, the team roster, and the newest reply. Narrow the window and the
+  preview steps aside for the list.
 - Inside a thread you can read the latest reply, answer an agent's questions,
-  reply, steer a running turn, stop it (`Cmd+.`), or open the thread in the main
-  window (`Cmd+O` / `Cmd+Enter`).
+  reply, steer a running turn, stop it (`Cmd+.`), open the thread in the main
+  window (`Cmd+O`), or open it in the browser (`Shift+Cmd+O`).
 
 The launcher is a normal client, so it shows the same threads as the window,
 whether the app runs its own daemon or attaches to one (for example a headless
 `atd`). The installer adds a login item that starts the app hidden so ⌥T works
 without the window; see [Install](install.html).
+
+**Open in the browser** goes to the daemon's own address, which serves the same
+web UI a browser gets from `agenttunnel web`. It is available whenever the
+daemon hosts a page: a desktop-owned daemon, or an `atd` on loopback.
 
 ## Thread tabs
 

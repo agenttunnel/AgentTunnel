@@ -140,7 +140,8 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
               </li>
               <li>
                 In the desktop app, <kbd>⌥</kbd>+<kbd>T</kbd> (<kbd>Alt</kbd>+<kbd>T</kbd> off macOS)
-                opens the launcher from any app: start a thread, reply, stop, answer, or jump here.
+                opens the launcher from any app: preview a thread, start one, reply, steer, stop,
+                answer, or open it here (<kbd>⌘O</kbd>) or in the browser (<kbd>⇧⌘O</kbd>).
               </li>
               <li>
                 <code>/compact</code> toggles the clean composer view.

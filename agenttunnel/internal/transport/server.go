@@ -22,6 +22,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 	"github.com/agenttunnel/agenttunnel-go/internal/prefs"
 	"github.com/agenttunnel/agenttunnel-go/internal/toolbox"
+	"github.com/agenttunnel/agenttunnel-go/internal/webui"
 )
 
 // readLimit caps one inbound client frame on the daemon side. A
@@ -44,12 +45,71 @@ type Server struct {
 
 	connMu sync.Mutex
 	conns  map[*conn]struct{}
+
+	// webUI, when set, serves the SPA and its /conn handoff at the root. It is
+	// opt-in: the desktop shell and the CLI host their own copy of the page, and
+	// an off-loopback daemon must not expose a browser UI. ServeWebUI sets it.
+	webUI *webUISurface
+}
+
+// webUISurface is the SPA hosted on the daemon's own listener.
+type webUISurface struct {
+	index    http.Handler
+	endpoint func() string
+	conn     func(*http.Request) (webui.Conn, bool)
 }
 
 // NewServer builds the HTTP surface. An empty token disables auth (dev only).
 // A nil attachment store keeps /attachments answering, but refuseful.
 func NewServer(disp *Dispatcher, engine *domain.Engine, runner *orchestrator.Runner, token string, box *toolbox.Box, attach *attachments.Store) *Server {
 	return &Server{disp: disp, engine: engine, runner: runner, token: token, box: box, attachments: attach}
+}
+
+// ServeWebUI makes the daemon's own listener serve the web app, so a browser
+// pointed at this daemon (the pairing URL atd logs) gets the same UI as
+// `agenttunnel web`. The handlers only answer loopback peers: the page and its
+// /conn handoff carry the daemon token, which must never leave this machine.
+//
+// endpoint is the daemon's public base URL (scheme://host:port); it is empty
+// until the listener knows its address, so build is called per request.
+func (s *Server) ServeWebUI(endpoint func() string) {
+	s.webUI = &webUISurface{
+		index:    webui.HandlerWithPrefs(s.prefsSnapshot),
+		endpoint: endpoint,
+		conn: func(r *http.Request) (webui.Conn, bool) {
+			base := strings.TrimSuffix(endpoint(), "/")
+			if base == "" || !webui.PeerIsLoopback(r) {
+				return webui.Conn{}, false
+			}
+			return webui.Conn{
+				WSURL:   wsURLOf(base) + "/ws",
+				HTTPURL: base,
+				Token:   s.token,
+				Host:    strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://"),
+			}, true
+		},
+	}
+}
+
+// wsURLOf turns an http(s) base URL into the ws(s) one on the same address.
+func wsURLOf(base string) string {
+	switch {
+	case strings.HasPrefix(base, "https://"):
+		return "wss://" + strings.TrimPrefix(base, "https://")
+	case strings.HasPrefix(base, "http://"):
+		return "ws://" + strings.TrimPrefix(base, "http://")
+	default:
+		return base
+	}
+}
+
+// prefsSnapshot is the saved client preferences the page starts from, or nil
+// when this daemon has no store.
+func (s *Server) prefsSnapshot() map[string]string {
+	if s.prefs == nil {
+		return nil
+	}
+	return s.prefs.Snapshot()
 }
 
 // Handler returns the HTTP handler.
@@ -63,7 +123,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/attachments", s.handleAttachments)
 	mux.HandleFunc("/prefs", s.handlePrefs)
 	mux.HandleFunc("/ws", s.handleWS)
+	if ui := s.webUI; ui != nil {
+		// The page and its /conn handoff are browser surfaces, so they get both
+		// gates: loopback peers only (the handoff carries the token), and a
+		// loopback Host header (DNS rebinding makes an attacker's fetch look
+		// same-origin, but Host still names the attacker).
+		mux.Handle("/conn", webui.LoopbackHostGate(webui.ConnHandler(ui.conn)))
+		mux.Handle("/", webui.LoopbackHostGate(loopbackOnly(ui.index)))
+	}
 	return mux
+}
+
+// loopbackOnly refuses peers that are not on this machine. The daemon may bind
+// off-loopback (a phone pairing over the LAN, say); the browser page still must
+// not be served there, because its /conn hands out the daemon token.
+func loopbackOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !webui.PeerIsLoopback(r) {
+			http.Error(w, "the web UI is available on loopback only", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleToolCall records a call made by the `atd tool` command on behalf of a
@@ -779,8 +860,32 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 			c.send(Response{ID: req.ID, Error: &RPCError{Code: 1, Message: err.Error()}})
 			return
 		}
+		if req.Method == "app.info" {
+			result = c.srv.withWebURL(result)
+		}
 		c.send(Response{ID: req.ID, Result: result})
 	}()
+}
+
+// withWebURL adds the web app's address to an app.info result. Only the server
+// knows where its listener is, so this is merged here rather than in the
+// dispatcher; a daemon that serves no page just reports none. The result is
+// copied, never mutated: other clients may hold it.
+func (s *Server) withWebURL(result any) any {
+	info, ok := result.(map[string]any)
+	if !ok || s.webUI == nil {
+		return result
+	}
+	base := strings.TrimSuffix(s.webUI.endpoint(), "/")
+	if base == "" {
+		return result
+	}
+	out := make(map[string]any, len(info)+1)
+	for k, v := range info {
+		out[k] = v
+	}
+	out["webUrl"] = base
+	return out
 }
 
 func (c *conn) unsubscribeAll() {

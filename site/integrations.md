@@ -8,6 +8,8 @@ description: Web client, pull requests and issues, and WhatsApp updates.
 
 `agenttunnel web [dir]` serves the web UI on `127.0.0.1`, and opens it in your browser. It prefers port 7878 and uses another free port if that one is taken. If a daemon is already running, the web UI attaches to it. Otherwise it starts one for the session. The web UI listens on loopback only. It ships a PWA manifest, so a supported browser can install it as an app.
 
+A daemon on loopback serves the same page at its own address, so `atd`'s pairing URL opens the app directly and the launcher's **Open in the browser** needs no extra process. The page's connection handoff carries the daemon token, so it is answered on loopback only.
+
 The web client supports deep links (`/threads/<id>?tab=chat`), Back and Forward, and browser notifications. It reaches the daemon through the same WebSocket API as the desktop app.
 
 ## Pull requests and issues

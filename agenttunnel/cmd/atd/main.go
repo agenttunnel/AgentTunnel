@@ -140,6 +140,12 @@ func run() int {
 	}
 	// Agents call the tool endpoint at this address.
 	d.SetEndpoint("http://" + ln.Addr().String())
+	// A browser on this machine gets the web app at the pairing URL. It is
+	// loopback-only (the page hands out the daemon token), so an off-loopback
+	// bind keeps the raw RPC surface and serves no page.
+	if isLoopbackListener(ln) {
+		d.Server.ServeWebUI(func() string { return "http://" + ln.Addr().String() })
+	}
 
 	// Publish how to reach this daemon, now that the port is known. A CLI
 	// (`agenttunnel`) reads it to attach or stop; the file is removed on shutdown so a

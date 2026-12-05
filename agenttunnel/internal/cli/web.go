@@ -343,37 +343,13 @@ func startWebAttached(ctx context.Context, info discovery.Info, resolved string)
 }
 
 // loopbackHostGate wraps the whole web mux in both modes and rejects requests
-// whose Host header does not name a loopback host. DNS rebinding lets a page
-// at evil.com point its own hostname at 127.0.0.1: the browser then considers
-// its fetch same-origin, so the Sec-Fetch-Site gate passes — but the request
-// still carries evil.com in Host, which is what this gate checks.
-func loopbackHostGate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackHostHeader(r.Host) {
-			http.Error(w, "refused: unknown host", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
+// whose Host header does not name a loopback host. It is the shared webui gate,
+// kept as a named helper here because both modes wrap their mux in it.
+func loopbackHostGate(next http.Handler) http.Handler { return webui.LoopbackHostGate(next) }
 
 // loopbackHostHeader reports whether a Host header value names this loopback
-// server: 127.0.0.1, localhost, or [::1], each optionally with a port,
-// case-insensitive. An empty value (an HTTP/1.0 request without a Host
-// header) carries no hostname to forge.
-func loopbackHostHeader(host string) bool {
-	if host == "" {
-		return true
-	}
-	if strings.HasPrefix(host, "[") {
-		end := strings.Index(host, "]")
-		return end != -1 && strings.EqualFold(host[:end+1], "[::1]")
-	}
-	if i := strings.LastIndex(host, ":"); i != -1 {
-		host = host[:i]
-	}
-	return strings.EqualFold(host, "127.0.0.1") || strings.EqualFold(host, "localhost")
-}
+// server. It is the shared webui rule.
+func loopbackHostHeader(host string) bool { return webui.LoopbackHost(host) }
 
 // webServer is a running web mode server: the web UI plus, in owned mode, the
 // daemon it owns and the daemon-served routes on the same listener.
@@ -451,25 +427,14 @@ func (c webConn) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(c.payload())
 }
 
-// sameSiteOnly refuses browser requests a page on another origin initiated
-// before they reach next. It is for routes that act with the daemon's identity.
-func sameSiteOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !sameSiteRequest(r) {
-			http.Error(w, "cross-site requests are refused", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
+// sameSiteOnly refuses browser requests a page on another origin initiated. It
+// is the shared webui gate, for routes that act with the daemon's identity.
+func sameSiteOnly(next http.Handler) http.Handler { return webui.SameSiteOnly(next) }
 
 // sameSiteRequest rejects browser requests a page on another origin initiated.
 // A non-browser client sends no Sec-Fetch-Site and is allowed; the loopback
 // bind plus the daemon token remain the trust boundary.
-func sameSiteRequest(r *http.Request) bool {
-	site := r.Header.Get("Sec-Fetch-Site")
-	return site == "" || site == "same-origin" || site == "none"
-}
+func sameSiteRequest(r *http.Request) bool { return webui.SameSite(r) }
 
 // newWebToken mints the owned daemon's bearer token.
 func newWebToken() (string, error) {

@@ -1,19 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
-import { Rpc, discover, rediscover } from "../lib/rpc";
+import { Rpc, discover, rediscover, inDesktopShell, openExternal } from "../lib/rpc";
 import { applyTheme, loadTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
 import { STATUS_LABEL, threadStatus } from "../lib/threadStatus";
-import { lastReply, overlayItems, type OverlayItem, type OverlayProject, type OverlayThread } from "../lib/overlay";
+import {
+  lastReply,
+  overlayCounts,
+  overlayItems,
+  overlayProgress,
+  overlaySections,
+  type OverlayItem,
+  type OverlayProject,
+  type OverlayThread,
+} from "../lib/overlay";
+import { fmtAge } from "../components/ThreadClock";
 import type { AgentQuestion } from "../lib/questions";
 import { QuestionCard } from "./QuestionCard";
 import { Markdown } from "./Markdown";
 
-/** The thread.get fields the thread view reads. */
+/** The thread.get fields the thread view and the preview read. */
 type Detail = {
   id: string;
-  messages: { author: string; text: string }[] | null;
+  messages: { author: string; text: string; at?: string }[] | null;
   questions: AgentQuestion[] | null;
+  tasks?: { name?: string; title?: string; status?: string }[] | null;
+  agents?: Record<string, { status?: string; name?: string; role?: string }> | null;
 };
 
 /** Coalesces a burst of thread.changed pushes into one refetch. */
@@ -32,8 +44,9 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * Overlay is the quick launcher the global shortcut (Option+T) summons over any
- * app. It is a plain daemon client: type to start a thread or find one, then
- * reply, steer, stop, answer its questions, or open it in the main window.
+ * app. It is a plain daemon client: type to start a thread or find one, browse
+ * the live list with a preview beside it, then reply, steer, stop, answer a
+ * thread's questions, or open it in the desktop window or the web app.
  *
  * It only fetches while shown: pushes that arrive while it is hidden are
  * dropped, and every summons reloads the list.
@@ -47,9 +60,13 @@ export default function Overlay() {
   const [selected, setSelected] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Detail | null>(null);
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The web app's address, when the daemon serves one. */
+  const [webUrl, setWebUrl] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -57,6 +74,8 @@ export default function Overlay() {
   const shown = useRef(false);
   const openIdRef = useRef(openId);
   openIdRef.current = openId;
+  const previewIdRef = useRef(previewId);
+  previewIdRef.current = previewId;
 
   const loadList = useCallback(async () => {
     const rpc = rpcRef.current;
@@ -74,6 +93,7 @@ export default function Overlay() {
     if (!rpc) return;
     const d = await rpc.call<Detail>("thread.get", { threadId: id });
     if (openIdRef.current === id) setDetail(d);
+    if (previewIdRef.current === id) setPreview(d);
   }, []);
 
   // Connect once; refetch on pushes only while the launcher is on screen.
@@ -86,8 +106,9 @@ export default function Overlay() {
     const flush = () => {
       timer = undefined;
       if (listChanged) loadList().catch(() => undefined);
-      const id = openIdRef.current;
-      if (id && touched.has(id)) loadDetail(id).catch(() => undefined);
+      for (const id of touched) {
+        if (id === openIdRef.current || id === previewIdRef.current) loadDetail(id).catch(() => undefined);
+      }
       listChanged = false;
       touched.clear();
     };
@@ -113,6 +134,11 @@ export default function Overlay() {
         rpcRef.current = rpc;
         setOnline(true);
         await loadList();
+        // Where a browser finds the same app; a daemon that hosts no page omits it.
+        rpc
+          .call<{ webUrl?: string }>("app.info")
+          .then((info) => setWebUrl(info?.webUrl ?? ""))
+          .catch(() => setWebUrl(""));
       })
       .catch((e) => live && setError(errText(e)));
     return () => {
@@ -131,6 +157,8 @@ export default function Overlay() {
       applyTheme(loadTheme());
       setOpenId(null);
       setDetail(null);
+      setPreviewId(null);
+      setPreview(null);
       setQuery("");
       setReply("");
       setSelected(0);
@@ -148,17 +176,45 @@ export default function Overlay() {
     };
   }, [loadList]);
 
-  const items = useMemo(() => overlayItems(query, projects, threads), [query, projects, threads]);
+  const sections = useMemo(() => overlaySections(query, projects, threads), [query, projects, threads]);
+  const items = useMemo(() => overlayItems(sections), [sections]);
+  /** Key → flat position, so each row renders in O(1). */
+  const indexOfKey = useMemo(() => new Map(items.map((item, i) => [item.key, i])), [items]);
   const current = Math.min(selected, Math.max(0, items.length - 1));
+  const currentItem = items[current];
+  const currentThread = currentItem?.kind === "thread" ? currentItem.thread : undefined;
   const row = openId ? threads.find((t) => t.id === openId) : undefined;
-  const status = row ? threadStatus(row) : undefined;
   const running = (row?.runningAgents ?? 0) > 0;
   const pending = useMemo(() => (detail?.questions ?? []).filter((q) => q.status === "pending"), [detail]);
   const latest = useMemo(() => lastReply(detail?.messages), [detail]);
+  const tallies = useMemo(
+    () => overlayCounts(items.flatMap((i) => (i.kind === "thread" ? [i] : []))),
+    [items],
+  );
+  const progress = useMemo(
+    () => overlayProgress(currentThread, preview?.id === currentThread?.id ? preview : null),
+    [currentThread, preview],
+  );
+  const shell = inDesktopShell();
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${current}"]`)?.scrollIntoView({ block: "nearest" });
   }, [current]);
+
+  // Fetch the highlighted thread's detail for the preview, and drop the old one
+  // at once so the pane never shows another thread's numbers.
+  useEffect(() => {
+    const id = currentThread?.id;
+    if (!id) {
+      setPreviewId(null);
+      setPreview(null);
+      return;
+    }
+    if (id === previewIdRef.current) return;
+    setPreviewId(id);
+    setPreview(null);
+    loadDetail(id).catch(() => undefined);
+  }, [currentThread?.id, loadDetail]);
 
   const run = async (fn: (rpc: Rpc) => Promise<void>) => {
     const rpc = rpcRef.current;
@@ -185,11 +241,20 @@ export default function Overlay() {
     requestAnimationFrame(() => replyRef.current?.focus());
   };
 
-  const openInApp = (id: string) =>
+  const openInApp = (id: string | undefined) =>
     run(async (rpc) => {
-      await rpc.call("app.open", { threadId: id });
+      await rpc.call("app.open", id ? { threadId: id } : {});
       hide(true);
     });
+
+  /** openInWeb opens the thread in the browser. The page it loads reads the
+   * daemon's own /conn, so it signs in on its own; the launcher only hands the
+   * browser a URL. */
+  const openInWeb = (id: string | undefined) => {
+    if (!webUrl) return;
+    openExternal(id ? `${webUrl}/threads/${encodeURIComponent(id)}` : webUrl);
+    hide();
+  };
 
   const startThread = (item: Extract<OverlayItem, { kind: "new" }>) =>
     run(async (rpc) => {
@@ -225,7 +290,8 @@ export default function Overlay() {
   const activate = (item: OverlayItem | undefined, inApp: boolean) => {
     if (!item) return;
     if (item.kind === "new") void startThread(item);
-    else if (inApp) void openInApp(item.thread.id);
+    else if (inApp && shell) void openInApp(item.thread.id);
+    else if (inApp && webUrl) openInWeb(item.thread.id);
     else openThread(item.thread.id);
   };
 
@@ -239,13 +305,19 @@ export default function Overlay() {
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
       e.preventDefault();
-      setSelected(Math.min(current + 1, items.length - 1));
+      setSelected(Math.min(current + 1, Math.max(0, items.length - 1)));
     } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
       e.preventDefault();
       setSelected(Math.max(current - 1, 0));
     } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      activate(items[current], e.metaKey || e.ctrlKey);
+      const mod = e.metaKey || e.ctrlKey;
+      // Shift+Enter is the browser even though Enter alone opens the thread.
+      if (e.shiftKey && mod && webUrl && items[current]?.kind === "thread") {
+        openInWeb((items[current] as Extract<OverlayItem, { kind: "thread" }>).thread.id);
+        return;
+      }
+      activate(items[current], mod);
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (query) {
@@ -261,9 +333,13 @@ export default function Overlay() {
     if (e.key === "Escape") {
       e.preventDefault();
       back();
+    } else if (mod && e.shiftKey && e.key === "o") {
+      e.preventDefault();
+      openInWeb(openId);
     } else if (mod && e.key === "o") {
       e.preventDefault();
-      void openInApp(openId);
+      if (shell) void openInApp(openId);
+      else openInWeb(openId);
     } else if (mod && e.key === ".") {
       e.preventDefault();
       void stop();
@@ -278,19 +354,33 @@ export default function Overlay() {
   };
 
   return (
-    <div className="overlay" data-busy={busy || undefined}>
+    <div className="ql" data-busy={busy || undefined}>
       {openId ? (
-        <section className="overlay-thread" onKeyDown={onThreadKey}>
-          <header className="overlay-head">
-            <button className="overlay-back" onClick={back} title="Back (Esc)">
+        <section className="ql-thread" onKeyDown={onThreadKey}>
+          <header className="ql-head">
+            <button className="ql-back" onClick={back} title="Back (Esc)">
               ←
             </button>
-            <span className="overlay-title">{row?.title ?? "Thread"}</span>
-            {status && STATUS_LABEL[status] && (
-              <span className={`status-chip ${status}`}>{STATUS_LABEL[status]}</span>
+            <span className="ql-head-title">
+              <span>{row?.title ?? "Thread"}</span>
+              <span className="ql-head-sub">
+                {[row ? projects.find((p) => p.id === row.projectId)?.name : undefined, row ? STATUS_LABEL[threadStatus(row)] : ""]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </span>
+            {shell && (
+              <button className="sm" onClick={() => void openInApp(openId)} title="Open in the desktop app (⌘O)">
+                Open app
+              </button>
+            )}
+            {webUrl && (
+              <button className="sm ghost" onClick={() => openInWeb(openId)} title="Open in the browser (⇧⌘O)">
+                Web
+              </button>
             )}
           </header>
-          <div className="overlay-body">
+          <div className="ql-body-thread">
             {pending.map((q) => (
               <QuestionCard
                 key={q.questionId}
@@ -315,82 +405,337 @@ export default function Overlay() {
             {latest ? (
               <Markdown text={latest} />
             ) : (
-              <p className="overlay-empty">{detail ? (running ? "Working…" : "No reply yet.") : "Loading…"}</p>
+              <p className="ql-empty">{detail ? (running ? "Working…" : "No reply yet.") : "Loading…"}</p>
             )}
           </div>
-          <textarea
-            ref={replyRef}
-            className="overlay-reply"
-            rows={2}
-            placeholder={running ? "Steer the running turn…" : "Reply…"}
-            value={reply}
-            onChange={(e) => setReply(e.target.value)}
-            onKeyDown={onReplyKey}
-          />
+          <div className="ql-reply">
+            <textarea
+              ref={replyRef}
+              rows={2}
+              placeholder={running ? "Steer the running turn…" : "Reply…"}
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              onKeyDown={onReplyKey}
+            />
+            <button className="primary ql-send" onClick={() => void send()} disabled={busy || reply.trim() === ""}>
+              {running ? "Steer" : "Send"}
+            </button>
+          </div>
         </section>
       ) : (
         <>
-          <input
-            ref={inputRef}
-            className="overlay-search"
-            autoFocus
-            spellCheck={false}
-            placeholder={online ? "Ask an agent, or find a thread…" : "Connecting to the daemon…"}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelected(0);
-            }}
-            onKeyDown={onSearchKey}
-          />
-          <div className="overlay-list" ref={listRef} role="listbox">
-            {items.map((item, i) => (
-              <div
-                key={item.key}
-                data-index={i}
-                role="option"
-                aria-selected={i === current}
-                className={`overlay-row${i === current ? " on" : ""}`}
-                onMouseMove={() => i !== current && setSelected(i)}
-                onClick={(e) => activate(item, e.metaKey || e.ctrlKey)}
-              >
-                {item.kind === "new" ? (
-                  <>
-                    <span className="overlay-row-title">
-                      New thread: <em>{item.prompt}</em>
-                    </span>
-                    <span className="overlay-row-meta">{item.project.name}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="overlay-row-title">{item.thread.title}</span>
-                    {STATUS_LABEL[item.status] && (
-                      <span className={`status-chip ${item.status}`}>{STATUS_LABEL[item.status]}</span>
-                    )}
-                    {item.project && <span className="overlay-row-meta">{item.project.name}</span>}
-                  </>
-                )}
-              </div>
-            ))}
-            {online && items.length === 0 && (
-              <p className="overlay-empty">
-                {projects.length === 0 ? "Add a project in AgentTunnel first." : "No threads yet. Type to start one."}
-              </p>
+          <div className="ql-search">
+            <span className="ql-search-icon" aria-hidden="true">
+              ⌕
+            </span>
+            <input
+              ref={inputRef}
+              autoFocus
+              spellCheck={false}
+              placeholder={online ? "Ask an agent, or find a thread…" : "Connecting to the daemon…"}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSelected(0);
+              }}
+              onKeyDown={onSearchKey}
+              aria-label="Ask an agent or find a thread"
+            />
+            <div className="ql-tally">
+              {tallies.asking > 0 && <span className="status-chip asking">{tallies.asking} need you</span>}
+              {tallies.running > 0 && <span className="status-chip running">{tallies.running} working</span>}
+              {tallies.unseen > 0 && <span className="status-chip unseen">{tallies.unseen} done</span>}
+            </div>
+          </div>
+
+          <div className={`ql-body${currentThread ? "" : " solo"}`}>
+            <div className="ql-list" ref={listRef} role="listbox" aria-label="Threads and new prompts">
+              {sections.map((section) => (
+                <div key={section.key}>
+                  {section.title && <div className="ql-section">{section.title}</div>}
+                  {section.items.map((item) => {
+                    const index = indexOfKey.get(item.key) ?? 0;
+                    return (
+                      <LauncherRow
+                        key={item.key}
+                        item={item}
+                        index={index}
+                        active={index === current}
+                        onHover={() => index !== current && setSelected(index)}
+                        onClick={(e) => activate(item, e.metaKey || e.ctrlKey)}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+              {online && items.length === 0 && (
+                <p className="ql-empty">
+                  {projects.length === 0
+                    ? "Add a project in AgentTunnel first."
+                    : query.trim()
+                      ? "No matching threads. Press Enter to start one."
+                      : "No threads yet. Type to start one."}
+                </p>
+              )}
+            </div>
+            {currentThread && (
+              <aside className="ql-preview" aria-label="Thread preview">
+                <PreviewPane
+                  row={currentThread}
+                  detail={preview?.id === currentThread.id ? preview : null}
+                  progress={progress}
+                />
+              </aside>
             )}
           </div>
         </>
       )}
-      <footer className="overlay-foot">
+      <footer className="ql-foot">
         {error ? (
-          <span className="overlay-error">{error}</span>
+          <span className="ql-error">{error}</span>
         ) : openId ? (
-          <span>
-            ↵ send · ⇧↵ newline{running ? " · ⌘. stop" : ""} · ⌘O open in app · esc back
+          <span className="ql-keys">
+            <span>
+              <kbd className="ql-kbd">↵</kbd> send
+            </span>
+            <span>
+              <kbd className="ql-kbd">⇧↵</kbd> newline
+            </span>
+            {running && (
+              <span>
+                <kbd className="ql-kbd">⌘.</kbd> stop
+              </span>
+            )}
+            {shell && (
+              <span>
+                <kbd className="ql-kbd">⌘O</kbd> app
+              </span>
+            )}
+            {webUrl && (
+              <span>
+                <kbd className="ql-kbd">⇧⌘O</kbd> web
+              </span>
+            )}
+            <span>
+              <kbd className="ql-kbd">esc</kbd> back
+            </span>
           </span>
         ) : (
-          <span>↑↓ select · ↵ {items[current]?.kind === "new" ? "start" : "open"} · ⌘↵ open in app · esc close</span>
+          <span className="ql-keys">
+            <span>
+              <kbd className="ql-kbd">↑↓</kbd> select
+            </span>
+            <span>
+              <kbd className="ql-kbd">↵</kbd> {currentItem?.kind === "new" ? "start" : "open"}
+            </span>
+            {shell && (
+              <span>
+                <kbd className="ql-kbd">⌘↵</kbd> app
+              </span>
+            )}
+            {webUrl && (
+              <span>
+                <kbd className="ql-kbd">⇧⌘↵</kbd> web
+              </span>
+            )}
+            <span>
+              <kbd className="ql-kbd">esc</kbd> close
+            </span>
+          </span>
         )}
       </footer>
     </div>
   );
+}
+
+/** LauncherRow is one line in the list: a thread, or a prompt to start one. */
+function LauncherRow({
+  item,
+  index,
+  active,
+  onHover,
+  onClick,
+}: {
+  item: OverlayItem;
+  index: number;
+  active: boolean;
+  onHover: () => void;
+  onClick: (e: { metaKey: boolean; ctrlKey: boolean }) => void;
+}) {
+  if (item.kind === "new") {
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row new${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">
+            Start <em>“{item.prompt}”</em>
+          </span>
+          <span className="ql-row-sub">{item.project.name}</span>
+        </span>
+        <span className="ql-new-label">↵ start</span>
+      </div>
+    );
+  }
+  const t = item.thread;
+  const status = STATUS_LABEL[item.status];
+  const running = (t.runningAgents ?? 0) > 0;
+  return (
+    <div
+      data-index={index}
+      role="option"
+      aria-selected={active}
+      className={`ql-row${active ? " on" : ""}`}
+      onMouseMove={onHover}
+      onClick={onClick}
+    >
+      <span className="ql-row-main">
+        <span className="ql-row-title">{t.title}</span>
+        <span className="ql-row-sub">{threadSubtitle(t, item.project?.name)}</span>
+      </span>
+      <span className="ql-row-side">
+        {running && (
+          <span className="ql-mark run" title={`${t.runningAgents} agent(s) running`}>
+            <i className="ql-dot spin" />
+            {t.runningAgents}
+          </span>
+        )}
+        {status && <span className={`status-chip ${item.status}`}>{status}</span>}
+        <span className="ql-row-meta">{item.project?.name ?? ""}</span>
+      </span>
+    </div>
+  );
+}
+
+/** threadSubtitle is the quiet second line: activity age plus the shape of the
+ * work (agents, draft, subthread, schedule). */
+function threadSubtitle(t: OverlayThread, projectName?: string): string {
+  const bits: string[] = [];
+  const age = fmtAge(t.updatedAt);
+  if (age) bits.push(age === "now" ? "active now" : `active ${age} ago`);
+  if (t.draft) bits.push("draft");
+  if (t.parentThreadId) bits.push("subthread");
+  if (t.waiting) bits.push("scheduled");
+  if ((t.agents ?? 0) > 1) bits.push(`${t.agents} agents`);
+  if (bits.length === 0) bits.push(projectName ?? "thread");
+  return bits.join(" · ");
+}
+
+/** PreviewPane is the right-hand glance at the highlighted thread: status,
+ * progress, the plan, the team, and the newest reply. */
+function PreviewPane({
+  row,
+  detail,
+  progress,
+}: {
+  row: OverlayThread;
+  detail: Detail | null;
+  progress: ReturnType<typeof overlayProgress>;
+}) {
+  const reply = detail ? lastReply(detail.messages) : undefined;
+  const loaded = detail?.id === row.id;
+  const agents = loaded ? Object.entries(detail?.agents ?? {}) : [];
+  const planPct = progress.tasksTotal > 0 ? Math.round((progress.tasksDone / progress.tasksTotal) * 100) : 0;
+  return (
+    <>
+      <div className="ql-pv-head">
+        <span className="ql-pv-title">{row.title}</span>
+        <span className={`status-chip ${threadStatus(row)}`}>{STATUS_LABEL[threadStatus(row)]}</span>
+      </div>
+      <div className="ql-pv-meta">
+        {row.worktree?.branch && (
+          <span>
+            branch <b>{row.worktree.branch}</b>
+          </span>
+        )}
+        <span>
+          <b>{row.messages}</b> messages
+        </span>
+        {row.updatedAt && <span>updated {fmtAge(row.updatedAt)}</span>}
+      </div>
+
+      <div className="ql-pv-stats">
+        <div className="ql-stat">
+          <div className="ql-stat-k">Agents</div>
+          <div className={`ql-stat-v${progress.agentsRunning > 0 ? " run" : ""}`}>
+            {progress.agentsTotal === 0 ? "—" : `${progress.agentsRunning}/${progress.agentsTotal}`}
+          </div>
+        </div>
+        <div className="ql-stat">
+          <div className="ql-stat-k">Done</div>
+          <div className={`ql-stat-v${progress.agentsDone > 0 ? " ok" : ""}`}>{progress.agentsDone}</div>
+        </div>
+        {progress.agentsFailed > 0 && (
+          <div className="ql-stat">
+            <div className="ql-stat-k">Failed</div>
+            <div className="ql-stat-v err">{progress.agentsFailed}</div>
+          </div>
+        )}
+        <div className="ql-stat">
+          <div className="ql-stat-k">Messages</div>
+          <div className="ql-stat-v">{row.messages}</div>
+        </div>
+      </div>
+
+      {progress.tasksTotal > 0 && (
+        <div>
+          <div className="ql-pv-label">
+            Plan · {progress.tasksDone}/{progress.tasksTotal} done
+          </div>
+          <div className="ql-bar" role="progressbar" aria-valuenow={planPct} aria-valuemin={0} aria-valuemax={100}>
+            <i style={{ width: `${planPct}%` }} />
+          </div>
+        </div>
+      )}
+
+      {agents.length > 0 && (
+        <div>
+          <div className="ql-pv-label">Team</div>
+          <ul className="ql-team">
+            {agents.slice(0, 6).map(([id, a]) => (
+              <li key={id}>
+                <i className={`ql-dot${a.status === "running" ? " spin" : ""}`} style={dotStyle(a.status)} />
+                <span className="ql-team-name">{a.name || a.role || id}</span>
+                <span className="ql-team-status">{a.status}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="ql-pv-reply-wrap">
+        <div className="ql-pv-label">Latest reply</div>
+        <div className="ql-pv-reply">
+          {!loaded ? (
+            <p className="ql-empty">Loading…</p>
+          ) : reply ? (
+            <Markdown text={reply} />
+          ) : (
+            <p className="ql-empty">{row.runningAgents ? "Working…" : "No reply yet."}</p>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** dotStyle colours the roster dot by agent status; a running agent keeps the
+ * spinner's transparent centre. */
+function dotStyle(status?: string): { background: string } {
+  switch (status) {
+    case "running":
+      return { background: "transparent" };
+    case "succeeded":
+      return { background: "var(--ok)" };
+    case "failed":
+    case "cancelled":
+      return { background: "var(--err)" };
+    default:
+      return { background: "var(--faint)" };
+  }
 }
