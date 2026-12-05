@@ -232,6 +232,19 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .toc a:hover { color: var(--fg); text-decoration: none; }
 .toc li.sub a { padding-left: 1.6rem; }
 
+/* Diagrams */
+
+.mermaid {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
 /* Footer */
 
 .footer {

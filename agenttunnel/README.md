@@ -10,6 +10,10 @@ the whole product; the repository root holds only CI, issue templates, and repo
 docs. (The earlier TypeScript implementation was removed when this one became
 the main app — git history retains it.)
 
+The user docs live in [`../site`](../site), including
+[Architecture](../site/architecture.md) with diagrams of the turn loop, the
+event core, and the provider boundary.
+
 ## Why Go
 
 The daemon supervises N concurrent provider subprocesses and fans their streams
@@ -23,19 +27,29 @@ stays light.
 ```
 agenttunnel/
   cmd/atd/            the daemon entrypoint (HTTP + WebSocket server)
+  cmd/agenttunnel/    the CLI, TUI, and service commands
+  cmd/atrelay/        the self-hosted relay for phones
   internal/
     contracts/        wire types: roles, harnesses, commands, events, usage, logs
     domain/           event-sourced core: Decider (pure) + Projector + Engine
     providers/        provider abstraction: Driver + ProcessAdapter + registry
     orchestrator/     roles, dispatch protocol, auto mode, dependency scheduler,
-                      spawn gating, peer mailbox, council
-    contextstore/     shared notebook, per-thread context, inherited context, mailbox
+                      solo turns, closing pass, spawn gating, peer mailbox, council
+    contextstore/     shared notebook, inherited context, mailbox
+    checkpoint/       per-turn worktree snapshots and restore
+    worktree/         git worktree cut, remove, and prune
+    scm/              GitHub/GitLab pull requests and issues via gh/glab
     usage/            collective token/cost ledger (orchestrator vs subagents)
-    logstore/         per-agent log buffer + JSONL file sink
+    logstore/         per-thread log buffer + JSONL file sink
     gitdiff/          working-tree diff parser for the review view
     transport/        JSON-RPC over WebSocket; streamed thread events
+    cli/              CLI and TUI
+    webui/            the embedded web client
+    relay/            daemon side of the relay connection
   pkg/daemon/         public assembly (engine + orchestrator + HTTP surface)
-  desktop/            Wails v3 desktop client (embeds the daemon)
+  pkg/relay/          relay server
+  desktop/            Wails v3 desktop client (embeds or attaches to the daemon)
+  mobile/             Expo phone client (built from source)
 ```
 
 ## Install from a release
@@ -208,8 +222,8 @@ Agents coordinate beyond the turn loop:
 
 | Feature                                                       | Where                                                                      |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Roles: orchestrator, planner, executor, tester (QA), reviewer | `contracts/role.go` — a **registry**, so custom roles can be added         |
-| Run any agent                                                 | `providers/` — 7 built-in drivers behind one interface                     |
+| Roles: orchestrator, planner, executor, tester, reviewer, facilitator, plus experimental context manager and wildcard | `contracts/role.go` — a **registry**, so custom roles can be added |
+| Run any agent                                                 | `providers/` — 5 built-in drivers behind one interface                     |
 | Auto mode (orchestrator picks each task's model)              | `orchestrator/runner.go` `resolveModel`                                    |
 | Collective usage incl. the orchestrator                       | `usage/ledger.go`, `domain/thread.go` (orchestrator vs subagent split)     |
 | Logs for every agent/subagent                                 | `logstore/`, exposed as `agents.logs`                                      |
@@ -219,39 +233,63 @@ Agents coordinate beyond the turn loop:
 | Subagent sub-spawns gated by the lead                         | `orchestrator/spawns.go` — proposals pend until approved                   |
 | Council (parallel debate to a synthesized outcome)            | `orchestrator/council.go`                                                  |
 | Agent graph (spawn tree, dependencies, message arcs)          | `desktop/frontend/src/lib/graph.ts`                                        |
-| Steering a running turn                                       | `thread.steer`; consumed by the lead's next pass, or between tool calls on a solo Claude or Pi thread (`steering` hook / extension) |
+| Steering a running turn                                      | `thread.steer`; consumed by the lead's next pass, or between tool calls on any solo harness (`steering` hook / extension) |
+| Solo threads                                                  | `orchestrator/solo.go`; `thread.setSolo`; one agent, no dispatch          |
+| Subthreads                                                    | `transport/subthread.go`; at most 4 per thread, shared worktree, report to parent |
+| Turn checkpoints and rewind                                   | `checkpoint/`, `transport/checkpoints.go`; `thread.checkpoints`, `thread.rewind` |
+| Closing pass and final report                                 | `orchestrator/orchestrator.go`; verify results, dispatch nothing          |
+| Shared notebook and inherited context                         | `contextstore/`; `notebooks/<thread>.jsonl`, `.orchestrator-context/`     |
 | Review diff with line comments back to agents                 | `gitdiff/`, `review.*` RPC, Review tab; submitted comments start a review turn |
 | Stoppable turns and agents                                    | `thread.turn.stop`, `agents.stop` — real process-group teardown            |
-| GitHub/GitLab awareness                                       | **not yet** — next up                                                      |
+| GitHub/GitLab awareness                                       | `scm/`; `pr.*` and `issues.list` over `gh` / `glab`                        |
 
 ## RPC surface
 
-Threads: `thread.create`, `thread.list`, `thread.get`, `thread.rename`,
-`thread.delete`, `thread.subscribe`, `thread.turn.start`, `thread.turn.stop`,
-`thread.steer`, `thread.btw` (side question: answered from a snapshot, never recorded or steering; follow-ups on the same thread carry the previous exchanges in memory, reset when the thread advances to the next turn),
-`thread.setAutoMode`, `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-`thread.council.start`.
+The dispatcher has over a hundred methods; the grouped list below is the map,
+not the full inventory. `internal/transport/rpc.go` is authoritative.
 
-Agents and usage: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`.
+- **Threads**: `thread.create`, `thread.open`, `thread.fork`, `thread.list`,
+  `thread.get`, `thread.describe`, `thread.rename`, `thread.delete`,
+  `thread.setArchived`, `thread.markSeen`, `thread.subscribe`.
+- **Turns**: `thread.turn.start`, `thread.turn.stop`, `thread.steer`,
+  `thread.btw` (a side question answered from a snapshot; never recorded or
+  steering, and follow-ups reset when the thread advances),
+  `thread.runCommand`, `thread.council.start`.
+- **Thread runtime**: `thread.setAutoMode`, `thread.setAutoApprovedModels`,
+  `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
+  `thread.setSolo`, `thread.setRoleRuntime`, `thread.setStatusPeriod`.
+- **Scheduling**: `thread.schedule`, `thread.unschedule`.
+- **Checkpoints**: `thread.checkpoints`, `thread.checkpoint.diff`,
+  `thread.rewind`.
+- **Agents and usage**: `agents.list`, `agents.logs`, `agents.stop`, `usage.get`,
+  `usage.limits`, `stats.harnesses`, `stats.teams`, `stats.models`.
+- **Review**: `review.diff`, `review.comment`, `review.submit` (sends pending
+  comments as a turn). **Questions**: `question.answer`, `question.dismiss`.
+- **Context**: `context.inherited.get`, `context.inherited.save`,
+  `context.inherited.rule.save`, `context.inherited.rule.delete`.
+- **Files**: `files.tree`, `files.search`, `files.read`, `markdown.read`,
+  `fs.list`, `fs.read`, `fs.write`, `fs.browse`.
+- **Projects and worktrees**: `project.list`, `project.create`,
+  `project.delete`, `worktree.list`, `worktree.create`, `worktree.remove`,
+  `worktree.prune`.
+- **SCM**: `pr.status`, `pr.list`, `pr.states`, `pr.commit`, `pr.push`,
+  `pr.pull`, `pr.create`, `pr.ready`, `pr.merge`, `issues.list`, `deps.check`.
+- **Master chat**: `master.send`, `master.runtime.get`, `master.runtime.set`,
+  `master.reporter.get`, `master.reporter.set`, `master.history.*`.
+- **Relay and remote**: `relay.*` (status, enable, pair, devices, tunnel) and
+  `remote.whatsapp.*`.
+- **Registry and settings**: `roles.list`, `harness.list`, `harness.updates`,
+  `harness.update`, `models.refresh`, `models.add`, `settings.get`,
+  `settings.set`, `app.info`, `update.check`, `update.apply`.
+- **Desktop handoff**: `thread.open`, `app.open` (how `agenttunnel-desktop
+  <dir>` reaches a running window).
 
-Review: `review.diff`, `review.comment`, `review.submit` (sends pending comments as a turn).
+Pushed frames are `thread.event`, `thread.changed`, `app.open`, and
+`remote.status.changed`.
 
-Context: `context.save`, `context.inherited.get`, `context.inherited.save`,
-`context.inherited.rule.save`, `context.inherited.rule.delete`.
-
-Desktop handoff: `thread.open` (open a thread for a directory, creating the
-project when unknown), `app.open` (broadcast an open-thread/focus request to
-every connected client — how `agenttunnel-desktop <dir>` reaches a running app).
-
-Files: `files.tree`, `files.read`.
-
-Registry and settings: `roles.list`, `harness.list`, `harness.updates`,
-`harness.update` (checks published CLI versions, upgrades only affected
-harnesses), `models.refresh`, `models.add`, `project.create`, `project.list`,
-`project.delete`, `settings.get`, `settings.set`. A `lead` patch
-(`{harness, model, variant}`) pins the master orchestrator's runtime; empty
-fields inherit the Orchestrator role, and `thread.setLeadRuntime` still
-overrides it per lead.
+A `lead` patch in `settings.set` (`{harness, model, variant}`) pins the master
+orchestrator's runtime; empty fields inherit the Orchestrator role, and
+`thread.setLeadRuntime` still overrides it per lead.
 
 ## Where state lives
 
@@ -260,20 +298,27 @@ Everything the daemon persists sits under `<home>/.agenttunnel` (override with
 
 ```
 ~/.agenttunnel/
-  settings.json           configuration (projects, roles, harnesses, models)
+  settings.json             configuration (projects, roles, harnesses, models)
+  prefs.json                per-viewer preferences
   threads/<threadId>.jsonl  the append-only event log per thread
-  logs/agent-output/      per-agent log files
-  .orchestrator-context/  the global inherited context
+  notebooks/<threadId>.jsonl  the thread's shared context notebook
+  logs/thread-output/       one log file per thread
+  logs/actions.jsonl        the action log
+  attachments/              images attached to prompts
+  checkpoints/              temporary git indexes for checkpoint capture
+  .orchestrator-context/    the global inherited context
+  daemon.json               address, token, and pid of the running daemon
+  desktop.json              handoff record for a running desktop window
 ```
 
 Threads are event-sourced, so the file is the source of truth: the read model is
 rebuilt by replaying it on start. A torn final line from an interrupted write is
-skipped rather than failing the whole thread.
+skipped rather than failing the whole thread. Checkpoint trees live in the
+project repo under `refs/agenttunnel/checkpoints`; only the temporary indexes
+live here.
 
 ## Next
 
 - A SQLite-backed event store in place of the JSONL log, for larger histories and
   indexed queries.
-- GitHub / GitLab connection + PR awareness as a `sourceControl` layer.
-- Streaming token deltas from adapters into the thread timeline.
-- Per-role harness/model configuration from the UI.
+- A checkpoints and rewind UI (the RPCs and storage exist; no client uses them yet).

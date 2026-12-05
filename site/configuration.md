@@ -13,23 +13,28 @@ The daemon keeps everything under one directory. The default is `~/.agenttunnel`
 ```
 ~/.agenttunnel/
   settings.json              projects, roles, harnesses, models, relay, and other settings
-  prefs.json                 per-viewer preferences
+  prefs.json                 per-viewer preferences: theme, panel layout, and similar
   threads/<thread>.jsonl     the event log of each thread; the source of truth
+  notebooks/<thread>.jsonl   each thread's shared context notebook
   logs/thread-output/        each thread's agent output, as <thread>.log
-  logs/actions.jsonl         the action log
+  logs/actions.jsonl         the action log: commands, events, RPCs, tool calls
   attachments/               files attached to prompts
+  checkpoints/               temporary git indexes used while capturing checkpoints
   .orchestrator-context/     the inherited context shared by every project
   update-notes.json          release notes from the last update
   relay.json                 relay state (when the relay is used)
   whatsapp.json, whatsapp.db WhatsApp link state (when WhatsApp is linked)
   daemon.json                how to reach the running daemon: address, token, pid
   daemon.lock                held briefly while a daemon starts
+  desktop.json               handoff point for a running desktop window
   atd.log                    output of a daemon started by the CLI
 ```
 
 Threads are event-sourced. On start, the daemon replays each `threads/*.jsonl` file to rebuild its state, so the files are what matter for backups. A torn final line from an interrupted write is skipped. A thread with no activity is not saved at all.
 
-`daemon.json` holds the token and is removed when the daemon exits. Don't share it.
+Each thread's shared notebook is in `notebooks/` and is rebuilt by replaying its file. It survives a daemon restart and is deleted with its thread. Checkpoint snapshots are **not** in this directory: they are unreachable commits under `refs/agenttunnel/checkpoints` inside the project repository. See [Checkpoints and rewind](checkpoints.html).
+
+`daemon.json` holds the token and is removed when the daemon exits. Don't share it. `desktop.json` is the similar handoff record for a running desktop window.
 
 Back up `~/.agenttunnel` by copying it while the daemon is stopped. To delete everything, stop the daemon and remove the directory. This cannot be undone.
 
@@ -48,12 +53,17 @@ The daemon writes `settings.json`, so change settings through the desktop app or
 | `approvedByHarness` | `{}` | models auto mode may use, per harness: `{ "<harness>": ["<model>", ...] }` |
 | `customModels` | `{}` | models you added, per harness. Claude and Codex have no model listing, so add theirs here. |
 | `disabledHarnesses` | `[]` | harnesses the daemon will not use |
-| `disabledRoles` | `[]` | roles that are off. The orchestrator and executor are required and ignore this. |
+| `disabledRoles` | `[]` | roles that are off. The orchestrator, executor, and reviewer are required and ignore this. |
 | `experimentalRoles` | `false` | allow the Context Manager and Wildcard roles |
 | `staleAfterMinutes` | `30` | minutes of inactivity before a thread counts as stale (1 to 43200) |
 | `relay` | `{ "enabled": false, "url": "" }` | the outbound relay. See [Remote access](remote-access.html#relay). |
 | `masterRuntime` | unset | the runtime of the master chat (`harness`, `model`, `variant`) |
 | `masterReporter` | `false` | send a status report over WhatsApp whenever the connection is established |
+
+Per-thread settings are part of the thread's event log, not `settings.json`:
+solo runtime (`thread.setSolo`), role and lead runtimes, auto mode, approved
+models, peer messaging, status period, and the schedule. Read them with
+`thread.get` and change them with the matching RPC.
 
 `approvedModels` is an older flat allowlist. The daemon reads it once to migrate to `approvedByHarness`.
 

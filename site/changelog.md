@@ -9,7 +9,37 @@ Tagged releases (`vX.Y.Z`) are the stable builds. `main-<sha>` prereleases are n
 
 ## Unreleased
 
-No changes since v0.44.0.
+### Features
+
+- core: checkpoints capture each turn and revert the workspace [(#261)](https://github.com/agenttunnel/AgentTunnel/pull/261)
+- core: solo threads can start subthreads [(#262)](https://github.com/agenttunnel/AgentTunnel/pull/262)
+- core: steering reaches solo agents between tool calls [(#266)](https://github.com/agenttunnel/AgentTunnel/pull/266)
+- core: the shared notebook survives daemon restarts [(#272)](https://github.com/agenttunnel/AgentTunnel/pull/272)
+- core: executor and tester prompts ask for a done report [(#274)](https://github.com/agenttunnel/AgentTunnel/pull/274)
+- core: a closing pass reads the results before the final report [(#278)](https://github.com/agenttunnel/AgentTunnel/pull/278)
+- core: subagents see the user request and the lead sets acceptance checks [(#279)](https://github.com/agenttunnel/AgentTunnel/pull/279)
+- desktop: undo and redo for rename, archive, and mode changes [(#271)](https://github.com/agenttunnel/AgentTunnel/pull/271)
+- desktop: solo threads take an identity color [(#268)](https://github.com/agenttunnel/AgentTunnel/pull/268)
+
+### Fixes
+
+- core: auto-mode settings persist, and threads pick their own models [(#257)](https://github.com/agenttunnel/AgentTunnel/pull/257)
+- core: review tab shows files an agent created but never committed [(#260)](https://github.com/agenttunnel/AgentTunnel/pull/260)
+- core: failed subagents and unmet dependencies reach the lead [(#273)](https://github.com/agenttunnel/AgentTunnel/pull/273)
+- core: council marks positions kept from a failed member as stale [(#275)](https://github.com/agenttunnel/AgentTunnel/pull/275)
+- core: clipped thread results say they were clipped [(#277)](https://github.com/agenttunnel/AgentTunnel/pull/277)
+- providers: command code tool calls show as cards [(#264)](https://github.com/agenttunnel/AgentTunnel/pull/264)
+- providers: cursor agent turns no longer stop at workspace trust [(#265)](https://github.com/agenttunnel/AgentTunnel/pull/265)
+- providers: oversized harness output line fails the run explicitly [(#276)](https://github.com/agenttunnel/AgentTunnel/pull/276)
+- desktop: compact mode fills the window with the thread [(#267)](https://github.com/agenttunnel/AgentTunnel/pull/267)
+- desktop: @ menu shows up to 50 file matches [(#269)](https://github.com/agenttunnel/AgentTunnel/pull/269)
+- stats: global stats show the model that actually ran [(#263)](https://github.com/agenttunnel/AgentTunnel/pull/263)
+- installer: uninstall removes files from a CLI that predates the service [(#259)](https://github.com/agenttunnel/AgentTunnel/pull/259)
+
+### Other
+
+- docs: public docs site and changelog on GitHub Pages [(#258)](https://github.com/agenttunnel/AgentTunnel/pull/258)
+- docs(site): restyle docs to follow the OpenCode docs layout [(#270)](https://github.com/agenttunnel/AgentTunnel/pull/270)
 
 ## v0.44.0 (2026-11-23)
 

@@ -47,7 +47,10 @@ agenttunnel projects rm <id-or-path>
 
 ## 3. Start a thread
 
-Create a thread in the project and send a task in the composer. The first turn starts the **orchestrator**, which plans the work and dispatches subagents.
+Create a thread in the project, pick **Multi-agent** or **Solo** in the setup, and send a task in the composer.
+
+- **Multi-agent** starts the **orchestrator**, which plans the work and dispatches subagents.
+- **Solo** runs one agent on the harness and model you pick, with no team.
 
 If the project is a git repository, the thread gets its own worktree on a new branch, so the agents never edit your checkout directly. See [Worktrees](worktrees.html).
 
@@ -88,5 +91,7 @@ agenttunnel run refactor-auth.md -f       # starts it and follows the output
 
 - [Threads](threads.html) and [Worktrees](worktrees.html): how a turn runs and where its files live.
 - [Orchestrator](orchestrator.html): how subagents are planned and dispatched.
+- [Checkpoints and rewind](checkpoints.html): undo a turn's file changes.
+- [Architecture](architecture.html): how the pieces fit together.
 - [CLI](cli.html): every command and flag.
 - [Configuration](configuration.html): settings and the state directory.
