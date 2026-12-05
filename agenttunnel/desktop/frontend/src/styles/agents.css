@@ -60,10 +60,11 @@
     transform: rotate(360deg);
   }
 }
+/* Reduced motion stops the spin but keeps the open arc, so a running agent
+   still reads as in progress rather than as a plain disc. */
 @media (prefers-reduced-motion: reduce) {
   .ag-glyph.ag-running {
     animation: none;
-    border-color: var(--warn);
   }
 }
 
