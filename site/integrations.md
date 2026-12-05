@@ -6,11 +6,13 @@ description: Web client, pull requests and issues, and WhatsApp updates.
 
 ## Web client
 
-`agenttunnel web [dir]` serves the web UI on `127.0.0.1`, and opens it in your browser. It prefers port 7878 and uses another free port if that one is taken. If a daemon is already running, the web UI attaches to it. Otherwise it starts one for the session. The web UI listens on loopback only.
+`agenttunnel web [dir]` serves the web UI on `127.0.0.1`, and opens it in your browser. It prefers port 7878 and uses another free port if that one is taken. If a daemon is already running, the web UI attaches to it. Otherwise it starts one for the session. The web UI listens on loopback only. It ships a PWA manifest, so a supported browser can install it as an app.
+
+The web client supports deep links (`/threads/<id>?tab=chat`), Back and Forward, and browser notifications. It reaches the daemon through the same WebSocket API as the desktop app.
 
 ## Pull requests and issues
 
-The **Pull request** panel and the `pr.*` and `issues.list` RPCs use your installed `gh` (GitHub) or `glab` (GitLab) CLI. They are not available unless that CLI is installed and signed in.
+The **Pull request** panel and the `pr.*` and `issues.list` RPCs use your installed `gh` (GitHub) or `glab` (GitLab) CLI. They are not available unless that CLI is installed and signed in. The panel is read-only: it shows the PR or MR, its checks, review, and comments. The `pr.*` RPCs also expose commit, push, pull, create, ready, and merge for clients that drive them.
 
 ## WhatsApp
 

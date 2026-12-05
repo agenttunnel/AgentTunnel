@@ -13,9 +13,15 @@ The app is written in Go: the `atd` daemon supervises concurrent provider
 subprocesses and fans their streams out over WebSocket, and a Wails v3 desktop
 client drives it. Both ship as static binaries.
 
+The Go app also includes a browser client, a self-hosted relay for phones, and
+an Expo mobile client built from source.
+
 > The previous TypeScript monorepo (web app, Electron desktop, mobile client,
 > relay) was removed when the Go app became the main product. Git history
 > retains everything.
+
+**Documentation:** [agenttunnel.github.io/AgentTunnel](https://agenttunnel.github.io/AgentTunnel/),
+including the [architecture overview](https://agenttunnel.github.io/AgentTunnel/architecture.html).
 
 ## Install
 
@@ -103,7 +109,8 @@ go build ./...
 ./desktop/build.sh   # desktop app: frontend + linked binary in desktop/bin/
 ```
 
-Architecture, the tool protocol, and how to hack on it: [agenttunnel/README.md](agenttunnel/README.md).
+Architecture, the tool protocol, and how to hack on it: [agenttunnel/README.md](agenttunnel/README.md)
+and the [docs architecture page](https://agenttunnel.github.io/AgentTunnel/architecture.html).
 
 ## License
 
