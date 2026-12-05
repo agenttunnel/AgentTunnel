@@ -35,6 +35,12 @@ curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/i
 the daemon, `agenttunnel`, the CLI, and `agenttunnel-desktop`, the desktop client. Linux needs GTK 4 and
 WebKitGTK 6.0 at runtime.
 
+The installer also keeps the **⌥T launcher** available: a login item starts the
+desktop app hidden (`agenttunnel-desktop --background`), so ⌥T (`Alt+T` off
+macOS) opens a Raycast-style panel from any app. The window stays closed until
+you reopen the app; ⌘Q keeps it quit until the next login.
+`AGENTTUNNEL_NO_LAUNCHER=1` skips the login item.
+
 To build a DMG locally instead:
 
 ```
@@ -76,8 +82,9 @@ From a checkout, run `sh agenttunnel/scripts/install.sh --uninstall`. Quit
 AgentTunnel and any running `atd` first; deleting files does not stop them.
 
 This removes `AgentTunnel.app` (from `~/Applications`, or `/Applications` when the
-installer did not use `AGENTTUNNEL_APP_DIR`) and the `atd`, `agenttunnel`, and
-`agenttunnel-desktop` commands from `~/.local/bin` (or `AGENTTUNNEL_INSTALL_DIR`).
+installer did not use `AGENTTUNNEL_APP_DIR`), the `atd`, `agenttunnel`, and
+`agenttunnel-desktop` commands from `~/.local/bin` (or `AGENTTUNNEL_INSTALL_DIR`),
+and the ⌥T login item.
 
 Your threads and settings in `~/.agenttunnel` are kept. To delete them too, which
 cannot be undone:

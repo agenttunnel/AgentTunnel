@@ -78,6 +78,15 @@ func installOverlay(app *application.App, main *application.WebviewWindow) {
 		log.Printf("agenttunnel-desktop: overlay shortcut: %v", err)
 	}
 
+	// Reopening the app (Dock click, opening it from Finder or Spotlight while
+	// it runs hidden) brings back the main window. Wails' default would show
+	// every hidden window, the launcher included, so this hook replaces it.
+	app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+		e.Cancel()
+		main.Show()
+		main.Focus()
+	})
+
 	app.Event.On("at:overlay-hide", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		focusMain, _ := data["focusMain"].(bool)

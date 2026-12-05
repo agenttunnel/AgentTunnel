@@ -1939,7 +1939,10 @@ export default function App() {
           setActiveId(threadId);
           reloadThreads();
         }
-        Window.Focus().catch(() => undefined);
+        // Show first: the window may be hidden (a background start, or closed under keep-running).
+        Window.Show()
+          .then(() => Window.Focus())
+          .catch(() => undefined);
       });
     })
       .catch(failed);

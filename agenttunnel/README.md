@@ -60,6 +60,11 @@ curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/i
 and `agenttunnel-desktop` (the desktop client) to `~/.local/bin`. Add that directory to `PATH` if it is
 not there already.
 
+The installer also adds a login item that starts the desktop app hidden, so the
+**⌥T launcher** (`Alt+T` off macOS) opens from any app. It is a LaunchAgent on
+macOS, started right away, and an XDG autostart entry on Linux, effective from
+the next login. Skip it with `AGENTTUNNEL_NO_LAUNCHER=1`.
+
 Install somewhere else, pin a release, or choose where the macOS app lands:
 
 ```bash
@@ -116,6 +121,10 @@ Then `agenttunnel-desktop` starts the app from anywhere. Opening a project:
 ```bash
 agenttunnel-desktop ~/code/my-project    # new thread in that project
 ```
+
+`agenttunnel-desktop --background` starts with the window hidden: the process
+answers ⌥T and serves the daemon until you quit it. That is what the installer's
+login item runs.
 
 An unknown directory becomes a new project (named after the directory); a known
 one (including through a symlink) reuses its existing project. If the app is

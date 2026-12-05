@@ -104,17 +104,10 @@ func launchDirArg(arg string) (string, error) {
 // a thread id focuses that thread. A missing or stale lock, or any connection
 // failure, reports false so the caller boots a fresh app instead.
 func forwardToRunning(stateDir, dir, thread string) bool {
-	lock, ok := readLock(stateDir)
-	if !ok {
-		return false
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, lock.WsURL, &websocket.DialOptions{
-		HTTPClient: &http.Client{Timeout: 2 * time.Second},
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + lock.Token}},
-	})
-	if err != nil {
+	ws, ok := dialRunning(ctx, stateDir)
+	if !ok {
 		return false
 	}
 	defer ws.CloseNow()
@@ -135,6 +128,35 @@ func forwardToRunning(stateDir, dir, thread string) bool {
 		fmt.Println("AgentTunnel is already running — focused it.")
 	}
 	return true
+}
+
+// appRunning reports whether an app answers at the launch lock, without
+// asking it to do anything.
+func appRunning(stateDir string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, ok := dialRunning(ctx, stateDir)
+	if ok {
+		ws.CloseNow()
+	}
+	return ok
+}
+
+// dialRunning connects to the daemon of the app named by the launch lock. A
+// missing or stale lock reports false.
+func dialRunning(ctx context.Context, stateDir string) (*websocket.Conn, bool) {
+	lock, ok := readLock(stateDir)
+	if !ok {
+		return nil, false
+	}
+	ws, _, err := websocket.Dial(ctx, lock.WsURL, &websocket.DialOptions{
+		HTTPClient: &http.Client{Timeout: 2 * time.Second},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + lock.Token}},
+	})
+	if err != nil {
+		return nil, false
+	}
+	return ws, true
 }
 
 // rpcCall performs one JSON-RPC call over the WebSocket and returns its
