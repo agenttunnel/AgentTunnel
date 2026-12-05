@@ -1142,6 +1142,24 @@ func clipResult(s string) string {
 	return contextstore.ClipMiddle(s, resultNotebookBytes) + fmt.Sprintf("\n[%d bytes total; read the full log with tool agent-logs]", len(s))
 }
 
+// projectChoices lists the environment's projects, one "- id: name (path)"
+// line each, for a lead that may start a subthread in another project. Empty
+// when there is no other project to choose.
+func (r *Runner) projectChoices() string {
+	if r.settings == nil {
+		return ""
+	}
+	projects := r.settings.Projects()
+	if len(projects) < 2 {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range projects {
+		fmt.Fprintf(&b, "- %s: %s (%s)\n", p.ID, p.Name, p.Path)
+	}
+	return b.String()
+}
+
 // workdir is the fallback directory handed to agents.
 func (r *Runner) workdir() string {
 	if r.settings == nil {

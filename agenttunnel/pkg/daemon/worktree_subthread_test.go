@@ -62,3 +62,60 @@ func TestSubthreadSpawnRecutsVanishedParentWorktree(t *testing.T) {
 	}
 	assertProjectUntouched(t, repo)
 }
+
+// A subthread started with --project runs in that project, on a worktree of
+// its own there: it neither shares the parent's checkout nor touches the other
+// project's.
+func TestSubthreadInAnotherProjectGetsItsOwnWorktreeThere(t *testing.T) {
+	d, c, logPath := newWorktreeDaemon(t)
+	_, parent := setupGitThread(t, c, newWorktreeRepo(t))
+	call(t, c, "turn", "thread.turn.start", map[string]any{"threadId": parent, "text": "first"})
+
+	other := newWorktreeRepo(t)
+	var proj struct {
+		Project struct {
+			ID string `json:"id"`
+		} `json:"project"`
+	}
+	json.Unmarshal(call(t, c, "p2", "project.create", map[string]any{"name": "Other", "path": other}), &proj)
+
+	events, unsub := d.Engine.Subscribe(parent)
+	defer unsub()
+	_, base := dialWS(t, d)
+	status, body := postToolKind(t, base, map[string]any{
+		"threadId": parent, "agentId": "agent-orchestrator", "kind": "subthread",
+		"task": "explore the billing module", "project": proj.Project.ID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("subthread call: status %d: %s", status, body)
+	}
+	var started struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+	}
+	json.Unmarshal(body, &started)
+	waitForReport(t, events, "subthread")
+
+	st, err := d.Engine.State(context.Background(), started.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ProjectID != proj.Project.ID || st.ParentThreadID != parent {
+		t.Fatalf("subthread filed under %q (parent %q)", st.ProjectID, st.ParentThreadID)
+	}
+	if st.Worktree == nil || st.Worktree.Inherited || st.Worktree.Path == threadRef(t, d, parent).Path {
+		t.Fatalf("subthread ref = %+v, want its own worktree", st.Worktree)
+	}
+	cwds := recordedCwds(t, logPath)
+	if last := cwds[len(cwds)-1]; !worktree.SamePath(last, st.Worktree.Path) {
+		t.Fatalf("subthread ran in %q, want %q", last, st.Worktree.Path)
+	}
+	assertProjectUntouched(t, other)
+
+	status, body = postToolKind(t, base, map[string]any{
+		"threadId": parent, "agentId": "agent-orchestrator", "kind": "subthread",
+		"task": "x", "project": "pr_missing",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("unknown project = %d: %s, want 400", status, body)
+	}
+}

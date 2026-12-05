@@ -8620,3 +8620,30 @@ section.turn {
   font-family: var(--mono);
   font-size: var(--fs-mono-sm);
 }
+.kg-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+}
+.kg-notes-help {
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+.kg-notes-row {
+  display: flex;
+  gap: var(--sp-2);
+}
+.kg-notes-row input {
+  flex: 1;
+}
+.kg-notes textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+}

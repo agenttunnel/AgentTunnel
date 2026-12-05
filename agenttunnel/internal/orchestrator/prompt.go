@@ -198,6 +198,9 @@ type OrchestratorPrompt struct {
 	PeerMailbox   bool
 	// Subthreads offers the subthread tool: the thread may start one.
 	Subthreads bool
+	// Projects lists the environment's projects a subthread may run in, one
+	// "- id: name (path)" line each. Empty renders no list.
+	Projects string
 	// DependencyThreads lists the threads this one was triggered by, rendered
 	// for the scheduling tool offer. Empty renders no section.
 	DependencyThreads string
@@ -338,7 +341,11 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\"\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\" [--project <project id>]\n")
+		if strings.TrimSpace(in.Projects) != "" {
+			b.WriteString("\nWork that belongs to another project of this environment runs there with --project: the subthread gets its own worktree in that project. The projects:\n")
+			b.WriteString(in.Projects)
+		}
 	}
 	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
 		section(&b, "Runtime choices")

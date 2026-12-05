@@ -2605,8 +2605,16 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		d.auditLog("context.entry.delete", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
 		return map[string]any{"ok": true}, nil
+
 	case "knowledge.graph", "knowledge.node":
 		return d.handleKnowledge(req)
+
+	case "notes.start":
+		var p notesParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.startNotes(ctx, p)
 
 	case "project.list":
 		return d.projectList(ctx), nil

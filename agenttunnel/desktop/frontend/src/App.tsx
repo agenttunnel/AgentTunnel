@@ -4122,9 +4122,11 @@ export default function App() {
             rpc={rpcRef.current}
             projects={projects}
             threads={threads}
-            onOpenThread={(threadId) => {
-              const t = threads.find((x) => x.id === threadId);
-              if (t?.projectId) openWorktreeThread(t.projectId, threadId);
+            onOpenThread={(threadId, knownProject) => {
+              // A notes thread just started is not in the list yet; its caller
+              // knows the project.
+              const project = knownProject ?? threads.find((x) => x.id === threadId)?.projectId;
+              if (project) openWorktreeThread(project, threadId);
             }}
           />
         </div>

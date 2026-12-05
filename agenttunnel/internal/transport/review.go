@@ -112,7 +112,7 @@ func (d *Dispatcher) reviewFix(ctx context.Context, id contracts.ThreadID, task,
 		if st.Worktree == nil {
 			return nil, fmt.Errorf("%w: this review reads the project checkout directly; start the fix in a new thread, which gets its own worktree", domain.ErrInvalidCommand)
 		}
-		child, err := d.startSubthread(ctx, id, task)
+		child, err := d.startSubthread(ctx, id, task, "")
 		if err != nil {
 			return nil, err
 		}
