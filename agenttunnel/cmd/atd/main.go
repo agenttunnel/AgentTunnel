@@ -23,6 +23,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/daemonlock"
 	"github.com/agenttunnel/agenttunnel-go/internal/discovery"
+	"github.com/agenttunnel/agenttunnel-go/internal/hotkey"
 	"github.com/agenttunnel/agenttunnel-go/internal/logrotate"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 	"github.com/agenttunnel/agenttunnel-go/internal/toolcli"
@@ -169,6 +170,18 @@ func run() int {
 		Handler:           d.Server.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// The daemon owns the system-wide launcher shortcut, so Option+T works with
+	// no desktop app running: a press asks an attached shell to show its panel,
+	// or starts the app for that press. Carbon dispatches hot keys on the main
+	// run loop only, so hotkey.Run takes this goroutine below and the HTTP
+	// server serves on its own. A platform or desktop that already owns the
+	// combination is logged and the daemon keeps serving.
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
 
 	log.Printf("atd listening on http://%s", ln.Addr())
 	if isLoopbackListener(ln) {
@@ -179,15 +192,42 @@ func run() int {
 		log.Printf("atd is bound off loopback; pairing URL omitted so the token stays out of logs (set --token and send Authorization: Bearer)")
 	}
 
+	serveErr := make(chan error, 1)
+	serveDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		defer close(serveDone)
+		serveErr <- srv.Serve(ln)
 	}()
 
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("atd: %v", err)
+	// The shortcut owns this goroutine until it is cancelled, so a listener that
+	// dies must cancel it too; otherwise a daemon whose server failed would sit
+	// in the shortcut loop instead of exiting.
+	shortcutCtx, stopShortcut := context.WithCancel(ctx)
+	defer stopShortcut()
+	go func() {
+		select {
+		case <-serveDone:
+			stopShortcut()
+		case <-shortcutCtx.Done():
+		}
+	}()
+
+	// Bind and pump the shortcut on this (the main) goroutine; the serve
+	// goroutine and the shutdown above already left it free. The loop returns
+	// on ctx cancellation, on a platform with no binding, or on a registration
+	// failure; serving carries on in every case.
+	if err := hotkey.Run(shortcutCtx, func() { launchOverlay(d.Server) }, func() {
+		d.Server.SetHoldsLauncher(true)
+	}); err != nil && !errors.Is(err, hotkey.ErrUnsupported) {
+		log.Printf("atd: launcher shortcut: %v", err)
+	}
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("atd: %v", err)
+		}
+	case <-ctx.Done():
 	}
 	return 0
 }

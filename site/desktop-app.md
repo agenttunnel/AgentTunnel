@@ -36,8 +36,13 @@ current app and closes when it loses focus.
 
 The launcher is a normal client, so it shows the same threads as the window,
 whether the app runs its own daemon or attaches to one (for example a headless
-`atd`). The installer adds a login item that starts the app hidden so ⌥T works
-without the window; see [Install](install.html).
+`atd`).
+
+The always-on `atd` owns ⌥T, so the shortcut works with the desktop app closed:
+a press asks a running app to show its panel, or starts the app for that one
+press and quits it when the panel closes. Only one process holds the key — the
+daemon when it runs, otherwise an app hosting its own daemon. See
+[Install](install.html).
 
 **Open in the browser** goes to the daemon's own address, which serves the same
 web UI a browser gets from `agenttunnel web`. It is available whenever the

@@ -47,6 +47,7 @@ export class Rpc {
   private pending = new Map<string, Pending>();
   private handlers = new Set<ThreadEventHandler>();
   private appOpenHandlers = new Set<AppOpenHandler>();
+  private launcherHandlers = new Set<() => void>();
   private notificationHandlers = new Set<NotificationHandler>();
   private closeHandlers = new Set<() => void>();
   private statusHandlers = new Set<(s: RpcStatus) => void>();
@@ -106,6 +107,9 @@ export class Rpc {
       let opened = false;
       ws.onopen = () => {
         opened = true;
+        // Tell the daemon a desktop shell is attached, so a launcher press is
+        // routed here instead of starting a new app process.
+        if (inDesktopShell()) this.call("client.hello", { shell: true }).catch(() => undefined);
         resolve();
       };
       ws.onerror = () => {
@@ -247,6 +251,13 @@ export class Rpc {
       this.appOpenHandlers.forEach((h) => h((msg.params ?? {}) as { threadId?: string; projectId?: string }));
       return;
     }
+    if (msg.method === "app.launcher") {
+      // The daemon owns the launcher shortcut; a press asks this shell to show
+      // its panel. Only the launcher view forwards it (to the native shell);
+      // the main window ignores it so one press cannot toggle twice.
+      this.launcherHandlers.forEach((h) => h());
+      return;
+    }
     if (msg.method) {
       this.notificationHandlers.forEach((h) => h({ method: msg.method as string, params: msg.params }));
       return;
@@ -299,6 +310,15 @@ export class Rpc {
     this.appOpenHandlers.add(handler);
     return () => {
       this.appOpenHandlers.delete(handler);
+    };
+  }
+
+  /** onLauncher subscribes to app.launcher pushes: the daemon owns the
+   * system-wide shortcut and a press asks this shell to show its panel. */
+  onLauncher(handler: () => void): () => void {
+    this.launcherHandlers.add(handler);
+    return () => {
+      this.launcherHandlers.delete(handler);
     };
   }
 
@@ -489,6 +509,21 @@ export function installExternalLinks(): void {
     },
     true,
   );
+}
+
+/**
+ * emitLauncherBind asks the desktop shell to bind the launcher shortcut itself.
+ * The daemon reports whether it holds the chord (app.info); a daemon that does
+ * not — Linux, Windows, or an atd from before the daemon-owned launcher — leaves
+ * the chord to the shell, which answers it until it quits.
+ */
+export function emitLauncherBind(): void {
+  if (!inDesktopShell()) return;
+  try {
+    Events.Emit("at:launcher-bind", null);
+  } catch {
+    /* not running under the desktop shell */
+  }
 }
 
 /**

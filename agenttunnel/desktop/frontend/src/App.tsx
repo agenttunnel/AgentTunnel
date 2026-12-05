@@ -14,6 +14,7 @@ import {
 import { Window } from "@wailsio/runtime";
 import {
   discover,
+  emitLauncherBind,
   inDesktopShell,
   pickFolder,
   rediscover,
@@ -1878,6 +1879,15 @@ export default function App() {
           if (n && !cancelled) setReleaseNotes(n);
         })
         .catch(() => {});
+      // The daemon owns ⌥T when it can, so the shortcut works with the app
+      // closed. When it cannot (Linux, Windows, or an older atd) this shell
+      // takes the chord; the shell binds it, so ask over a capability event.
+      rpc
+        .call<{ launcherShortcut?: boolean }>("app.info")
+        .then((info) => {
+          if (!info?.launcherShortcut) emitLauncherBind();
+        })
+        .catch(() => emitLauncherBind());
       try {
         const [r, h, list, projs, s] = await Promise.all([
           rpc.call<Role[]>("roles.list"),

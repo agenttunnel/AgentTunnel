@@ -12,14 +12,15 @@
 # or Task Scheduler) through `agenttunnel daemon install`. Re-running the install
 # updates in place and restarts that service so it runs the new atd.
 #
-# The Option+T launcher lives in the desktop app, so install also adds a login
-# item that starts the app hidden (`agenttunnel-desktop --background`): a
-# LaunchAgent on macOS, started right away, or an XDG autostart entry on Linux,
-# effective from the next login. Re-running the install restarts it on the new app.
+# The Option+T launcher belongs to that always-on daemon: it owns the shortcut
+# and starts the app for one press when it is not running (macOS and GNOME/X11;
+# see internal/hotkey). No login item is needed. To keep the shortcut, keep the
+# service: `agenttunnel daemon uninstall` gives Option+T back to the desktop app,
+# which answers it only while it runs.
 #
-# To uninstall, pass --uninstall. It stops and removes the service and the login
-# item, then removes the binaries and the macOS app, but keeps ~/.agenttunnel
-# (threads and settings):
+# To uninstall, pass --uninstall. It stops and removes the service, then removes
+# the binaries and the macOS app, but keeps ~/.agenttunnel (threads and
+# settings):
 #   curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/install-agenttunnel-go.sh | sh -s -- --uninstall
 #
 # Environment:
@@ -29,9 +30,10 @@
 #   AGENTTUNNEL_REPO         GitHub repository (default: agenttunnel/AgentTunnel).
 #   AGENTTUNNEL_BASE_URL     Override the release download base URL.
 #   AGENTTUNNEL_NO_SERVICE   Set to 1 to skip registering the always-on service.
-#   AGENTTUNNEL_NO_LAUNCHER  Set to 1 to skip the Option+T login item.
 set -eu
 
+# The pre-hotkey login item. Install removes it so two processes never fight
+# over the combination; the names stay so --uninstall still cleans up an old one.
 launcher_label="com.agenttunnel.launcher"
 launcher_plist="${HOME:-/tmp}/Library/LaunchAgents/${launcher_label}.plist"
 launcher_desktop="${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/autostart/agenttunnel-launcher.desktop"
@@ -270,95 +272,26 @@ else
   fi
 fi
 
-# The Option+T launcher belongs to the desktop app, so a login item starts the
-# app hidden (--background) and the shortcut works without opening a window.
-xml_escape() {
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
-}
-
-# install_launcher_darwin writes the LaunchAgent and (re)starts it. No KeepAlive:
-# quitting the app with Cmd+Q keeps it quit until the next login.
-install_launcher_darwin() {
-  mkdir -p "$(dirname "$launcher_plist")" || return 1
-  cat >"$launcher_plist" <<PLIST || return 1
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${launcher_label}</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>$(xml_escape "$1")</string>
-		<string>--background</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>ProcessType</key>
-	<string>Interactive</string>
-	<key>LimitLoadToSessionType</key>
-	<string>Aqua</string>
-</dict>
-</plist>
-PLIST
-  domain="gui/$(id -u)"
-  # An upgrade stops the running copy so the new app takes the shortcut. bootout
-  # returns before the teardown ends, and bootstrap fails until it has.
-  launchctl bootout "${domain}/${launcher_label}" 2>/dev/null || true
-  tries=0
-  until launchctl bootstrap "$domain" "$launcher_plist" 2>/dev/null; do
-    tries=$((tries + 1))
-    if [ "$tries" -ge 10 ]; then
-      return 1
-    fi
-    sleep 1
-  done
-}
-
-# install_launcher_linux writes an XDG autostart entry; the desktop session
-# starts it at the next login.
-install_launcher_linux() {
-  mkdir -p "$(dirname "$launcher_desktop")" || return 1
-  cat >"$launcher_desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=AgentTunnel launcher
-Comment=Keeps the Alt+T launcher available
-Exec="$1" --background
-NoDisplay=true
-X-GNOME-Autostart-enabled=true
-DESKTOP
-}
-
-desktop_bin="$app_binary"
-if [ -z "$desktop_bin" ] && [ -x "$install_dir/agenttunnel-desktop" ]; then
-  desktop_bin="$install_dir/agenttunnel-desktop"
-fi
-if [ "${AGENTTUNNEL_NO_LAUNCHER:-}" = 1 ]; then
-  echo "install: Option+T login item skipped (AGENTTUNNEL_NO_LAUNCHER=1)"
-elif [ "$os" = "windows" ]; then
-  # Windows has no launcher login item yet; the shortcut is live while the app runs.
-  echo "install: on Windows, Alt+T opens the launcher while AgentTunnel is running (no login item was added)."
-elif [ -z "$desktop_bin" ]; then
-  : # No desktop app in this release; the shortcut lives in the app.
-elif ! "$desktop_bin" --help 2>&1 | grep -q -- --background; then
-  echo "install: this release's desktop app predates the Option+T launcher; no login item was added"
-elif [ -n "${AT_AGENT_ID:-}" ]; then
-  # Same rule as the service: adding a login item is the user's call.
-  echo "install: Option+T login item skipped: this is an agent session (AT_AGENT_ID is set)."
-  echo "install: rerun the installer from your own shell to add it."
-elif [ "$os" = "darwin" ]; then
-  if install_launcher_darwin "$desktop_bin"; then
-    echo "install: Option+T now opens the AgentTunnel launcher from any app, and will at every login."
-  else
-    echo "install: warning: cannot register the Option+T login item ${launcher_plist}; Option+T works while AgentTunnel is open." >&2
+# The always-on daemon owns the Option+T shortcut (internal/hotkey) and starts
+# the desktop app for a single press when it is not running, so no login item is
+# needed. Remove one an older install left behind: a resident app holding the
+# combination is exactly what this feature replaces, and two owners would make
+# the shortcut unreliable.
+remove_old_launcher_item() {
+  if [ "$os" = "darwin" ] && [ -f "$launcher_plist" ]; then
+    launchctl bootout "gui/$(id -u)/${launcher_label}" 2>/dev/null || true
+    rm -f "$launcher_plist" && echo "install: removed the old Option+T login item ${launcher_plist}"
   fi
+  if [ -f "$launcher_desktop" ]; then
+    rm -f "$launcher_desktop" && echo "install: removed the old Alt+T autostart entry ${launcher_desktop}"
+  fi
+}
+if [ -n "${AT_AGENT_ID:-}" ]; then
+  # Removing a login item changes what starts at the user's login: their call.
+  echo "install: the old Option+T login item was left in place: this is an agent session (AT_AGENT_ID is set)."
+  echo "install: rerun the installer from your own shell to remove it."
 else
-  if install_launcher_linux "$desktop_bin"; then
-    echo "install: Alt+T opens the AgentTunnel launcher from your next login. To start it now: \"$desktop_bin\" --background &"
-  else
-    echo "install: warning: cannot write ${launcher_desktop}; Alt+T works while AgentTunnel is open." >&2
-  fi
+  remove_old_launcher_item
 fi
 
 if [ "$os" = "darwin" ] && [ -n "$app_binary" ]; then

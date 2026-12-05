@@ -128,6 +128,9 @@ export default function Overlay() {
           if (p.threadId) touched.add(p.threadId);
           if (timer === undefined) timer = window.setTimeout(flush, RELOAD_MS);
         });
+        // The daemon's launcher push: the shell toggles the panel itself, so
+        // this window only has to pass the request along.
+        rpc.onLauncher(() => forwardLauncherRef.current());
         await rpc.connect();
         if (!live) return;
         // Published only once open: calls on a socket still connecting reject.
@@ -175,6 +178,20 @@ export default function Overlay() {
       window.removeEventListener("blur", onBlur);
     };
   }, [loadList]);
+
+  // The daemon owns the shortcut; its push asks this (the launcher window) to
+  // show. Forwarding through the shell keeps one toggle path for both the
+  // daemon's push and the shell's own fallback binding. Subscribed in the
+  // connect effect below, where the Rpc exists.
+  const forwardLauncher = () => {
+    try {
+      Promise.resolve(Events.Emit("at:overlay", null)).catch(() => undefined);
+    } catch {
+      /* not running under the desktop shell */
+    }
+  };
+  const forwardLauncherRef = useRef(forwardLauncher);
+  forwardLauncherRef.current = forwardLauncher;
 
   const sections = useMemo(() => overlaySections(query, projects, threads), [query, projects, threads]);
   const items = useMemo(() => overlayItems(sections), [sections]);

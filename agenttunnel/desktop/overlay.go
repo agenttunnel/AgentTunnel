@@ -2,13 +2,22 @@ package main
 
 import (
 	"log"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-// overlayShortcut summons the quick launcher from any app: Option+T on macOS,
-// Alt+T elsewhere.
+// bound records that this shell took the chord, so a second app.info answer (a
+// reconnect) cannot register it twice.
+var bound atomic.Bool
+
+// overlayShortcut is the launcher chord. Exactly one process in an environment
+// owns it: a standalone `atd` (internal/hotkey), so the shortcut works with the
+// app closed; otherwise the desktop app that hosts its own daemon. macOS allows
+// several processes to register the same chord and picks the winner, so two
+// registrars would make delivery a coin flip — the owner is decided here, not
+// raced for.
 const overlayShortcut = "OptionOrAlt+T"
 
 // overlayURL is the same embedded SPA as the main window; the query switches
@@ -24,19 +33,46 @@ const (
 	overlayHeight = 600
 )
 
-// installOverlay adds the launcher: a floating window, hidden until the global
-// shortcut toggles it. It is another daemon client like the main window, so it
-// works the same against an embedded or an attached daemon.
+// overlayMode says how the launcher was started.
 //
-// On macOS it is a non-activating panel, so summoning it over another app does
-// not pull the main window forward. It hides when it loses focus.
+//   - overlayAttached: a normal app. It may have a main window, and the shell
+//     registers the shortcut only if the daemon could not.
+//   - overlaySpawned: `agenttunnel-desktop --overlay`, started by atd for one
+//     press. There is no main window; the panel is shown at once and the app
+//     quits when it closes.
+type overlayMode int
+
+const (
+	overlayAttached overlayMode = iota
+	overlaySpawned
+)
+
+// overlay is the launcher panel and its wiring.
+type overlay struct {
+	win    *application.WebviewWindow
+	mode   overlayMode
+	app    *application.App
+	shown  func()
+	hidden func()
+	// lastWindow says this panel is the process's only window: dismissing it
+	// must end the process, or an attached shell would linger with no window and
+	// no way to reopen one (a host-mode app can reopen the main window).
+	lastWindow bool
+}
+
+// installOverlay adds the launcher panel and routes the launcher signal to it.
+//
+// A press arrives one of two ways. `at:overlay` fires from a shortcut this
+// shell bound; `app.launcher` is the daemon's push when atd holds the key and
+// this shell is the attached client. Both end in the same toggle, so a user
+// pressing Option+T never has to know who owns the combination.
 //
 // Events: the shell emits at:overlay-shown each time it appears (the UI resets
 // and refreshes then); the UI emits at:overlay-hide to dismiss it, with
-// {focusMain: true} when the main window should come forward (the UI has
-// already asked the daemon to open a thread there via app.open).
-func installOverlay(app *application.App, main *application.WebviewWindow) {
-	overlay := app.Window.NewWithOptions(application.WebviewWindowOptions{
+// {focusMain: true} when the main window should come forward (the UI has already
+// asked the daemon to open a thread there via app.open).
+func installOverlay(app *application.App, main *application.WebviewWindow, mode overlayMode) *overlay {
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:            "overlay",
 		Title:           "AgentTunnel",
 		Width:           overlayWidth,
@@ -64,47 +100,94 @@ func installOverlay(app *application.App, main *application.WebviewWindow) {
 		},
 		Windows: application.WindowsWindow{HiddenOnTaskbar: true},
 	})
-	// Closing the panel (Cmd+W) only hides it: the shortcut must keep working.
-	overlay.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		e.Cancel()
-		overlay.Hide()
-	})
 
-	show := func() {
-		overlay.Center()
-		overlay.Show()
-		overlay.Focus()
+	o := &overlay{win: win, mode: mode, app: app, lastWindow: main == nil}
+	o.shown = func() {
+		win.Center()
+		win.Show()
+		win.Focus()
 		app.Event.Emit("at:overlay-shown", nil)
 	}
-	toggle := func() {
-		if overlay.IsVisible() && overlay.IsFocused() {
-			overlay.Hide()
-			return
+	o.hidden = func() {
+		win.Hide()
+		// A panel that is the only window ends the process: a spawned one exists
+		// for this summon, and an attached one has nothing left to reopen.
+		if o.lastWindow {
+			go app.Quit()
 		}
-		show()
-	}
-	// Another app may own the shortcut already; the rest of the app still works.
-	if err := app.GlobalShortcut.Register(overlayShortcut, toggle); err != nil {
-		log.Printf("agenttunnel-desktop: overlay shortcut: %v", err)
 	}
 
-	// Reopening the app (Dock click, opening it from Finder or Spotlight while
-	// it runs hidden) brings back the main window. Wails' default would show
-	// every hidden window, the launcher included, so this hook replaces it.
-	app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+	// Closing the panel (Cmd+W) only dismisses it: the shortcut must keep working.
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
-		main.Show()
-		main.Focus()
+		o.hide()
 	})
+
+	// The daemon owns the chord; a connected shell answers its push.
+	app.Event.On("app.launcher", func(*application.CustomEvent) {
+		o.toggle()
+	})
+
+	// Owner rule: exactly one process holds the chord. A standalone atd holds it
+	// when it can (so the shortcut works with the app closed); otherwise this
+	// shell binds it. The page learns which from app.info and asks over
+	// at:launcher-bind, so there is one decision point instead of two guesses.
+	// A spawned panel is about to quit and never takes it.
+	app.Event.On("at:launcher-bind", func(*application.CustomEvent) {
+		if mode != overlayAttached || bound.Load() {
+			return
+		}
+		bound.Store(true)
+		if err := app.GlobalShortcut.Register(overlayShortcut, func() {
+			app.Event.Emit("at:overlay", nil)
+		}); err != nil {
+			// Another application may own the shortcut already; the rest of the
+			// app still works.
+			log.Printf("agenttunnel-desktop: overlay shortcut: %v", err)
+		}
+	})
+	app.Event.On("at:overlay", func(*application.CustomEvent) {
+		o.toggle()
+	})
+
+	// Reopening the app (Dock click, opening it from Finder or Spotlight while it
+	// runs hidden) brings back the main window. Wails' default would show every
+	// hidden window, the launcher included, so this hook replaces it. Without a
+	// main window (a spawned panel) there is nothing to reopen.
+	if main != nil {
+		app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+			e.Cancel()
+			main.Show()
+			main.Focus()
+		})
+	}
 
 	app.Event.On("at:overlay-hide", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		focusMain, _ := data["focusMain"].(bool)
-		overlay.Hide()
-		if focusMain {
+		win.Hide()
+		if o.lastWindow {
+			go app.Quit()
+			return
+		}
+		if focusMain && main != nil {
 			// Show also reopens a main window closed under keep-running.
 			main.Show()
 			main.Focus()
 		}
 	})
+	return o
 }
+
+// toggle shows the panel, or dismisses it when it is already up and focused.
+func (o *overlay) toggle() {
+	if o.win.IsVisible() && o.win.IsFocused() {
+		o.hide()
+		return
+	}
+	o.show()
+}
+
+func (o *overlay) show() { o.shown() }
+
+func (o *overlay) hide() { o.hidden() }
