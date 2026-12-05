@@ -125,6 +125,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindAgentLogs:
 		s.handleAgentLogsCall(w, r, req)
 		return
+	case toolbox.KindKnowledgeAdd, toolbox.KindKnowledgeLink, toolbox.KindKnowledgeSearch:
+		s.handleKnowledgeCall(w, r, req)
+		return
 	case toolbox.KindPRAttach:
 		s.handlePRAttachCall(w, r, req)
 		return
@@ -327,6 +330,13 @@ type toolCallRequest struct {
 	Side    string `json:"side"`
 	Thread  string `json:"thread"`
 	Reopen  bool   `json:"reopen"`
+	// Title, NodeKind, Node and Links shape a knowledge graph call: the new
+	// node's title and kind, the node a kg-link starts from, and each
+	// "rel:node" (or bare node id) to link to.
+	Title    string   `json:"title"`
+	NodeKind string   `json:"nodeKind"`
+	Node     string   `json:"node"`
+	Links    []string `json:"links"`
 }
 
 // handleReviewCall applies a review-comment, review-reply or review-resolve call

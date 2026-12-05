@@ -64,6 +64,7 @@ import {
 } from "./components/ThreadBoard";
 import { DraftEditor } from "./components/DraftEditor";
 import { HarnessStatsView } from "./components/HarnessStatsPanel";
+import { KnowledgePage } from "./components/KnowledgePage";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
@@ -319,12 +320,13 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "orchestrator" | "worktrees" | "stats";
+type HomePage = "projects" | "orchestrator" | "worktrees" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
   projects: "Projects",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
   stats: "Stats",
+  knowledge: "Knowledge",
 };
 
 type DiffLine = { old?: number; new?: number; kind: string; text: string };
@@ -439,6 +441,19 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
     label: "Stats",
     title: "Harness stats across all projects",
     icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
+  },
+  {
+    page: "knowledge",
+    label: "Knowledge",
+    title: "Knowledge graph: what every project's threads found",
+    icon: (
+      <>
+        <circle cx="6" cy="6" r="2.5" />
+        <circle cx="18" cy="8" r="2.5" />
+        <circle cx="10" cy="18" r="2.5" />
+        <path d="M8.3 7l7.4 1M7 8.3l2.2 7.4M16.5 10l-4.8 6" />
+      </>
+    ),
   },
   {
     page: "all",
@@ -4083,6 +4098,35 @@ export default function App() {
             </div>
           </div>
           <StatsPage rpc={rpcRef.current} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // The knowledge graph spans every project, like stats and worktrees.
+  if (!projectId && homePage === "knowledge") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Knowledge</h2>
+              <p className="screen-sub">Requirements, findings and decisions filed by every project's threads</p>
+            </div>
+          </div>
+          <KnowledgePage
+            rpc={rpcRef.current}
+            projects={projects}
+            threads={threads}
+            onOpenThread={(threadId) => {
+              const t = threads.find((x) => x.id === threadId);
+              if (t?.projectId) openWorktreeThread(t.projectId, threadId);
+            }}
+          />
         </div>
         {overlays}
       </div>

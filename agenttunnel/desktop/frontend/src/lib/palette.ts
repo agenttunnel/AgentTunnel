@@ -48,7 +48,7 @@ export type PaletteActions<P extends string> = {
   togglePeerMailbox: () => void;
   toggleCompact: () => void;
   /** Opens an environment page: Projects, Orchestrator, Worktrees or Stats. */
-  goToPage: (page: "projects" | "orchestrator" | "worktrees" | "stats") => void;
+  goToPage: (page: "projects" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
   openHelp: () => void;
 };
 
@@ -67,6 +67,7 @@ const PAGES = [
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
   { page: "stats", label: "Go to Stats" },
+  { page: "knowledge", label: "Go to Knowledge" },
 ] as const;
 
 /** Generic over the aside panel ids, like commands.ts buildCommands. Callers

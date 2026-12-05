@@ -14,6 +14,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
+	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
 	"github.com/agenttunnel/agenttunnel-go/internal/logstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/models"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
@@ -152,6 +153,11 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	// Turn snapshots keep their temporary indexes here, never in a worktree.
 	checkpointStore := checkpoint.New(filepath.Join(opts.StateDir, "checkpoints"))
 	prefsStore := prefs.Open(filepath.Join(opts.StateDir, "prefs.json"))
+	// The knowledge graph spans every project, so it lives beside the
+	// threads rather than in any one of them.
+	graph := knowledge.Open(filepath.Join(opts.StateDir, "knowledge", "graph.jsonl"), func(err error) {
+		actions.Log("knowledge.persist", map[string]any{"error": err.Error()})
+	})
 
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Engine:    eng,
@@ -258,6 +264,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Relay:          relay,
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
+		Knowledge:      graph,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,
@@ -291,6 +298,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
 	srv.FollowThreadChanges(ctx)
+	// A graph write nudges clients to re-read it; the nudge carries no data.
+	graph.OnChange(func() { srv.NotifyAll("knowledge.changed", nil) })
 	relay.Bind(srv)
 	relay.Start(ctx)
 	bridge.Start(ctx)

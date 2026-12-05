@@ -28,6 +28,15 @@ const askHelp = "Ask the human only when you are blocked on a decision only they
 	"  \"$AT_TOOL\" tool ask --kind choice|multi|text --question \"<question>\" [--option \"<answer>\" ...] [--notify <agent>]\n\n" +
 	"choice takes one option, multi takes several, text takes a free answer. The command blocks until the human answers and prints the answer, so run it as a normal foreground command. If it reports no answer, carry on on a stated assumption."
 
+// knowledgeHelp documents the knowledge graph tools for every agent. The graph
+// spans every project in the environment and outlives the thread, so it is for
+// what a later thread should be able to build on, not for working notes.
+const knowledgeHelp = "The environment keeps a knowledge graph shared by every project and thread. Search it before you dig into something another thread may already have found, and file what a later thread should build on:\n\n" +
+	"  \"$AT_TOOL\" tool kg-search --text \"<words>\"\n" +
+	"  \"$AT_TOOL\" tool kg-add --kind requirement|finding|decision|context|notes --title \"<one line>\" --text \"<detail>\" [--link <rel>:<node id> ...]\n" +
+	"  \"$AT_TOOL\" tool kg-link --node <node id> --link <rel>:<node id>\n\n" +
+	"kg-add prints the new node's id. Name links as verbs read from the new node: derived_from, supports, contradicts, answers, relates_to. Keep working notes in the shared notebook; the graph is for durable facts."
+
 // planStageHelp documents the plan stage for every thread shape. The task list
 // it builds is what the user watches beside the composer, so it is the plan's
 // single record: tasks are created before work starts and moved as it goes.
@@ -91,6 +100,8 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString(contextCardHelp)
 	st.WriteString("\n")
 	st.WriteString(askHelp)
+	st.WriteString("\n")
+	st.WriteString(knowledgeHelp)
 	st.WriteString("\n")
 	if peerMailbox {
 		st.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
@@ -318,6 +329,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
 	section(&b, "Asking the human")
 	b.WriteString(askHelp)
+	section(&b, "Knowledge graph")
+	b.WriteString(knowledgeHelp)
 	if in.Subthreads && !in.Final {
 		section(&b, "Subthreads")
 		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")

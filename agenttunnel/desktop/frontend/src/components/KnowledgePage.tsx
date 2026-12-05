@@ -1,0 +1,220 @@
+import { memo, useEffect, useMemo, useState } from "react";
+import type { Rpc } from "../lib/rpc";
+import {
+  matchesQuery,
+  useKnowledgeGraph,
+  type KnowledgeEdge,
+  type KnowledgeNode,
+} from "../lib/knowledge";
+import { Markdown } from "./Markdown";
+
+/** The list draws at most this many rows; a narrower search shows the rest. */
+const LIST_CAP = 300;
+
+type Named = { id: string; name?: string; title?: string };
+
+/**
+ * KnowledgePage is the environment's knowledge graph as a list and a reader:
+ * filter by kind, project and title, then follow a node's links. Bodies load
+ * one node at a time, so the list stays cheap however long the notes are.
+ */
+export const KnowledgePage = memo(function KnowledgePage({
+  rpc,
+  projects,
+  threads,
+  onOpenThread,
+}: {
+  rpc: Rpc | null;
+  projects: Named[];
+  threads: Named[];
+  onOpenThread: (threadId: string) => void;
+}) {
+  const { graph, loading, error, refresh } = useKnowledgeGraph(rpc);
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<string | null>(null);
+  const [project, setProject] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const byId = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  const projectName = useMemo(() => new Map(projects.map((p) => [p.id, p.name ?? p.id])), [projects]);
+  const threadTitle = useMemo(() => new Map(threads.map((t) => [t.id, t.title ?? t.id])), [threads]);
+
+  const inProject = useMemo(
+    () => (project ? graph.nodes.filter((n) => !n.projectId || n.projectId === project) : graph.nodes),
+    [graph.nodes, project],
+  );
+  const counts = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const n of inProject) c[n.kind] = (c[n.kind] ?? 0) + 1;
+    return c;
+  }, [inProject]);
+  const shown = useMemo(() => {
+    const out: KnowledgeNode[] = [];
+    for (let i = inProject.length - 1; i >= 0; i--) {
+      const n = inProject[i];
+      if ((kind === null || n.kind === kind) && matchesQuery(n, query)) out.push(n);
+    }
+    return out;
+  }, [inProject, kind, query]);
+
+  return (
+    <div className="kg-page">
+      <div className="kg-filters">
+        <input
+          className="kg-search"
+          placeholder="Search titles"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <select className="kg-project" value={project} onChange={(e) => setProject(e.target.value)}>
+          <option value="">All projects</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name ?? p.id}
+            </option>
+          ))}
+        </select>
+        <div className="kg-kinds">
+          <button className={kind === null ? "on" : ""} onClick={() => setKind(null)}>
+            All <span>{inProject.length}</span>
+          </button>
+          {graph.kinds.map((k) => (
+            <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(kind === k ? null : k)}>
+              {k} <span>{counts[k] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+        <button className="kg-refresh" onClick={refresh} disabled={loading}>
+          Refresh
+        </button>
+      </div>
+      {error && <div className="kg-error">{error}</div>}
+      <div className="kg-body">
+        <ul className="kg-list">
+          {shown.length === 0 && (
+            <li className="kg-empty">
+              {graph.nodes.length === 0
+                ? "Nothing filed yet. Agents add requirements, findings and decisions here as they work."
+                : "No node matches."}
+            </li>
+          )}
+          {shown.slice(0, LIST_CAP).map((n) => (
+            <li key={n.id}>
+              <button className={`kg-row${selected === n.id ? " on" : ""}`} onClick={() => setSelected(n.id)}>
+                <span className={`kg-kind kg-kind-${n.kind}`}>{n.kind}</span>
+                <span className="kg-row-title">{n.title}</span>
+                {n.projectId && <span className="kg-row-meta">{projectName.get(n.projectId) ?? n.projectId}</span>}
+              </button>
+            </li>
+          ))}
+          {shown.length > LIST_CAP && (
+            <li className="kg-empty">{shown.length - LIST_CAP} more; narrow the search to see them.</li>
+          )}
+        </ul>
+        <div className="kg-detail">
+          {selected ? (
+            <NodeReader
+              rpc={rpc}
+              id={selected}
+              version={graph.edges.length}
+              byId={byId}
+              projectName={projectName}
+              threadTitle={threadTitle}
+              onSelect={setSelected}
+              onOpenThread={onOpenThread}
+            />
+          ) : (
+            <div className="kg-empty">Select a node to read it and follow its links.</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/** One node's body and links, loaded on select and again when links change. */
+function NodeReader({
+  rpc,
+  id,
+  version,
+  byId,
+  projectName,
+  threadTitle,
+  onSelect,
+  onOpenThread,
+}: {
+  rpc: Rpc | null;
+  id: string;
+  version: number;
+  byId: Map<string, KnowledgeNode>;
+  projectName: Map<string, string>;
+  threadTitle: Map<string, string>;
+  onSelect: (id: string) => void;
+  onOpenThread: (threadId: string) => void;
+}) {
+  const [view, setView] = useState<{ node: KnowledgeNode; edges: KnowledgeEdge[] | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!rpc) return;
+    let live = true;
+    rpc
+      .call<{ node: KnowledgeNode; edges: KnowledgeEdge[] | null }>("knowledge.node", { id })
+      .then((v) => {
+        if (!live) return;
+        setView(v);
+        setError(null);
+      })
+      .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [rpc, id, version]);
+
+  if (error) return <div className="kg-error">{error}</div>;
+  if (!view || view.node.id !== id) return <div className="kg-empty">Loading…</div>;
+  const { node } = view;
+  const edges = view.edges ?? [];
+  const link = (other: string, label: string, key: string) => (
+    <li key={key}>
+      <span className="kg-rel">{label}</span>
+      <button className="kg-link" onClick={() => onSelect(other)}>
+        {byId.get(other)?.title ?? other}
+      </button>
+    </li>
+  );
+
+  return (
+    <article className="kg-reader">
+      <header>
+        <span className={`kg-kind kg-kind-${node.kind}`}>{node.kind}</span>
+        <h3>{node.title}</h3>
+        <div className="kg-meta">
+          {node.projectId && <span>{projectName.get(node.projectId) ?? node.projectId}</span>}
+          {node.threadId && (
+            <button className="kg-link" onClick={() => onOpenThread(node.threadId!)}>
+              {threadTitle.get(node.threadId) ?? node.threadId}
+            </button>
+          )}
+          {node.author && <span>{node.author}</span>}
+          <span>{new Date(node.at).toLocaleString()}</span>
+          <span className="kg-id">{node.id}</span>
+        </div>
+      </header>
+      {node.body && (
+        <div className="kg-text">
+          <Markdown text={node.body} />
+        </div>
+      )}
+      {edges.length > 0 && (
+        <ul className="kg-links">
+          {edges.map((e, i) =>
+            e.from === node.id
+              ? link(e.to, e.rel.replace(/_/g, " "), `o${i}`)
+              : link(e.from, `← ${e.rel.replace(/_/g, " ")}`, `i${i}`),
+          )}
+        </ul>
+      )}
+    </article>
+  );
+}
