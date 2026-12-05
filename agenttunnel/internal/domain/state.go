@@ -64,9 +64,10 @@ const maxMailboxEntries = 200
 
 // TaskItem is one task on a thread's agreed list.
 type TaskItem struct {
-	Name   string               `json:"name"`
-	Title  string               `json:"title"`
-	Status contracts.TaskStatus `json:"status"`
+	Name      string               `json:"name"`
+	Title     string               `json:"title"`
+	Status    contracts.TaskStatus `json:"status"`
+	DependsOn []string             `json:"dependsOn,omitempty"`
 }
 
 // maxTasks bounds the task list: the leads' plan, shipped whole by thread.get.
@@ -122,6 +123,17 @@ type ThreadState struct {
 	// SoloRuntime is the thread's solo override: one agent on one harness, no
 	// orchestrator team. Nil means orchestrator mode. Read through Solo.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// PlanRuntimes is the thread's plan panel: planners that draft a plan and
+	// never change the repository. One entry is a solo plan, several a
+	// multi-model plan. Empty means not a plan thread. Read through Planning.
+	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
+	// Interview marks a solo thread as a PR interview: the agent speaks as the
+	// pull request the thread's branch makes against the default branch. Only a
+	// solo thread can hold it; clearing solo mode clears it.
+	Interview bool `json:"interview,omitempty"`
+	// ReviewURL is the pull or merge request an interview was opened on; its
+	// head is checked out in the thread's worktree. Empty for the project's branch.
+	ReviewURL string `json:"reviewUrl,omitempty"`
 	// RoleRuntimes holds thread-scoped runtime overrides keyed by role id. They
 	// win over the daemon-wide settings.RoleConfig for this thread only, so two
 	// concurrent turns can run different runtimes. Read through RoleRuntimeFor.
@@ -129,6 +141,9 @@ type ThreadState struct {
 	// ParentThreadID is set on a subthread: the thread that started it. Its
 	// presence is also the depth check — a subthread starts no subthreads.
 	ParentThreadID contracts.ThreadID `json:"parentThreadId,omitempty"`
+	// PipelineFrom is the previous stage of a plan → build → review pipeline:
+	// the thread whose output this one carries on. Fixed at creation.
+	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
 	// Owner records who started the thread: the user or an orchestrator. It
 	// is fixed at creation. Empty means the user — logs recorded before
 	// owners existed carry no value.
@@ -178,8 +193,12 @@ type ThreadState struct {
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
 
-	Shared      map[string]string `json:"shared"`
-	SharedOrder []string          `json:"sharedOrder"`
+	// Shared is the thread's context hub: each key is a card's title and each
+	// value its text. SharedAuthors names the agent that last wrote a key; an
+	// empty author is the orchestrator.
+	Shared        map[string]string            `json:"shared"`
+	SharedOrder   []string                     `json:"sharedOrder"`
+	SharedAuthors map[string]contracts.AgentID `json:"sharedAuthors"`
 
 	Version int64 `json:"version"`
 }
@@ -273,15 +292,46 @@ func (s *ThreadState) LastTurnEndedAt() time.Time {
 // harness, no orchestrator team.
 func (s *ThreadState) Solo() bool { return s.SoloRuntime != nil }
 
+// Planning reports whether the thread is a plan thread: its turns draft a plan
+// and change nothing.
+func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
+
+// sharesWorktree reports whether the thread's checkout belongs to another
+// thread: a subthread's parent, or the build a pipeline review reads.
+func (s *ThreadState) sharesWorktree() bool {
+	return s.ParentThreadID != "" || (s.Worktree != nil && s.Worktree.Inherited)
+}
+
+// Pipeline stages. A thread's stage follows from its mode, so a thread that
+// switches plan mode off to build in place moves stage with it.
+const (
+	StagePlan   = "plan"
+	StageBuild  = "build"
+	StageReview = "review"
+)
+
+// Stage is the thread's place in a plan → build → review pipeline.
+func (s *ThreadState) Stage() string {
+	switch {
+	case s.Planning():
+		return StagePlan
+	case s.Interview:
+		return StageReview
+	default:
+		return StageBuild
+	}
+}
+
 // NewThreadState returns an empty read model for a thread.
 func NewThreadState(id contracts.ThreadID) *ThreadState {
 	return &ThreadState{
-		ID:           id,
-		Agents:       make(map[contracts.AgentID]contracts.Agent),
-		Usage:        make(map[contracts.AgentID]contracts.AgentUsage),
-		Steps:        make(map[contracts.AgentID][]UsageStep),
-		Shared:       make(map[string]string),
-		RoleRuntimes: make(map[string]contracts.LeadRuntime),
+		ID:            id,
+		Agents:        make(map[contracts.AgentID]contracts.Agent),
+		Usage:         make(map[contracts.AgentID]contracts.AgentUsage),
+		Steps:         make(map[contracts.AgentID][]UsageStep),
+		Shared:        make(map[string]string),
+		SharedAuthors: make(map[string]contracts.AgentID),
+		RoleRuntimes:  make(map[string]contracts.LeadRuntime),
 	}
 }
 
@@ -325,6 +375,16 @@ func (s *ThreadState) HasPullRequest(url string) bool {
 	return false
 }
 
+// ReviewBase is the branch an interview compares against: the one its worktree
+// was cut to land on, so a pull request targeting "release" is read against
+// release. Empty means the remote default branch.
+func (s *ThreadState) ReviewBase() string {
+	if s.Worktree == nil {
+		return ""
+	}
+	return s.Worktree.Base
+}
+
 // Clone returns a deep copy so readers cannot race the engine's worker.
 func (s *ThreadState) Clone() *ThreadState {
 	c := *s
@@ -362,6 +422,7 @@ func (s *ThreadState) Clone() *ThreadState {
 		rt := *s.SoloRuntime
 		c.SoloRuntime = &rt
 	}
+	c.PlanRuntimes = append([]contracts.LeadRuntime(nil), s.PlanRuntimes...)
 	c.RoleRuntimes = make(map[string]contracts.LeadRuntime, len(s.RoleRuntimes))
 	for k, v := range s.RoleRuntimes {
 		c.RoleRuntimes[k] = v
@@ -396,6 +457,10 @@ func (s *ThreadState) Clone() *ThreadState {
 	c.Shared = make(map[string]string, len(s.Shared))
 	for k, v := range s.Shared {
 		c.Shared[k] = v
+	}
+	c.SharedAuthors = make(map[string]contracts.AgentID, len(s.SharedAuthors))
+	for k, v := range s.SharedAuthors {
+		c.SharedAuthors[k] = v
 	}
 	return &c
 }

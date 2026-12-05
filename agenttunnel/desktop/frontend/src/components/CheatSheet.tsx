@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { getPref, setPref } from "../lib/prefs";
-import { ALT, CENTER_TAB_KEYS, MOD } from "../lib/navKeys";
+import { MOD } from "../lib/navKeys";
 import { useDialogFocus } from "../lib/dialogFocus";
 
 const SEEN_KEY = "at.cheatSheetSeen";
@@ -92,6 +92,13 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 <kbd>Option</kbd>/<kbd>Alt</kbd>+<kbd>Tab</kbd> opens All threads;
                 press <kbd>Tab</kbd> again to step through the list.
               </li>
+              <li>
+                Drag a thread from the sidebar onto the view to split it on the nearest edge.
+                <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>\</kbd> splits the view right and{" "}
+                <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> splits it down;
+                <code>/split</code> does the same. Click a pane to focus it; its thread is the
+                one the composer writes to.
+              </li>
             </ul>
           </section>
 
@@ -103,17 +110,7 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 or command. Start with <kbd>&gt;</kbd> for commands only, <kbd>@</kbd> for places.
               </li>
               <li>
-                {CENTER_TAB_KEYS.map((t, i) => (
-                  <span key={t.tab}>
-                    {i > 0 && ", "}
-                    <kbd>
-                      {ALT}
-                      {i + 1}
-                    </kbd>{" "}
-                    {t.label}
-                  </span>
-                ))}{" "}
-                switch the thread view, even while typing.
+                Click Chat, Review, Files, Context, Graph, P2P or Tasks to switch the thread view; tabs right of the divider open detail panels.
               </li>
               <li>
                 <kbd>/</kbd> outside a text field searches the thread list. The header names the

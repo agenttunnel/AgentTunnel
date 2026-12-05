@@ -126,7 +126,17 @@ func reap(path string) error {
 	_ = f.Close()
 	defer func() { _ = os.Remove(gate) }()
 
-	stale, err := isStale(path)
+	// Judge the record we read, never a missing file: a lock that vanished
+	// since the caller looked was released, and a new holder may create the
+	// path before this remove runs. Removing on "missing" would delete it.
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	stale, err := staleRecord(path, data)
 	if err != nil {
 		return err
 	}
@@ -139,7 +149,8 @@ func reap(path string) error {
 	return nil
 }
 
-// isStale reports whether an existing lock may be replaced.
+// isStale reports whether an existing lock may be replaced. A missing lock is
+// stale: there is nothing to wait for.
 func isStale(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -148,6 +159,11 @@ func isStale(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return staleRecord(path, data)
+}
+
+// staleRecord judges a lock file whose content was read as data.
+func staleRecord(path string, data []byte) (bool, error) {
 	age := time.Duration(0)
 	if info, statErr := os.Stat(path); statErr == nil {
 		age = time.Since(info.ModTime())

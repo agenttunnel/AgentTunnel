@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -40,8 +41,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// explicit value; an empty owner reads as the user.
 		return []contracts.EventPayload{
 			contracts.ThreadCreated{
-				Title: title, ProjectID: cmd.ProjectID, ParentThreadID: cmd.ParentThreadID, Worktree: cmd.Worktree,
-				Draft: cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
+				Title: title, ProjectID: cmd.ProjectID, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
+				Worktree: cmd.Worktree,
+				Draft:    cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
 				Owner: cmd.Owner.Normalized(),
 			},
 			contracts.PeerMailboxSet{Enabled: true},
@@ -78,10 +80,10 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if cmd.Worktree == nil || cmd.Worktree.Path == "" {
 			return nil, fmt.Errorf("%w: worktree path is required", ErrInvalidCommand)
 		}
-		// A subthread only ever holds its parent's worktree, so it may attach (or
-		// refresh) an inherited ref and nothing else. A top-level thread owns at
-		// most one worktree, fixed once attached.
-		if s.ParentThreadID != "" {
+		// A subthread (or a pipeline review) only ever holds a worktree it shares,
+		// so it may attach (or refresh) an inherited ref and nothing else. A
+		// top-level thread owns at most one worktree, fixed once attached.
+		if s.sharesWorktree() {
 			if !cmd.Worktree.Inherited {
 				return nil, fmt.Errorf("%w: a subthread shares its parent's worktree", ErrInvalidCommand)
 			}
@@ -116,7 +118,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Same ownership rules as attach: a subthread swaps in an inherited ref,
 		// a top-level thread swaps in one it owns.
-		if (s.ParentThreadID != "") != cmd.Worktree.Inherited {
+		if s.sharesWorktree() != cmd.Worktree.Inherited {
 			return nil, fmt.Errorf("%w: replacement must match the thread's worktree ownership", ErrInvalidCommand)
 		}
 		return []contracts.EventPayload{contracts.WorktreeReplaced{Worktree: *cmd.Worktree}}, nil
@@ -416,10 +418,54 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			if s.Leads > 1 {
 				events = append(events, contracts.LeadsSet{Count: 1})
 			}
+			// Solo and plan are exclusive modes; the newer choice wins.
+			if s.Planning() {
+				events = append(events, contracts.PlanRuntimeSet{})
+			}
 		}
 		// A zero runtime clears solo mode; the projector reads an empty
 		// Harness as "off".
 		return append(events, set), nil
+
+	case contracts.CmdPlanRuntimeSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.PlanRuntime == nil {
+			return nil, fmt.Errorf("%w: plan runtime is required", ErrInvalidCommand)
+		}
+		set := *cmd.PlanRuntime
+		if len(set.Runtimes) > contracts.MaxPlanners {
+			return nil, fmt.Errorf("%w: a plan has at most %d planners", ErrInvalidCommand, contracts.MaxPlanners)
+		}
+		for _, rt := range set.Runtimes {
+			if !rt.Harness.Valid() {
+				return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidCommand, rt.Harness)
+			}
+		}
+		events := []contracts.EventPayload{}
+		if len(set.Runtimes) > 0 {
+			// A plan thread has no orchestrator team, and solo is the other
+			// exclusive mode: the newer choice wins.
+			if s.Leads > 1 {
+				events = append(events, contracts.LeadsSet{Count: 1})
+			}
+			if s.Solo() {
+				events = append(events, contracts.SoloRuntimeSet{})
+			}
+		}
+		return append(events, set), nil
+	case contracts.CmdInterviewSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Interview == nil {
+			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if *cmd.Interview && !s.Solo() {
+			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
 
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
@@ -455,6 +501,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// solo mode away behind the caller's back.
 		if *cmd.Leads > 1 && s.SoloRuntime != nil {
 			return nil, fmt.Errorf("%w: a solo thread runs one agent; turn solo mode off first", ErrInvalidCommand)
+		}
+		if *cmd.Leads > 1 && s.Planning() {
+			return nil, fmt.Errorf("%w: a plan thread has no team; turn plan mode off first", ErrInvalidCommand)
 		}
 		events := []contracts.EventPayload{contracts.LeadsSet{Count: *cmd.Leads}}
 		// A team of leads agrees through peer messages, so a multi-lead thread
@@ -508,7 +557,20 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if len(s.Tasks) >= maxTasks {
 			return nil, fmt.Errorf("%w: a thread holds at most %d tasks", ErrInvalidCommand, maxTasks)
 		}
-		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title}}, nil
+		var deps []string
+		for _, dep := range cmd.TaskAdd.DependsOn {
+			dep = strings.TrimSpace(dep)
+			if dep == "" || slices.Contains(deps, dep) {
+				continue
+			}
+			// A dependency must already be on the list, which also rules out
+			// self-reference and cycles.
+			if s.taskIndex(dep) < 0 {
+				return nil, fmt.Errorf("%w: task %q depends on unknown task %q; create it first", ErrInvalidCommand, name, dep)
+			}
+			deps = append(deps, dep)
+		}
+		return []contracts.EventPayload{contracts.TaskAdded{Name: name, Title: title, DependsOn: deps}}, nil
 
 	case contracts.CmdTaskStatusSet:
 		if !s.Exists {
@@ -842,6 +904,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Every assistant frame repeats the model; only a change is an event.
 		if obs.Model == "" || a.Model == obs.Model {
+			return nil, nil
+		}
+		return []contracts.EventPayload{obs}, nil
+
+	case contracts.CmdAgentSessionObserve:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.SessionObserved == nil {
+			return nil, fmt.Errorf("%w: session payload is required", ErrInvalidCommand)
+		}
+		obs := *cmd.SessionObserved
+		a, ok := s.Agents[obs.AgentID]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown agent %q", ErrInvalidCommand, obs.AgentID)
+		}
+		// Every frame of a run repeats its session. Only a new session, or the
+		// same one under a new harness, model or static prompt, is an event.
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
 			return nil, nil
 		}
 		return []contracts.EventPayload{obs}, nil

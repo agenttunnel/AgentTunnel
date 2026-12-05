@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
@@ -127,6 +128,13 @@ func TestToolTaskCLI(t *testing.T) {
 	if code := Run([]string{"task-create", "--name", "db", "--task", "Schema"}); code != 0 {
 		t.Fatalf("create exit = %d, want 0", code)
 	}
+	// A dependency rides --depends-on; one that is not on the list yet is refused.
+	if code := Run([]string{"task-create", "--name", "ui", "--task", "Build the UI", "--depends-on", "api,db"}); code != 0 {
+		t.Fatalf("create with dependencies exit = %d, want 0", code)
+	}
+	if code := Run([]string{"task-create", "--name", "docs", "--task", "Docs", "--depends-on", "nope"}); code != 1 {
+		t.Fatalf("create with an unknown dependency exit = %d, want 1", code)
+	}
 	// A duplicate name is refused, and the refusal reaches the model.
 	if code := Run([]string{"task-create", "--name", "api", "--task", "Again"}); code != 1 {
 		t.Fatalf("duplicate create exit = %d, want 1", code)
@@ -140,9 +148,10 @@ func TestToolTaskCLI(t *testing.T) {
 
 	var listed struct {
 		Tasks []struct {
-			Name   string `json:"name"`
-			Title  string `json:"title"`
-			Status string `json:"status"`
+			Name      string   `json:"name"`
+			Title     string   `json:"title"`
+			Status    string   `json:"status"`
+			DependsOn []string `json:"dependsOn"`
 		} `json:"tasks"`
 	}
 	var code int
@@ -157,8 +166,11 @@ func TestToolTaskCLI(t *testing.T) {
 		{"api", "Design the API", "doing"},
 		{"db", "Schema", "todo"},
 	}
-	if len(listed.Tasks) != len(want) {
-		t.Fatalf("listed %+v, want %+v", listed.Tasks, want)
+	if len(listed.Tasks) != len(want)+1 {
+		t.Fatalf("listed %+v, want %+v plus ui", listed.Tasks, want)
+	}
+	if ui := listed.Tasks[2]; ui.Name != "ui" || strings.Join(ui.DependsOn, ",") != "api,db" {
+		t.Fatalf("ui = %+v, want it to depend on api,db", ui)
 	}
 	for i, w := range want {
 		got := listed.Tasks[i]
@@ -234,5 +246,17 @@ func TestToolDispatchBriefCLI(t *testing.T) {
 	if got.Kind != toolbox.KindDispatch || got.Role != contracts.RoleWildcard || got.Name != "counter" ||
 		got.Task != "count the files" || got.Brief != brief {
 		t.Fatalf("queued call = %+v", got)
+	}
+}
+
+// --depends-on takes "a, b": the space after the comma is not part of b's name.
+func TestToolDispatchTrimsDependsOn(t *testing.T) {
+	_, runner := newCLIServer(t)
+	if code := Run([]string{"dispatch", "--name", "docs", "--task", "write docs", "--depends-on", "api, tests ,"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	calls := runner.DrainTools("t1")
+	if len(calls) != 1 || strings.Join(calls[0].DependsOn, "|") != "api|tests" {
+		t.Fatalf("queued calls = %+v, want dependsOn api|tests", calls)
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 // ContextKey is the notebook key the context manager curates into. Only the
 // auto-run writes it; a context-manager dispatched by a lead writes result_*.
-const ContextKey = "context"
+const ContextKey = contextstore.ContextKey
 
 // contextCuratorInputEntries bounds what the curator reads: the last N notebook
 // entries (excluding the previous summary, which is always included).

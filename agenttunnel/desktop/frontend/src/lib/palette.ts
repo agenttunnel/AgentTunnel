@@ -6,7 +6,7 @@
 
 import type { CenterTab, SlashCommand } from "./commands";
 import { fuzzyScore } from "./fuzzy";
-import { ALT, centerTabHint, MOD } from "./navKeys";
+import { ALT, MOD } from "./navKeys";
 import { STATUS_LABEL, threadStatus } from "./threadStatus";
 
 export type PaletteKind = "command" | "composer" | "thread" | "project" | "file";
@@ -48,7 +48,7 @@ export type PaletteActions<P extends string> = {
   togglePeerMailbox: () => void;
   toggleCompact: () => void;
   /** Opens an environment page: Projects, Orchestrator, Worktrees or Stats. */
-  goToPage: (page: "projects" | "orchestrator" | "worktrees" | "stats") => void;
+  goToPage: (page: "projects" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
   openHelp: () => void;
 };
 
@@ -56,6 +56,7 @@ const CENTER_TABS: { tab: CenterTab; label: string }[] = [
   { tab: "chat", label: "Show chat" },
   { tab: "review", label: "Show review" },
   { tab: "files", label: "Show files" },
+  { tab: "context", label: "Show context" },
   { tab: "graph", label: "Show agent graph" },
   { tab: "p2p", label: "Show agent chat" },
   { tab: "board", label: "Show task board" },
@@ -66,6 +67,7 @@ const PAGES = [
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
   { page: "stats", label: "Go to Stats" },
+  { page: "knowledge", label: "Go to Knowledge" },
 ] as const;
 
 /** Generic over the aside panel ids, like commands.ts buildCommands. Callers
@@ -77,7 +79,7 @@ export function buildCommands<P extends string>(a: PaletteActions<P>): PaletteIt
 
   if (a.hasThread) {
     for (const { tab, label } of CENTER_TABS) {
-      cmd(`tab:${tab}`, "Thread view", label, () => a.setTab(tab), { hint: centerTabHint(tab) });
+      cmd(`tab:${tab}`, "Thread view", label, () => a.setTab(tab));
     }
     cmd("view:compact", "Thread view", "Toggle compact mode", a.toggleCompact, {
       detail: a.compact ? "on" : "off",

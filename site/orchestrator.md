@@ -23,3 +23,13 @@ Subagents can talk back while they run. A subagent sends a message to the lead o
 
 The `tool` commands run inside agent sessions. You don't need to run them yourself.
 
+
+## Knowledge graph
+
+The environment keeps one knowledge graph shared by every project. It outlives any thread, so a later turn in any project can build on what an earlier one found. Agents search it with `tool kg-search`, file requirements, findings, decisions, context and notes with `tool kg-add`, and join them with named links (`derived_from`, `supports`, `contradicts`, `answers`) through `--link` or `tool kg-link`. Each node records the thread, project and agent that filed it.
+
+The **Knowledge** page in the desktop app lists the graph by kind and project and opens a node with its links. The graph is stored in `<state>/knowledge/graph.jsonl`, and the `knowledge.graph` and `knowledge.node` RPCs read it.
+
+## Meeting notes to requirements
+
+On the Knowledge page, **Meeting notes…** takes a meeting's minutes and the project to run in, and calls `notes.start`. The raw minutes are filed in the graph as a `notes` node, then a notes thread's lead turns them into engineering requirements: it files each requirement linked `derived_from` the notes, sends planners (in its own project) and subthreads (in other projects, with `tool subthread --project <id>`) to explore the code each requirement depends on, and those agents file their findings linked to the requirements. A subthread in another project gets its own worktree there and never touches that project's checkout. The turn changes no code; its final report lists the requirements by project with their acceptance criteria, findings and open questions.

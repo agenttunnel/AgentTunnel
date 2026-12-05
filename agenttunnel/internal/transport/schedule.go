@@ -341,7 +341,7 @@ func (d *Dispatcher) fireSchedule(id contracts.ThreadID) {
 		return
 	}
 	defer done()
-	if err := d.ensureWorktree(base, id); err != nil {
+	if err := d.ensureWorktree(base, id, ""); err != nil {
 		d.scheduleFireDone(id)
 		d.auditLog("schedule.trigger.failed", map[string]any{"threadId": string(id), "error": err.Error()})
 		return

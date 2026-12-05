@@ -31,26 +31,26 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|revive> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
 
 	fs := flag.NewFlagSet("tool "+kind, flag.ContinueOnError)
 	role := fs.String("role", "executor", "role that should run the task")
-	name := fs.String("name", "", "short task name, used by --depends-on")
+	name := fs.String("name", "", "short task name, used by --depends-on; the card title (for context)")
 	lane := fs.String("lane", "", "pipeline this task belongs to (for the agents view)")
 	task := fs.String("task", "", "task description (for dispatch, spawn, task-create and subthread)")
 	brief := fs.String("brief", "", "agent definition for a wildcard dispatch; it becomes the agent's instructions (for dispatch)")
 	harness := fs.String("harness", "", "harness override (for dispatch and spawn)")
 	model := fs.String("model", "", "model override (for dispatch and spawn)")
 	dependsOn := fs.String("depends-on", "", "comma separated task names this depends on")
-	text := fs.String("text", "", "text for a note or progress update")
+	text := fs.String("text", "", "text for a note or progress update; the card text (for context)")
 	summary := fs.String("summary", "", "summary for done")
 	to := fs.String("to", "", "recipient agent name, or 'orchestrator' (for message); the subagent to steer (for steer) or to revive (for revive)")
 	status := fs.String("status", "", "todo|doing|done (for task-update)")
 	question := fs.String("question", "", "the question to ask the human (for ask)")
-	questionKind := fs.String("kind", "", "choice|multi|text: the shape of the answer (for ask)")
+	questionKind := fs.String("kind", "", "choice|multi|text: the shape of the answer (for ask); notes|requirement|finding|decision|context: the node kind (for kg-add)")
 	var options stringList
 	fs.Var(&options, "option", "an answer option; repeat for each (for ask)")
 	notify := fs.String("notify", "", "agent or 'orchestrator' that also hears the answer (for ask)")
@@ -67,6 +67,12 @@ func Run(args []string) int {
 	command := fs.String("command", "", "shell command to run in the worktree (for shell)")
 	cwd := fs.String("cwd", "", "directory to run the command in, relative to the worktree (for shell)")
 	fromStdin := fs.Bool("stdin", false, "read the file's content from stdin instead of --text (for write-file)")
+	project := fs.String("project", "", "project id to run the subthread in; default is this thread's project (for subthread)")
+	title := fs.String("title", "", "the node's one-line title (for kg-add)")
+	node := fs.String("node", "", "the node a link starts from (for kg-link)")
+	var links stringList
+	fs.Var(&links, "link", "rel:node-id (or a bare node id) to link to; repeat for each (for kg-add and kg-link)")
+	prURL := fs.String("url", "", "pull or merge request link to attach to the thread (for pr-attach)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -96,6 +102,8 @@ func Run(args []string) int {
 		"path":           *filePath,
 		"command":        *command,
 		"cwd":            *cwd,
+		"project":        *project,
+		"url":            *prURL,
 	}
 	if *summary != "" {
 		payload["text"] = *summary
@@ -109,6 +117,12 @@ func Run(args []string) int {
 	}
 	if kind == "shell" {
 		payload["timeoutSec"] = *timeout
+	}
+	if strings.HasPrefix(kind, "kg-") {
+		payload["nodeKind"] = *questionKind
+		payload["title"] = *title
+		payload["node"] = *node
+		payload["links"] = []string(links)
 	}
 	if kind == "write-file" {
 		// The content is exactly one of --text or --stdin. Stdin is read only when
@@ -137,7 +151,13 @@ func Run(args []string) int {
 		}
 	}
 	if *dependsOn != "" {
-		payload["dependsOn"] = strings.Split(*dependsOn, ",")
+		var deps []string
+		for _, d := range strings.Split(*dependsOn, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				deps = append(deps, d)
+			}
+		}
+		payload["dependsOn"] = deps
 	}
 	if payload["threadId"] == "" {
 		fmt.Fprintln(os.Stderr, "tool: AT_THREAD_ID is not set; run this from inside an agent session")
@@ -212,6 +232,9 @@ func Run(args []string) int {
 	if kind == "shell" {
 		return printShell(resp.Body)
 	}
+	if strings.HasPrefix(kind, "kg-") {
+		return printKnowledge(resp.Body)
+	}
 	if kind == "subthread" {
 		// The new thread's id is the only handle on the subthread the lead can
 		// quote back, so it is printed instead of a bare ok.
@@ -224,6 +247,28 @@ func Run(args []string) int {
 		}
 	}
 	fmt.Println("ok")
+	return 0
+}
+
+// printKnowledge prints what a knowledge call answered: a new node's id, the
+// search results as text, or ok for a link.
+func printKnowledge(body io.Reader) int {
+	var reply struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(body).Decode(&reply); err != nil {
+		fmt.Fprintf(os.Stderr, "tool: %v\n", err)
+		return 1
+	}
+	switch {
+	case reply.ID != "":
+		fmt.Println(reply.ID)
+	case reply.Text != "":
+		fmt.Println(reply.Text)
+	default:
+		fmt.Println("ok")
+	}
 	return 0
 }
 

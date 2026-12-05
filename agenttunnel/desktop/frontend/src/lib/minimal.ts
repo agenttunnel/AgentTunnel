@@ -27,7 +27,7 @@ export const MINIMAL_MODULES: { id: MinimalModule; group: string; label: string;
   { id: "graph", group: "Thread tabs", label: "Graph", note: "The live agent graph." },
   { id: "p2p", group: "Thread tabs", label: "P2P", note: "Messages agents send each other." },
   { id: "board", group: "Thread tabs", label: "Board", note: "Tasks and agents as a kanban board." },
-  { id: "details", group: "Panels", label: "Details panel", note: "The right panel: agents, usage, diff, PR, models." },
+  { id: "details", group: "Panels", label: "Panels", note: "The panel tabs beside the thread tabs: agents, usage, diff, PR, models." },
   { id: "status", group: "Chat header", label: "Team status", note: "The running and done counts above the chat." },
   { id: "headerActions", group: "Chat header", label: "Project board and peer chat", note: "The project board button and the peer chat switch." },
   { id: "nextStep", group: "Chat", label: "Next-step suggestions", note: "Review and pull request prompts after a turn." },

@@ -432,3 +432,21 @@ func TestRenameMaterializesProvisionalThread(t *testing.T) {
 		t.Fatalf("renamed thread not materialized: %v", files)
 	}
 }
+
+func TestEngineTurnMatchesState(t *testing.T) {
+	e, ctx := newTestEngine(t)
+	mustDispatch(t, e, ctx, contracts.Command{ID: "c1", Type: contracts.CmdThreadCreate, ThreadID: "t1", Title: "T"})
+	mustDispatch(t, e, ctx, contracts.Command{ID: "m1", Type: contracts.CmdTurnStart, ThreadID: "t1", Text: "go"})
+
+	state, err := e.State(ctx, "t1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	turn, err := e.Turn(ctx, "t1")
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if turn != state.Turn || turn == 0 {
+		t.Fatalf("Turn = %d, State().Turn = %d, want equal and non-zero", turn, state.Turn)
+	}
+}

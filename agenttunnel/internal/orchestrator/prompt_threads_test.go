@@ -25,3 +25,14 @@ func TestOrchestratorPromptDocumentsThreadTools(t *testing.T) {
 		t.Fatalf("subagent prompt offers thread-delete:\n%s", sub)
 	}
 }
+
+func TestOrchestratorPromptOffersOtherProjectsForSubthreads(t *testing.T) {
+	projects := "- pr_a: Web (/src/web)\n- pr_b: Billing (/src/billing)\n"
+	p := BuildOrchestratorPrompt(OrchestratorPrompt{Subthreads: true, Projects: projects})
+	if !strings.Contains(p, "[--project <project id>]") || !strings.Contains(p, projects) {
+		t.Fatalf("subthread section lacks the project offer:\n%s", p)
+	}
+	if p := BuildOrchestratorPrompt(OrchestratorPrompt{Subthreads: false, Projects: projects}); strings.Contains(p, "pr_b") {
+		t.Fatal("projects listed without the subthread offer")
+	}
+}

@@ -44,18 +44,18 @@ func TestNotebookStoreReplaysSetAppendOrderAndTimestamps(t *testing.T) {
 	nb.Set("notes", "n1", "orchestrator")
 	nb.Append("result_a", "a1", "agent-a")
 	nb.Append("result_b", "b2", "agent-b")
-	nb.Set(curatedKey, "c1", "curator")
-	nb.Set(curatedKey, "c2", "curator")
+	nb.Set(ContextKey, "c1", "curator")
+	nb.Set(ContextKey, "c2", "curator")
 
 	re := s.Open("t1", nil)
-	if got, want := re.Keys(), []string{"result_b", "notes", "result_a", curatedKey}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if got, want := re.Keys(), []string{"result_b", "notes", "result_a", ContextKey}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("keys = %v, want %v", got, want)
 	}
 	for _, key := range nb.Keys() {
 		sameEntries(t, key, re.Get(key), nb.Get(key))
 	}
 	// Set replaced the curated context, and the replayed state agrees.
-	sameEntries(t, curatedKey, re.Get(curatedKey), []Entry{{Author: "curator", Value: "c2", At: nb.Get(curatedKey)[0].At}})
+	sameEntries(t, ContextKey, re.Get(ContextKey), []Entry{{Author: "curator", Value: "c2", At: nb.Get(ContextKey)[0].At}})
 }
 
 func TestNotebookStoreReplaysMixedSetAndAppendWithinOneKey(t *testing.T) {
@@ -140,7 +140,7 @@ func TestNotebookStoreCompactsSupersededRecordsOnLoad(t *testing.T) {
 	s := NewNotebookStore(dir)
 	nb := fixedNotebook(t, s, "t1")
 	for i := 0; i < 200; i++ {
-		nb.Set(curatedKey, fmt.Sprintf("summary %d", i), "curator")
+		nb.Set(ContextKey, fmt.Sprintf("summary %d", i), "curator")
 	}
 	nb.Append("notes", "note", "a")
 	path := filepath.Join(dir, "t1.jsonl")
@@ -152,7 +152,7 @@ func TestNotebookStoreCompactsSupersededRecordsOnLoad(t *testing.T) {
 	if lines := countLines(t, path); lines != 2 {
 		t.Fatalf("after load: %d lines, want 2 (one live record per entry)", lines)
 	}
-	if got := re.Get(curatedKey); len(got) != 1 || got[0].Value != "summary 199" {
+	if got := re.Get(ContextKey); len(got) != 1 || got[0].Value != "summary 199" {
 		t.Fatalf("context = %+v", got)
 	}
 
@@ -281,10 +281,6 @@ func TestConcurrentWritesReplayInMemoryOrder(t *testing.T) {
 	}
 }
 
-// curatedKey stands in for the orchestrator's ContextKey, which this package
-// cannot import.
-const curatedKey = "context"
-
 // A complete record whose trailing newline is missing (a file cut right after
 // the closing brace) must not merge with the next write: both records survive.
 func TestNotebookStoreAppendsAfterUnterminatedCompleteRecord(t *testing.T) {
@@ -366,4 +362,72 @@ func names(entries []os.DirEntry) []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+func TestNotebookEditAndRemoveReplayFromFile(t *testing.T) {
+	s := NewNotebookStore(t.TempDir())
+	nb := fixedNotebook(t, s, "t1")
+	nb.Append("notes", "first", "orchestrator")
+	nb.Append("notes", "second", "orchestrator")
+	nb.Append("notes", "third", "orchestrator")
+	nb.Set("result_a", "only", "agent-a")
+
+	if err := nb.Edit("notes", 1, "second, corrected", UserAuthor); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if err := nb.Remove("notes", 0); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := nb.Remove("result_a", 0); err != nil {
+		t.Fatalf("remove last entry: %v", err)
+	}
+
+	re := s.Open("t1", nil)
+	sameEntries(t, "notes", re.Get("notes"), nb.Get("notes"))
+	if got := re.Get("notes"); len(got) != 2 || got[0].Value != "second, corrected" || got[0].Author != UserAuthor {
+		t.Fatalf("notes = %+v, want edited entry attributed to the user", got)
+	}
+	if got := re.Keys(); strings.Join(got, ",") != "notes" {
+		t.Fatalf("keys = %v, want [notes]: an emptied key must leave the notebook", got)
+	}
+	// The file holds only live entries after the rewrites.
+	data, _ := os.ReadFile(filepath.Join(s.dir, "t1.jsonl"))
+	if n := strings.Count(string(data), "\n"); n != 2 {
+		t.Fatalf("file has %d records, want 2:\n%s", n, data)
+	}
+}
+
+func TestNotebookEditAndRemoveRejectBadIndex(t *testing.T) {
+	nb := NewNotebook()
+	nb.Set("k", "v", "a")
+	if err := nb.Edit("k", 1, "x", UserAuthor); err != ErrNoEntry {
+		t.Fatalf("edit out of range = %v, want ErrNoEntry", err)
+	}
+	if err := nb.Remove("missing", 0); err != ErrNoEntry {
+		t.Fatalf("remove missing key = %v, want ErrNoEntry", err)
+	}
+	if got := nb.Get("k"); len(got) != 1 || got[0].Value != "v" {
+		t.Fatalf("rejected edit changed the notebook: %+v", got)
+	}
+}
+
+func TestNotebookEditRevertsWhenFileWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	s := NewNotebookStore(dir)
+	nb := fixedNotebook(t, s, "t1")
+	nb.Set("k", "before", "a")
+
+	// A directory where the thread file should be makes the rewrite fail.
+	if err := os.Remove(filepath.Join(dir, "t1.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "t1.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := nb.Edit("k", 0, "after", UserAuthor); err == nil {
+		t.Fatal("edit succeeded although the file could not be rewritten")
+	}
+	if got := nb.Get("k"); got[0].Value != "before" {
+		t.Fatalf("memory = %q, want the value before the failed edit", got[0].Value)
+	}
 }
