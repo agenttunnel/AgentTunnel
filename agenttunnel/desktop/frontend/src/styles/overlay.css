@@ -1,5 +1,9 @@
-/* The launcher overlay (?overlay): one rounded panel filling a transparent,
- * frameless window. No blur, no animation: it must appear in one frame. */
+/* The launcher window (?overlay): one rounded panel filling a transparent,
+ * frameless panel. No blur, no animation: it must appear in one frame.
+ *
+ * Every class here is prefixed `ql-` (quick launcher). The app's global sheet
+ * defines .overlay as a full-screen centred modal, and the launcher fills a
+ * differently-sized window, so it must not share those names. */
 
 html[data-view="overlay"],
 html[data-view="overlay"] body {
@@ -7,124 +11,483 @@ html[data-view="overlay"] body {
   overflow: hidden;
 }
 
-.overlay {
+.ql {
   height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--surface-1);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
+  font-size: var(--fs-base);
 }
-.overlay[data-busy] {
+.ql[data-busy] {
   cursor: progress;
 }
 
-.overlay-search {
+/* --- search ------------------------------------------------------------- */
+
+.ql-search {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--border);
+  min-height: 52px;
+}
+.ql-search-icon {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--fs-lg);
+  line-height: 1;
+}
+.ql-search input {
+  flex: 1;
+  min-width: 0;
   font: inherit;
   font-size: var(--fs-lg);
   color: var(--text);
   background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--border);
-  padding: 16px 18px;
+  padding: 14px 0;
   outline: none;
+  width: auto;
+}
+.ql-search input::placeholder {
+  color: var(--faint);
+}
+/* The status summary beside the box: what wants the user, at a glance. */
+.ql-tally {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.overlay-list {
+/* --- body: list + preview ----------------------------------------------- */
+
+.ql-body {
   flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+}
+.ql-body.solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ql-list {
+  min-height: 0;
   overflow-y: auto;
   padding: 6px;
 }
-.overlay-row {
+.ql-preview {
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ql-section {
+  padding: 8px 10px 4px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.ql-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: default;
+  border-left: 2px solid transparent;
+}
+.ql-row.on {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+.ql-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ql-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.ql-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.ql-row-side {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: 7px;
-  cursor: default;
+  font-size: var(--fs-xs);
+  color: var(--faint);
 }
-.overlay-row.on {
-  background: var(--accent-soft);
+.ql-row-meta {
+  flex: none;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: var(--fs-xs);
 }
-.overlay-row-title {
-  flex: 1;
+/* A row's activity marks: a running spinner, the agent count, the plan. */
+.ql-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.ql-mark.run {
+  color: var(--warn);
+}
+.ql-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.ql-dot.spin {
+  background: transparent;
+  border: 1.5px solid var(--warn-line);
+  border-top-color: var(--warn);
+  animation: ql-spin 0.9s linear infinite;
+}
+@keyframes ql-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ql-dot.spin {
+    animation: none;
+    border-top-color: var(--warn-line);
+    background: var(--warn);
+  }
+}
+
+/* The "start a thread" row reads as a prompt, not a thread. */
+.ql-row.new .ql-row-title {
+  color: var(--accent);
+}
+.ql-row.new em {
+  font-style: normal;
+  color: var(--text);
+  font-weight: 500;
+}
+.ql-new-label {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+/* --- preview pane ------------------------------------------------------- */
+
+.ql-pv-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ql-pv-title {
+  font-weight: 650;
+  font-size: var(--fs-md);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ql-pv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.ql-pv-meta b {
+  font-weight: 600;
+  color: var(--dim);
+}
+.ql-pv-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
+}
+.ql-stat {
+  background: var(--surface-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+.ql-stat-k {
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.ql-stat-v {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+}
+.ql-stat-v.run {
+  color: var(--warn);
+}
+.ql-stat-v.ok {
+  color: var(--ok);
+}
+.ql-stat-v.err {
+  color: var(--err);
+}
+/* The plan checklist: a bar plus the count. */
+.ql-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  display: flex;
+}
+.ql-bar > i {
+  display: block;
+  background: var(--ok);
+  height: 100%;
+}
+.ql-pv-label {
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.ql-team {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-xs);
+}
+.ql-team li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ql-team-name {
+  color: var(--dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.overlay-row-title em {
-  font-style: normal;
-  color: var(--accent);
-}
-.overlay-row-meta {
+.ql-team-status {
   flex: none;
+  margin-left: auto;
   color: var(--faint);
-  font-size: var(--fs-xs);
+}
+/* The preview's reply is the only part that grows; everything above it keeps
+ * its natural height so the pane never collapses the stats. */
+.ql-pv-reply-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ql-pv-reply {
+  min-height: 0;
+  overflow-y: auto;
+  font-size: var(--fs-sm);
+  color: var(--dim);
+}
+/* Preview prose stays compact: it is a glance, not the transcript. */
+.ql-pv-reply h1,
+.ql-pv-reply h2,
+.ql-pv-reply h3 {
+  font-size: var(--fs-md);
+  margin: 10px 0 4px;
+}
+.ql-pv-reply p {
+  margin: 0 0 7px;
+}
+.ql-pv-reply ul,
+.ql-pv-reply ol {
+  margin: 0 0 7px;
+  padding-left: 18px;
+}
+.ql-pv-reply pre {
+  font-size: var(--fs-mono-xs);
+  overflow-x: auto;
 }
 
-.overlay-thread {
+/* --- thread view -------------------------------------------------------- */
+
+.ql-thread {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
-.overlay-head {
+.ql-head {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
 }
-.overlay-back {
+.ql-back {
+  flex: none;
   font: inherit;
   color: var(--dim);
   background: transparent;
   border: 0;
-  padding: 0 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
   cursor: pointer;
 }
-.overlay-title {
+.ql-back:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ql-head-title {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ql-head-title > span:first-child {
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.overlay-body {
+.ql-head-sub {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ql-body-thread {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-.overlay-reply {
+.ql-reply {
   flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 8px 10px;
+}
+.ql-reply textarea {
+  flex: 1;
+  min-width: 0;
   font: inherit;
   color: var(--text);
-  background: var(--surface-2);
+  background: transparent;
   border: 0;
-  border-top: 1px solid var(--border);
-  padding: 10px 16px;
+  padding: 5px 4px;
   resize: none;
   outline: none;
+  width: auto;
+}
+.ql-send {
+  flex: none;
 }
 
-.overlay-empty {
-  color: var(--faint);
-  margin: 12px;
-}
-.overlay-foot {
+/* --- footer ------------------------------------------------------------- */
+
+.ql-foot {
   flex: none;
-  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
   border-top: 1px solid var(--border-soft);
   color: var(--faint);
   font-size: var(--fs-xs);
+  min-height: 28px;
 }
-.overlay-error {
+.ql-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.ql-error {
   color: var(--err);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ql-kbd {
+  font-family: var(--mono);
+  font-size: var(--fs-mono-xs);
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--dim);
+  background: var(--surface-2);
+}
+
+.ql-empty {
+  color: var(--faint);
+  margin: 14px;
+  font-size: var(--fs-sm);
+}
+
+/* A narrow launcher shows the list only: the preview is a convenience, and
+ * squeezing both panes makes both unreadable. 720px still fits the drawer
+ * beside the list at the default width. */
+@media (max-width: 719px) {
+  .ql-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ql-preview {
+    display: none;
+  }
+}
+
+/* Markdown in the preview and the thread view must not overflow the panel. */
+.ql pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ql table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ql img {
+  max-width: 100%;
+  height: auto;
 }

@@ -15,9 +15,18 @@ const overlayShortcut = "OptionOrAlt+T"
 // it to the launcher view.
 const overlayURL = "/?overlay=1"
 
-// installOverlay adds the launcher: a small floating window, hidden until the
-// global shortcut toggles it. It is another daemon client like the main
-// window, so it works the same against an embedded or an attached daemon.
+// The launcher is a two-pane client (list + preview), so it wants room: the
+// drawer holds a thread's status, progress, plan and team beside the search
+// results. It opens wider than a bare search box and can be resized, and the
+// page falls back to one column when it is narrowed.
+const (
+	overlayWidth  = 940
+	overlayHeight = 600
+)
+
+// installOverlay adds the launcher: a floating window, hidden until the global
+// shortcut toggles it. It is another daemon client like the main window, so it
+// works the same against an embedded or an attached daemon.
 //
 // On macOS it is a non-activating panel, so summoning it over another app does
 // not pull the main window forward. It hides when it loses focus.
@@ -30,12 +39,13 @@ func installOverlay(app *application.App, main *application.WebviewWindow) {
 	overlay := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:            "overlay",
 		Title:           "AgentTunnel",
-		Width:           720,
-		Height:          460,
+		Width:           overlayWidth,
+		Height:          overlayHeight,
+		MinWidth:        560,
+		MinHeight:       320,
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		Hidden:          true,
-		DisableResize:   true,
 		HideOnFocusLost: true,
 		InitialPosition: application.WindowCentered,
 		// The page draws its own rounded panel; the window around it is clear.
