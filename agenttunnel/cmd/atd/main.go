@@ -180,10 +180,10 @@ func run() int {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// The daemon owns the system-wide launcher shortcut, so Option+T works with
-	// no desktop app running: a press asks an attached shell to show its panel,
-	// or starts the app for that press. Carbon dispatches hot keys on the main
-	// run loop only, so hotkey.Run takes this goroutine below and the HTTP
-	// server serves on its own. A platform or desktop that already owns the
+	// no desktop app running: a press shows the resident launcher's panel,
+	// which atd starts once the chord is bound. Carbon dispatches hot keys on
+	// the main run loop only, so hotkey.Run takes this goroutine below and the
+	// HTTP server serves on its own. A platform or desktop that already owns the
 	// combination is logged and the daemon keeps serving.
 	go func() {
 		<-ctx.Done()
@@ -227,6 +227,8 @@ func run() int {
 	// failure; serving carries on in every case.
 	if err := hotkey.Run(shortcutCtx, func() { launchOverlay(d.Server) }, func() {
 		d.Server.SetHoldsLauncher(true)
+		// Warm the launcher now, so the first press is as quick as the rest.
+		startLauncher()
 	}); err != nil && !errors.Is(err, hotkey.ErrUnsupported) {
 		log.Printf("atd: launcher shortcut: %v", err)
 	}

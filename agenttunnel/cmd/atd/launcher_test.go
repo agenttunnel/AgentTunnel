@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,58 +39,89 @@ func TestDesktopBinaryMissing(t *testing.T) {
 	}
 }
 
-// TestStartDesktopOverlaySpawnsWithOverlayFlag: a press with no attached shell
-// starts `agenttunnel-desktop --overlay`, the one-summon launcher.
-func TestStartDesktopOverlaySpawnsWithOverlayFlag(t *testing.T) {
+// fakeLauncher installs a stand-in desktop app that logs its argv and then
+// lives until its stdin closes, as the real launcher does.
+func fakeLauncher(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\ncat >/dev/null\n"
 	bin := filepath.Join(dir, "agenttunnel-desktop")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AT_DESKTOP", bin)
+	t.Cleanup(stopLauncher(t))
+	return log
+}
 
-	startDesktopOverlay()
-	if argv := waitForArgv(t, log); argv != "--overlay" {
-		t.Fatalf("spawned app argv = %q, want \"--overlay\"", argv)
+// TestStartLauncherSpawnsWithLauncherFlag: atd starts the resident launcher,
+// `agenttunnel-desktop --launcher`.
+func TestStartLauncherSpawnsWithLauncherFlag(t *testing.T) {
+	log := fakeLauncher(t)
+	startLauncher()
+	if argv := waitForArgv(t, log); argv != "--launcher" {
+		t.Fatalf("spawned app argv = %q, want \"--launcher\"", argv)
 	}
 }
 
-// TestLaunchOverlayDebouncesABurst: holding the key fires repeatedly; the
-// daemon must start one app, not a stack of them.
-func TestLaunchOverlayDebouncesABurst(t *testing.T) {
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv.log")
-	script := "#!/bin/sh\nprintf 'x\\n' >> '" + log + "'\n"
-	bin := filepath.Join(dir, "agenttunnel-desktop")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AT_DESKTOP", bin)
-	resetOverlayDebounce()
-
+// TestPressesShareOneLauncher: presses while the launcher is still starting (a
+// held key, or a press right after boot) wait for it instead of starting more.
+func TestPressesShareOneLauncher(t *testing.T) {
+	fakeLauncher(t)
 	srv := transport.NewServer(nil, nil, nil, "", nil, nil)
-	for i := 0; i < 5; i++ {
+	launchOverlay(srv)
+	first := runningLauncher()
+	if first == nil {
+		t.Fatal("a press with nothing attached did not start the launcher")
+	}
+	for i := 0; i < 4; i++ {
 		launchOverlay(srv)
 	}
-	waitForArgv(t, log)
-	// Let any extra (buggy) spawns land before counting.
-	time.Sleep(overlayProbeDelay + 200*time.Millisecond)
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(string(data), "x"); got != 1 {
-		t.Fatalf("a held key spawned %d apps, want 1", got)
+	if got := runningLauncher(); got != first {
+		t.Fatal("a press started a second launcher while the first was running")
 	}
 }
 
-// resetOverlayDebounce clears the burst window so a test starts from cold.
-func resetOverlayDebounce() {
-	overlayStartMu.Lock()
-	overlayLastStart = time.Time{}
-	overlayStartMu.Unlock()
+// TestLauncherEndsWithTheDaemon: closing the pipe atd holds (what the kernel
+// does when atd exits) ends the launcher, and the next press starts a new one.
+func TestLauncherEndsWithTheDaemon(t *testing.T) {
+	log := fakeLauncher(t)
+	startLauncher()
+	waitForArgv(t, log)
+	stopLauncher(t)()
+	startLauncher()
+	if runningLauncher() == nil {
+		t.Fatal("no launcher started after the previous one ended")
+	}
+}
+
+func runningLauncher() *exec.Cmd {
+	launcherMu.Lock()
+	defer launcherMu.Unlock()
+	return launcherCmd
+}
+
+// stopLauncher returns a func that closes the launcher's stdin and waits for
+// atd to see it exit.
+func stopLauncher(t *testing.T) func() {
+	return func() {
+		t.Helper()
+		launcherMu.Lock()
+		cmd, stdin := launcherCmd, launcherStdin
+		launcherMu.Unlock()
+		if cmd == nil {
+			return
+		}
+		_ = stdin.Close()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			if runningLauncher() != cmd {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("the launcher (pid %d) outlived its closed stdin", cmd.Process.Pid)
+	}
 }
 
 // waitForArgv waits for the spawned app's argv log and returns its first line.

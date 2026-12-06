@@ -51,7 +51,8 @@ func main() {
 	// agent-callable subcommand; a single directory argument opens a thread in
 	// that project (forwarded to the running app when there is one); anything
 	// else is a usage error — never boot a second window.
-	dir, thread, background, overlay := "", "", false, false
+	dir, thread, background := "", "", false
+	mode := overlayAttached
 	if args := os.Args[1:]; len(args) > 0 {
 		switch {
 		case args[0] == "tool":
@@ -68,7 +69,12 @@ func main() {
 			// `atd` starts this when the launcher shortcut is pressed and no
 			// desktop shell is attached: show the panel for this press, then
 			// quit when it closes. See installOverlay.
-			overlay = true
+			mode = overlaySpawned
+		case len(args) == 1 && args[0] == "--launcher":
+			// `atd` starts this once it holds the shortcut: the panel stays
+			// built and hidden, and each press only shows it. It quits when
+			// atd closes its stdin. See installOverlay.
+			mode = overlayResident
 		case len(args) == 1:
 			d, err := launchDirArg(args[0])
 			if err != nil {
@@ -99,22 +105,17 @@ func main() {
 	// An instance is already running: hand the request to it and stay out of
 	// the way — two daemons must never share one state directory. A background
 	// start has nothing to hand over; the running app already hosts the launcher.
-	// A launcher-only start (--overlay) is started by atd only when no shell is
-	// attached, so it always comes up as its own panel.
+	// A launcher-only start (--overlay, --launcher) is started by atd, so it
+	// always comes up as its own panel.
 	if background {
 		if appRunning(state) {
 			return
 		}
-	} else if !overlay && forwardToRunning(state, dir, thread) {
+	} else if mode == overlayAttached && forwardToRunning(state, dir, thread) {
 		return
 	}
 
 	keepRunning.Store(loadPrefs(state).KeepRunning)
-
-	mode := overlayAttached
-	if overlay {
-		mode = overlaySpawned
-	}
 
 	// A daemon someone else owns (an `agenttunnel` autostart, or a desktop left in the
 	// background) answers discovery. Attach to it: never start a second daemon
@@ -123,10 +124,9 @@ func main() {
 		runAttached(state, target, dir, thread, background, mode)
 		return
 	}
-	// A spawned panel exists for the duration of one press and belongs to the
-	// daemon that started it; booting a daemon of its own would leave a second
-	// environment behind once it quits.
-	if overlay {
+	// A launcher panel belongs to the daemon that started it; booting a daemon
+	// of its own would leave a second environment behind once it quits.
+	if mode != overlayAttached {
 		fmt.Fprintln(os.Stderr, "agenttunnel-desktop: no daemon is running for the launcher")
 		os.Exit(1)
 	}
@@ -355,19 +355,27 @@ func daemonProxy(base, token string) http.Handler {
 // mode overlaySpawned is `--overlay`: no main window at all, just the launcher
 // panel, shown immediately. The app exists for one summon and quits when the
 // panel is dismissed.
+//
+// mode overlayResident is `--launcher`: the same panel with no main window, but
+// built hidden and kept, so each press is only a show. It quits when atd closes
+// its stdin.
 func newApp(conn shellConn, state string, background bool, mode overlayMode, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
 		Description: "Multi-agent coding workflow",
 		Assets:      application.AssetOptions{Handler: clientAssets(conn.httpURL, conn.token, saved)},
 		Mac: application.MacOptions{
-			// An attached shell ends with its window; an owned daemon decides in onWindowClosing.
-			ApplicationShouldTerminateAfterLastWindowClosed: onWindowClosing == nil && !background,
+			// An attached shell ends with its window; an owned daemon decides in
+			// onWindowClosing. The resident launcher outlives its hidden panel.
+			ApplicationShouldTerminateAfterLastWindowClosed: onWindowClosing == nil && !background && mode != overlayResident,
+			// The resident launcher is a background helper, like any menu-bar
+			// utility: no Dock icon and no Cmd+Tab entry while it waits.
+			ActivationPolicy: activationPolicy(mode),
 		},
 	})
 
 	var win *application.WebviewWindow
-	if mode != overlaySpawned {
+	if mode == overlayAttached {
 		win = app.Window.NewWithOptions(application.WebviewWindowOptions{
 			Title:            "AgentTunnel",
 			Width:            1320,
@@ -409,6 +417,10 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 			go launcher.show()
 		})
+	}
+	if mode == overlayResident {
+		go quitOnEOF(os.Stdin, app.Quit)
+		go listenForPresses(conn, launcher)
 	}
 	return app
 }
@@ -475,6 +487,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --thread <id>  show an existing thread")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --background   start hidden; the daemon keeps running")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --overlay      show only the launcher, then quit (started by atd)")
+	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --launcher     keep the launcher ready while atd runs (started by atd)")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop tool ...   agent-callable tool")
 	fmt.Fprintln(os.Stderr, "       agenttunnel-desktop --version  print the release version")
 }

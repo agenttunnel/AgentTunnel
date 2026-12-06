@@ -76,8 +76,9 @@ not there already.
 
 The installer registers `atd` as an always-on service, and that daemon owns the
 **⌥T launcher** (`Alt+T` off macOS): it opens from any app, even with the
-desktop app closed. On macOS the daemon registers the shortcut with Carbon; on
-Linux and Windows the desktop app answers it while it runs. Skip the service
+desktop app closed. On macOS the daemon registers the shortcut with Carbon and
+keeps a hidden launcher panel ready (about 100 MB, no Dock icon), so a press
+shows it at once; on Linux and Windows the desktop app answers it while it runs. Skip the service
 with `AGENTTUNNEL_NO_SERVICE=1` (then ⌥T works only while the app is open).
 
 Install somewhere else, pin a release, or choose where the macOS app lands:
@@ -138,9 +139,10 @@ agenttunnel-desktop ~/code/my-project    # new thread in that project
 ```
 
 `agenttunnel-desktop --background` starts with the window hidden and serves the
-daemon until you quit it. `agenttunnel-desktop --overlay` shows only the launcher
-panel and quits when it closes; that is what the daemon starts on an ⌥T press
-when no app is running.
+daemon until you quit it. `agenttunnel-desktop --launcher` is the hidden
+launcher panel the daemon keeps running and shows on each ⌥T press; it quits
+when the daemon does. `agenttunnel-desktop --overlay` shows only the launcher
+panel and quits when it closes.
 
 An unknown directory becomes a new project (named after the directory); a known
 one (including through a symlink) reuses its existing project. If the app is
