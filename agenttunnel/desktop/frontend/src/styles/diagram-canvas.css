@@ -58,3 +58,15 @@
   justify-content: flex-end;
   gap: var(--sp-2);
 }
+
+/* The canvas sheet sits in the shared .overlay: a fixed height so the canvas has one to fill. */
+.diagram-sheet {
+  display: flex;
+  width: min(980px, 94vw);
+  height: min(720px, 86vh);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2xl);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+}

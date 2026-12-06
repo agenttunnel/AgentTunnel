@@ -1,8 +1,12 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import type { ThreadState } from "../App";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
+import { useEscapeClose } from "../lib/escape";
 import type { Rpc } from "../lib/rpc";
 import { Markdown, MermaidDiagram } from "./Markdown";
+
+// Excalidraw is large: the canvas loads when a diagram is first drawn, not with the board.
+const DiagramCanvas = lazy(() => import("./DiagramCanvas").then((m) => ({ default: m.DiagramCanvas })));
 
 export type PlanDesignProps = {
   rpc: Rpc;
@@ -31,12 +35,16 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
   const [view, setView] = useState<"board" | "document">("board");
   const [open, setOpen] = useState<Open>(null);
   const [saving, setSaving] = useState(false);
+  // The diagram being drawn, with the plan it was read from: the save rewrites that plan.
+  const [drawing, setDrawing] = useState<{ diagram: Diagram; plan: string } | null>(null);
   const edited = thread.sharedAuthors?.plan === "user";
+
+  const persist = (next: string) => rpc.call("plan.save", { threadId: thread.id, plan: next });
 
   const save = async (next: string) => {
     setSaving(true);
     try {
-      await rpc.call("plan.save", { threadId: thread.id, plan: next });
+      await persist(next);
       setOpen(null);
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -105,6 +113,7 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
               open={open && "index" in open && open.index === i ? open : null}
               locked={working || saving}
               onOpen={(o) => setOpen(o && { ...o, index: i })}
+              onDraw={() => setDrawing({ diagram: d, plan })}
               onSave={(source) => void save(replaceDiagram(plan, d, source))}
               onAsk={(text) =>
                 ask(
@@ -170,6 +179,31 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
           </article>
         </div>
       )}
+      {drawing && (
+        <DrawSheet
+          onClose={() => setDrawing(null)}
+          source={drawing.diagram.source}
+          onSave={async (source) => {
+            // A failed save throws, so the canvas stays open with the error shown.
+            await persist(replaceDiagram(drawing.plan, drawing.diagram, source));
+            setDrawing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The canvas over the board. Escape closes it; a click outside does not, so a drawing is not lost by accident. */
+function DrawSheet(props: { source: string; onSave(source: string): Promise<void>; onClose(): void }) {
+  useEscapeClose(props.onClose);
+  return (
+    <div className="overlay">
+      <div className="diagram-sheet">
+        <Suspense fallback={<div className="dg-empty">Loading canvas…</div>}>
+          <DiagramCanvas {...props} />
+        </Suspense>
+      </div>
     </div>
   );
 }
@@ -179,6 +213,7 @@ function DiagramCard({
   open,
   locked,
   onOpen,
+  onDraw,
   onSave,
   onAsk,
 }: {
@@ -186,6 +221,7 @@ function DiagramCard({
   open: CardOpen | null;
   locked: boolean;
   onOpen: (o: CardOpen | null) => void;
+  onDraw: () => void;
   onSave: (source: string) => void;
   onAsk: (text: string) => void;
 }) {
@@ -203,6 +239,9 @@ function DiagramCard({
             onClick={() => onOpen(open?.kind === "edit" ? null : { kind: "edit", draft: diagram.source })}
           >
             Edit
+          </button>
+          <button type="button" className="ghost sm" disabled={locked} onClick={onDraw}>
+            Draw
           </button>
           <button
             type="button"
