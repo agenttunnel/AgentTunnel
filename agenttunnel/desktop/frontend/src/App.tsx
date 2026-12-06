@@ -153,7 +153,9 @@ import {
 import { MasterChat } from "./components/MasterChat";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
+import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
+import { modeOf } from "./lib/pipeline";
 import type { ToolCall } from "./lib/toolCalls";
 import { Composer } from "./components/Composer";
 import {
@@ -2467,7 +2469,13 @@ export default function App() {
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
-  const replyAuthor = thread?.soloRuntime ? "Solo" : thread?.planRuntimes?.length ? "Plan" : "Orchestrator";
+  const replyAuthor = thread?.designRuntime
+    ? "Design"
+    : thread?.soloRuntime
+      ? "Solo"
+      : thread?.planRuntimes?.length
+        ? "Plan"
+        : "Orchestrator";
   const lastTurn = turnBlocks[turnBlocks.length - 1];
   const replySince =
     lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo" || m.author === "plan")
@@ -4627,7 +4635,8 @@ export default function App() {
     !!activeId &&
     ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
   // A plan thread, or one that was, has a design to show.
-  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan;
+  const designThread = !!thread && modeOf(thread) === "design";
+  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan || designThread || !!thread?.shared?.design;
   // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
   // or build thread that has output to hand on.
   const pipelineBar =
@@ -4730,7 +4739,7 @@ export default function App() {
               <div
                 className={`tab ${tab === "design" ? "on" : ""}`}
                 {...tabProps(tab === "design", () => setTab("design"))}
-                title="The plan's architecture: diagrams to edit by hand or with the planner"
+                title="The architecture diagrams: edit by hand or ask the planner or designer"
               >
                 Design
               </div>
@@ -4962,14 +4971,25 @@ export default function App() {
             pipeline={pipelineBar}
           />
         ) : tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
-          <PlanDesign
-            key={thread.id}
-            rpc={rpcRef.current}
-            thread={thread}
-            working={running.length > 0 || busy}
-            onSend={(text) => activeId && void sendGroup(activeId, text)}
-            onError={setError}
-          />
+          designThread ? (
+            <DesignBoard
+              key={thread.id}
+              rpc={rpcRef.current}
+              thread={thread}
+              working={running.length > 0 || busy}
+              onSend={(text) => activeId && void sendGroup(activeId, text)}
+              onError={setError}
+            />
+          ) : (
+            <PlanDesign
+              key={thread.id}
+              rpc={rpcRef.current}
+              thread={thread}
+              working={running.length > 0 || busy}
+              onSend={(text) => activeId && void sendGroup(activeId, text)}
+              onError={setError}
+            />
+          )
         ) : tab === "chat" || tab === "design" ? (
           <>
             <div

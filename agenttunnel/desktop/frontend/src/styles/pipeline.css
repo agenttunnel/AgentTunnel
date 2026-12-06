@@ -233,6 +233,11 @@
   justify-content: flex-end;
   gap: var(--sp-1);
 }
+.design-doc .dg-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-2);
+}
 .dg-add {
   border-style: dashed;
   background: transparent;

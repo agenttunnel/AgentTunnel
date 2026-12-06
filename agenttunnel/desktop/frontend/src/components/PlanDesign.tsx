@@ -19,7 +19,7 @@ export type PlanDesignProps = {
 };
 
 /** What one diagram card has open: its editor or its ask box. */
-type CardOpen = { kind: "edit"; draft: string } | { kind: "ask"; text: string };
+export type CardOpen = { kind: "edit"; draft: string } | { kind: "ask"; text: string };
 /** What the board has open: one card's editor or ask box, or the new-diagram form. */
 type Open = (CardOpen & { index: number }) | { kind: "add"; id: string; text: string } | null;
 
@@ -195,7 +195,7 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
 }
 
 /** The canvas over the board. Escape closes it; a click outside does not, so a drawing is not lost by accident. */
-function DrawSheet(props: { source: string; onSave(source: string): Promise<void>; onClose(): void }) {
+export function DrawSheet(props: { source: string; onSave(source: string): Promise<void>; onClose(): void }) {
   useEscapeClose(props.onClose);
   return (
     <div className="overlay">
@@ -208,7 +208,7 @@ function DrawSheet(props: { source: string; onSave(source: string): Promise<void
   );
 }
 
-function DiagramCard({
+export function DiagramCard({
   diagram,
   open,
   locked,
@@ -216,6 +216,7 @@ function DiagramCard({
   onDraw,
   onSave,
   onAsk,
+  labels = { ask: "Ask planner", save: "Save to plan" },
 }: {
   diagram: Diagram;
   open: CardOpen | null;
@@ -224,6 +225,8 @@ function DiagramCard({
   onDraw: () => void;
   onSave: (source: string) => void;
   onAsk: (text: string) => void;
+  /** Button labels: the planner's board says plan, the designer's says design. */
+  labels?: { ask: string; save: string };
 }) {
   const kind = diagram.source.trimStart().split(/\s/, 1)[0];
   return (
@@ -249,7 +252,7 @@ function DiagramCard({
             disabled={locked}
             onClick={() => onOpen(open?.kind === "ask" ? null : { kind: "ask", text: "" })}
           >
-            Ask planner
+            {labels.ask}
           </button>
         </span>
       </header>
@@ -275,7 +278,7 @@ function DiagramCard({
               disabled={locked || !open.draft.trim() || open.draft === diagram.source}
               onClick={() => onSave(open.draft)}
             >
-              Save to plan
+              {labels.save}
             </button>
           </footer>
         </div>
