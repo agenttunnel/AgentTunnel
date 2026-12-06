@@ -12,7 +12,8 @@ export type SceneElement = {
   id: string;
   type: string;
   frameId: string | null;
-  containerId: string | null;
+  /** Not every element kind carries it; the converter does not read it. */
+  containerId?: string | null;
   boundElements: readonly { id: string; type: string }[] | null;
   startBinding?: { elementId: string } | null;
   endBinding?: { elementId: string } | null;

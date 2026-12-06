@@ -5,13 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/sync-excalidraw-assets.mjs",
     "build": "tsc && vite build --mode production",
+    "prebuild": "node scripts/sync-excalidraw-assets.mjs",
     "build:dev": "tsc && vite build --mode development",
+    "prebuild:dev": "node scripts/sync-excalidraw-assets.mjs",
     "preview": "vite preview",
     "test": "bun test tests"
   },
   "dependencies": {
     "@codemirror/view": "^6.43.15",
+    "@excalidraw/excalidraw": "0.18.1",
+    "@excalidraw/mermaid-to-excalidraw": "2.2.2",
     "@wailsio/runtime": "3.0.0-beta.28",
     "codemirror": "^6.0.2",
     "mermaid": "^12.3.0",
