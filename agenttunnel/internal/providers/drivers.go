@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -357,11 +358,18 @@ func piInvocation(spec SessionSpec) (CommandSpec, error) {
 	return CommandSpec{Binary: "pi", Args: args, PromptVia: "arg"}, nil
 }
 
+// commandCodeMaxTurns is the turn budget AgentTunnel gives a Command Code run.
+// The CLI stops a -p run at 100 turns by default and exits 8 mid-work, which a
+// real AgentTunnel task outlasts: one turn is many tool calls. The cap still
+// bounds a runaway run; it is just no longer the CLI default.
+const commandCodeMaxTurns = 500
+
 func commandCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 	// --print takes its query as the next argument, so the prompt must follow
 	// it directly; a trailing positional is not read as the query. Headless
 	// mode blocks writes and shell commands unless --yolo is set.
-	args := []string{"-p", spec.promptText(), "--yolo", "--output-format", "json"}
+	args := []string{"-p", spec.promptText(), "--yolo", "--output-format", "json",
+		"--max-turns", strconv.Itoa(commandCodeMaxTurns)}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}

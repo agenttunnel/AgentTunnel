@@ -21,7 +21,7 @@ func TestCommandCodeInvocationRunsYoloWithJSONOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-p", "fix lint", "--yolo", "--output-format", "json", "--model", "typesafe/jev"}
+	want := []string{"-p", "fix lint", "--yolo", "--output-format", "json", "--max-turns", "500", "--model", "typesafe/jev"}
 	if !reflect.DeepEqual(cs.Args, want) {
 		t.Fatalf("args = %v, want %v", cs.Args, want)
 	}
@@ -30,12 +30,21 @@ func TestCommandCodeInvocationRunsYoloWithJSONOutput(t *testing.T) {
 	}
 }
 
+// The CLI's own default stops a -p run at 100 turns and exits 8 mid-work, so
+// the budget the driver spends has to beat it. The exact argv is pinned above;
+// this guards the number itself from being lowered back to the default.
+func TestCommandCodeTurnBudgetBeatsTheCLIDefault(t *testing.T) {
+	if commandCodeMaxTurns <= 100 {
+		t.Fatalf("max turns = %d, want more than the CLI default of 100", commandCodeMaxTurns)
+	}
+}
+
 func TestCommandCodeInvocationOmitsModelWhenUnset(t *testing.T) {
 	cs, err := commandCodeInvocation(SessionSpec{Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-p", "hi", "--yolo", "--output-format", "json"}
+	want := []string{"-p", "hi", "--yolo", "--output-format", "json", "--max-turns", "500"}
 	if !reflect.DeepEqual(cs.Args, want) {
 		t.Fatalf("args = %v, want %v", cs.Args, want)
 	}
@@ -155,7 +164,7 @@ func TestCommandCodeDriverPassesYoloArgvToChild(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 	got := events[0].Text
-	for _, want := range []string{"-p write it", "--yolo", "--output-format json"} {
+	for _, want := range []string{"-p write it", "--yolo", "--output-format json", "--max-turns 500"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("child argv %q missing %q", got, want)
 		}
