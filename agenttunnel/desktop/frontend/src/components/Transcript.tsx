@@ -3,6 +3,7 @@ import type { ImageRef } from "../lib/rpc";
 import { LIVE_LIMIT, liveLogStore, type LiveLine, type ReplySource } from "../lib/liveLog";
 import { parseToolDiff } from "../lib/toolCalls";
 import { Markdown } from "./Markdown";
+import { PathText } from "./PathText";
 import { StreamingReply } from "./LiveLog";
 import { ThreadImage } from "./ThreadImage";
 
@@ -374,11 +375,6 @@ export function turnChanges(lines: LiveLine[], since: string): FileChange[] | nu
   return [...byPath.values()];
 }
 
-function shortPath(path: string): string {
-  const parts = path.split("/");
-  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
-}
-
 /** "Changes this turn": one compact row per touched file, linking to Review.
  * Rendered for a finished turn only, so streamed chunks never reach it. */
 function TurnChanges({ since }: { since: string }) {
@@ -403,7 +399,9 @@ function TurnChanges({ since }: { since: string }) {
       <ul className="tc-files">
         {changes.slice(0, 8).map((c) => (
           <li key={c.path} title={c.path}>
-            <span className="tc-path">{shortPath(c.path)}</span>
+            <span className="tc-path">
+              <PathText text={c.path} />
+            </span>
             <span className="tc-add">+{c.add}</span>
             <span className="tc-del">−{c.del}</span>
           </li>

@@ -4,6 +4,7 @@ import { setAgentFocus, useFocusedAgent, useLastAction } from "../lib/agentLive"
 import type { AgentQuestion } from "../lib/questions";
 import { fmtCost, fmtTokens, totalTokens, type TokenUsage } from "../lib/usage";
 import { AgentElapsed, PhaseGlyph } from "./AgentStatus";
+import { PathText } from "./PathText";
 
 export type TreeAgentFull = TreeAgent & { task: string; harness: string; model: string; pipelineId?: string };
 
@@ -46,7 +47,7 @@ function Activity({ row, blockedBy }: { row: TreeRow<TreeAgentFull>; blockedBy: 
   }
   return (
     <div className={cls} title={text}>
-      {text}
+      <PathText text={text} />
     </div>
   );
 }

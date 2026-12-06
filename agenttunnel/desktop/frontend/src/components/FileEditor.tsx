@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Rpc } from "../lib/rpc";
+import { PathText } from "./PathText";
 
 // Mirrors internal/fileedit: one directory level per fs.list call, and text
 // documents only. Listings are lazy, so a tree only ever holds what is expanded.
@@ -463,7 +464,7 @@ export function FileEditor({
           <>
             <div className="files-editor-head">
               <span className="path" title={selected}>
-                {selected}
+                <PathText text={selected} />
               </span>
               {dirty && <span className="files-dirty" title="Unsaved changes">● unsaved</span>}
               {cur.saving && <span className="hint">Saving…</span>}
