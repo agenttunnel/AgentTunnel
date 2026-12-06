@@ -1,7 +1,7 @@
 // The design → plan → implement → review chain is read off thread summaries.
 // Run with: npm test (bun test tests, no extra dependencies).
 import { expect, test } from "bun:test";
-import { modeOf, nextStage, pipelineOf, type PipelineThread } from "../src/lib/pipeline";
+import { modeOf, nextStages, pipelineOf, type PipelineThread } from "../src/lib/pipeline";
 
 // thread.list order: newest first.
 const threads: PipelineThread[] = [
@@ -35,7 +35,8 @@ test("older daemons without mode derive it from the runtimes", () => {
   expect(modeOf({ id: "x", planRuntimes: [{}] })).toBe("plan");
   expect(modeOf({ id: "x", interview: true })).toBe("review");
   expect(modeOf({ id: "x" })).toBe("implement");
-  expect(nextStage("design")).toBe("plan");
-  expect(nextStage("plan")).toBe("implement");
-  expect(nextStage("review")).toBeNull();
+  expect(nextStages("design")).toEqual(["plan", "implement"]);
+  expect(nextStages("plan")).toEqual(["implement"]);
+  expect(nextStages("implement")).toEqual(["review"]);
+  expect(nextStages("review")).toEqual([]);
 });

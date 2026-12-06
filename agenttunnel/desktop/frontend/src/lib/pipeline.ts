@@ -50,7 +50,16 @@ export function pipelineOf<T extends PipelineThread>(threads: T[], id: string): 
   return out;
 }
 
-/** The stage after this one, or null for the last. */
-export function nextStage(s: Mode): Mode | null {
-  return STAGES[STAGES.indexOf(s) + 1] ?? null;
+/** The stages a thread in `s` hands its output on to. A design can become a plan or an implement. */
+export function nextStages(s: Mode): Mode[] {
+  switch (s) {
+    case "design":
+      return ["plan", "implement"];
+    case "plan":
+      return ["implement"];
+    case "implement":
+      return ["review"];
+    case "review":
+      return [];
+  }
 }

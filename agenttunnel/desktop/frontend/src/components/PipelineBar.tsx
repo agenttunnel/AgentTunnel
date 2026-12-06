@@ -1,14 +1,19 @@
 import { useState } from "react";
 import type { ThreadSummary } from "../App";
-import { modeOf, nextStage, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
+import { modeOf, nextStages, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
 import type { Rpc } from "../lib/rpc";
 
 const LABEL: Record<Mode, string> = { design: "Design", plan: "Plan", implement: "Implement", review: "Review" };
 
-/** The forward handoff's label: first time it opens the next stage, after that it updates it. */
-function forwardLabel(stage: Mode, hasNext: boolean): string {
-  if (stage === "plan") return hasNext ? "Send revision to build" : "Build this plan";
-  return hasNext ? "Ask for another review" : "Review this build";
+/** The forward button for each handoff. A stage can hand on to more than one (a design to a plan or an implement). */
+const FORWARD: Partial<Record<Mode, Partial<Record<Mode, string>>>> = {
+  design: { plan: "Turn into a plan", implement: "Implement this design" },
+  plan: { implement: "Implement this plan" },
+  implement: { review: "Review this implementation" },
+};
+
+function forwardLabel(stage: Mode, to: Mode): string {
+  return FORWARD[stage]?.[to] ?? "";
 }
 
 export type PipelineBarProps = {
@@ -27,7 +32,7 @@ export type PipelineBarProps = {
 };
 
 /**
- * Plan → Build → Review as one strip above a thread. Each stage that exists is
+ * Design → Plan → Implement → Review as one strip above a thread. Each stage that exists is
  * a link to its thread; the actions hand this stage's output forward (opening
  * the next stage the first time) or send a note back to the stage before.
  * Either way the user lands on the thread that received the work.
@@ -43,7 +48,8 @@ export function PipelineBar({
   onThreadsChanged,
   onError,
 }: PipelineBarProps) {
-  const [form, setForm] = useState<"forward" | "back" | null>(null);
+  // The open form: the stage a forward handoff goes to, or "back".
+  const [form, setForm] = useState<Mode | "back" | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -51,12 +57,12 @@ export function PipelineBar({
   if (!self || self.parentThreadId) return null;
   const chain = pipelineOf(threads, threadId);
   const stage = modeOf(self);
-  const next = nextStage(stage);
+  const targets = nextStages(stage);
   const prev = self.pipelineFrom ? threads.find((t) => t.id === self.pipelineFrom) : undefined;
-  const hasNext = !!(next && chain[next]);
+  const hasNext = targets.some((t) => chain[t]);
   // A thread outside any pipeline shows the strip only once it has output to
   // hand on: a standalone review has nowhere to send it.
-  if (!self.pipelineFrom && !hasNext && (!ready || !next)) return null;
+  if (!self.pipelineFrom && !hasNext && (!ready || targets.length === 0)) return null;
 
   const blocked = working
     ? "Wait for this turn to finish."
@@ -75,6 +81,7 @@ export function PipelineBar({
           : await rpc.call<{ threadId: string }>("pipeline.advance", {
               threadId,
               note: text.trim(),
+              mode: form ?? undefined,
               harness: stage === "implement" && !hasNext ? reviewHarness || undefined : undefined,
             });
       setForm(null);
@@ -125,17 +132,18 @@ export function PipelineBar({
             ← Send back to {LABEL[modeOf(prev)].toLowerCase()}
           </button>
         )}
-        {next && (
+        {targets.map((to) => (
           <button
+            key={to}
             type="button"
             className="primary sm"
             disabled={!!blocked}
             title={blocked || undefined}
-            onClick={() => setForm(form === "forward" ? null : "forward")}
+            onClick={() => setForm(form === to ? null : to)}
           >
-            {forwardLabel(stage, hasNext)} →
+            {forwardLabel(stage, to)} →
           </button>
-        )}
+        ))}
       </div>
       {form && (
         <form
@@ -153,7 +161,7 @@ export function PipelineBar({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (form === "forward" || text.trim()) void submit();
+                if (form !== "back" || text.trim()) void submit();
               } else if (e.key === "Escape") setForm(null);
             }}
             placeholder={
@@ -163,7 +171,7 @@ export function PipelineBar({
             }
           />
           <button type="submit" className="primary sm" disabled={sending || (form === "back" && !text.trim())}>
-            {sending ? "Sending…" : form === "back" ? "Send back" : forwardLabel(stage, hasNext)}
+            {sending ? "Sending…" : form && form !== "back" ? forwardLabel(stage, form) : "Send back"}
           </button>
           <button type="button" className="ghost sm" onClick={() => setForm(null)}>
             Cancel
