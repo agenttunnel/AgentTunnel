@@ -230,18 +230,21 @@ Agents coordinate beyond the turn loop:
   that command waits; a turn that ends or a daemon that restarts closes it.
 - **Council** — `thread.council.start` runs a set of roles through parallel
   rounds of debate and synthesizes an outcome.
-- **Plan threads** — `thread.setPlan` turns a thread into a planning thread:
-  its turns draft a plan and change nothing. One planner is a solo plan; two to
-  four planners on different models draft independently, each from its own
-  angle, and the first merges the drafts into one plan that records where they
-  differed. The plan (goal, findings, approach, numbered steps with
-  verification, risks, open questions with recommended answers, out of scope)
-  is kept in shared context as `plan`, and the next turn revises it instead of
-  starting over. Planners are confined to read-only git; turn plan mode off and
-  ask for the build in the same thread, and the plan comes along in the history.
-  Each plan carries an Architecture section of mermaid diagrams (components,
-  flows, data, states); the desktop's Design tab redraws them by hand
-  (`plan.save`) or hands a change to the planner.
+- **Modes — design, plan, implement, review.** A thread runs in one mode.
+  *Design* (`thread.setDesign`) has a read-only designer answer with mermaid
+  diagrams, kept as the thread's shared design. The desktop's Design tab shows
+  one card per diagram. A diagram can be redrawn on an Excalidraw canvas
+  (`design.save`, `plan.save` for plans). Mermaid is the source of truth: the
+  canvas is converted back to mermaid on save, and the save preview shows the
+  regenerated mermaid and how many elements the converter dropped. *Plan*
+  (`thread.setPlan`) drafts a plan and changes nothing; one planner is a solo
+  plan, and two to four planners on different models draft independently and
+  merge into one plan that records where they differed. Plans are kept in
+  shared context as `plan` and revised turn by turn, with read-only git only.
+  *Implement* is the build, and *review* checks a branch or PR. A design hands
+  off to a plan or an implement thread with `pipeline.advance` (`mode` `plan`
+  or `implement`); if the design already has a child in the other mode, the
+  advance is refused.
 - **Pipeline** — plan → build → review as linked threads (`pipelineFrom`).
   `pipeline.advance` hands a stage's output forward: a plan starts a build
   thread that implements it, a build starts a review that reads the build's own
