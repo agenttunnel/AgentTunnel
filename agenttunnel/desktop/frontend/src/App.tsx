@@ -153,7 +153,9 @@ import {
 import { MasterChat } from "./components/MasterChat";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
+import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
+import { modeOf } from "./lib/pipeline";
 import type { ToolCall } from "./lib/toolCalls";
 import { Composer } from "./components/Composer";
 import {
@@ -258,6 +260,8 @@ export type ThreadState = {
   soloRuntime?: LeadRuntimeView;
   /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
   planRuntimes?: LeadRuntimeView[];
+  /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
+  designRuntime?: LeadRuntimeView;
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
@@ -297,7 +301,7 @@ export type ThreadSummary = {
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
-  stage?: "plan" | "build" | "review";
+  mode?: "design" | "plan" | "implement" | "review";
   /** Who started this thread; absent (older threads) means user. */
   owner?: "user" | "orchestrator";
   updatedAt?: string;
@@ -327,6 +331,8 @@ export type ThreadSummary = {
   soloRuntime?: LeadRuntimeView;
   /** Plan panel; absent means not a plan thread. */
   planRuntimes?: LeadRuntimeView[];
+  /** Design mode runtime; absent means not a design thread. */
+  designRuntime?: LeadRuntimeView;
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */
@@ -2463,7 +2469,13 @@ export default function App() {
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
-  const replyAuthor = thread?.soloRuntime ? "Solo" : thread?.planRuntimes?.length ? "Plan" : "Orchestrator";
+  const replyAuthor = thread?.designRuntime
+    ? "Design"
+    : thread?.soloRuntime
+      ? "Solo"
+      : thread?.planRuntimes?.length
+        ? "Plan"
+        : "Orchestrator";
   const lastTurn = turnBlocks[turnBlocks.length - 1];
   const replySince =
     lastTurn && !lastTurn.some((m) => m.author === "orchestrator" || m.author === "solo" || m.author === "plan")
@@ -3161,6 +3173,27 @@ export default function App() {
     try {
       await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
       if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
+  /** Turns design mode on (a non-empty harness) or off (an empty harness);
+   * from the next turn one designer draws the system and changes nothing.
+   * Same flat params as thread.setSolo. */
+  const setDesign = async (rt: LeadRuntimeView | null) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
+    try {
+      await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
+      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -4602,7 +4635,8 @@ export default function App() {
     !!activeId &&
     ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
   // A plan thread, or one that was, has a design to show.
-  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan;
+  const designThread = !!thread && modeOf(thread) === "design";
+  const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan || designThread || !!thread?.shared?.design;
   // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
   // or build thread that has output to hand on.
   const pipelineBar =
@@ -4705,7 +4739,7 @@ export default function App() {
               <div
                 className={`tab ${tab === "design" ? "on" : ""}`}
                 {...tabProps(tab === "design", () => setTab("design"))}
-                title="The plan's architecture: diagrams to edit by hand or with the planner"
+                title="The architecture diagrams: edit by hand or ask the planner or designer"
               >
                 Design
               </div>
@@ -4937,14 +4971,25 @@ export default function App() {
             pipeline={pipelineBar}
           />
         ) : tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
-          <PlanDesign
-            key={thread.id}
-            rpc={rpcRef.current}
-            thread={thread}
-            working={running.length > 0 || busy}
-            onSend={(text) => activeId && void sendGroup(activeId, text)}
-            onError={setError}
-          />
+          designThread ? (
+            <DesignBoard
+              key={thread.id}
+              rpc={rpcRef.current}
+              thread={thread}
+              working={running.length > 0 || busy}
+              onSend={(text) => activeId && void sendGroup(activeId, text)}
+              onError={setError}
+            />
+          ) : (
+            <PlanDesign
+              key={thread.id}
+              rpc={rpcRef.current}
+              thread={thread}
+              working={running.length > 0 || busy}
+              onSend={(text) => activeId && void sendGroup(activeId, text)}
+              onError={setError}
+            />
+          )
         ) : tab === "chat" || tab === "design" ? (
           <>
             <div
@@ -5027,6 +5072,7 @@ export default function App() {
                     setLeadRuntime={setLeadRuntime}
                     setSolo={setSolo}
                     setPlan={setPlan}
+                    setDesign={setDesign}
                     setAutoApprovedModels={setAutoApprovedModels}
                     harnessInfo={harnesses}
                     updateRole={updateRole}
@@ -5281,6 +5327,7 @@ export default function App() {
                   setLeadRuntime={setLeadRuntime}
                   setSolo={setSolo}
                   setPlan={setPlan}
+                  setDesign={setDesign}
                   setAutoApprovedModels={setAutoApprovedModels}
                   harnessInfo={harnesses}
                   updateRole={updateRole}

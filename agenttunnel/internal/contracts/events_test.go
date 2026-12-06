@@ -49,6 +49,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		RoleRuntimeSet{ThreadID: "t1", Role: RoleExecutor, Runtime: LeadRuntime{Harness: HarnessCodex, Model: "gpt-x", Variant: "high"}},
 		SoloRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m", Variant: "v"}},
 		PlanRuntimeSet{Runtimes: []LeadRuntime{{Harness: HarnessClaude, Model: "m"}, {Harness: HarnessCodex, Variant: "high"}}},
+		DesignRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m"}},
 		InterviewSet{Enabled: true},
 	}
 

@@ -9,6 +9,8 @@ desktop/frontend/dist/
 desktop/frontend/node_modules/
 desktop/bindings/
 desktop/package/
+# Excalidraw fonts, copied from node_modules by scripts/sync-excalidraw-assets.mjs (~13 MB)
+desktop/frontend/public/excalidraw-assets/
 
 # Runtime state (agent context, logs)
 .agenttunnel/

@@ -29,6 +29,7 @@ const (
 	CmdLeadRuntimeSet       CommandType = "thread.leads.runtime.set"
 	CmdSoloRuntimeSet       CommandType = "thread.solo.set"
 	CmdPlanRuntimeSet       CommandType = "thread.plan.set"
+	CmdDesignRuntimeSet     CommandType = "thread.design.set"
 	CmdInterviewSet         CommandType = "thread.interview.set"
 	CmdRoleRuntimeSet       CommandType = "thread.role.runtime.set"
 	CmdSubthreadSpawn       CommandType = "thread.subthread.spawn"
@@ -129,6 +130,7 @@ type Command struct {
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`
 	PlanRuntime     *PlanRuntimeSet            `json:"planRuntime,omitempty"`
+	DesignRuntime   *DesignRuntimeSet          `json:"designRuntime,omitempty"`
 	Interview       *bool                      `json:"interview,omitempty"`
 	ReviewURL       string                     `json:"reviewUrl,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`

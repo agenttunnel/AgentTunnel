@@ -523,6 +523,14 @@
 .wizard-body {
   min-height: 0;
 }
+/* Implement's Team/Solo choice, under the mode cards. */
+.wizard-implement {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  font-size: var(--fs-sm);
+}
 /* PR review's link field, under the mode cards. */
 .wizard-link {
   display: flex;

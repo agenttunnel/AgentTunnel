@@ -170,6 +170,14 @@ func Project(s *ThreadState, e contracts.Event) error {
 
 	case contracts.PlanRuntimeSet:
 		s.PlanRuntimes = append([]contracts.LeadRuntime(nil), p.Runtimes...)
+
+	case contracts.DesignRuntimeSet:
+		if p.Runtime.Harness == "" {
+			s.DesignRuntime = nil
+		} else {
+			rt := p.Runtime
+			s.DesignRuntime = &rt
+		}
 	case contracts.InterviewSet:
 		s.Interview = p.Enabled
 		s.ReviewURL = ""

@@ -32,6 +32,7 @@ const (
 	EvtLeadRuntimeSet          EventType = "thread.lead-runtime-set"
 	EvtSoloRuntimeSet          EventType = "thread.solo-runtime-set"
 	EvtPlanRuntimeSet          EventType = "thread.plan-runtime-set"
+	EvtDesignRuntimeSet        EventType = "thread.design-runtime-set"
 	EvtInterviewSet            EventType = "thread.interview-set"
 	EvtRoleRuntimeSet          EventType = "thread.role-runtime-set"
 	EvtSubthreadSpawned        EventType = "thread.subthread-spawned"
@@ -163,6 +164,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[SoloRuntimeSet](data)
 	case EvtPlanRuntimeSet:
 		return decodePayload[PlanRuntimeSet](data)
+	case EvtDesignRuntimeSet:
+		return decodePayload[DesignRuntimeSet](data)
 	case EvtInterviewSet:
 		return decodePayload[InterviewSet](data)
 	case EvtRoleRuntimeSet:
@@ -458,6 +461,15 @@ type PlanRuntimeSet struct {
 }
 
 func (PlanRuntimeSet) eventType() EventType { return EvtPlanRuntimeSet }
+
+// DesignRuntimeSet sets a thread's design runtime. Design mode runs one
+// designer that answers with mermaid and never changes the repository; an
+// empty Harness clears it and returns the thread to orchestrator mode.
+type DesignRuntimeSet struct {
+	Runtime LeadRuntime `json:"runtime"`
+}
+
+func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
 
 // InterviewSet turns a solo thread's PR interview on or off. In an interview
 // the agent speaks as the pull request: its first turn ingests the branch

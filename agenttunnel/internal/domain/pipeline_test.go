@@ -26,8 +26,8 @@ func TestPipelineLinkSurvivesMaterializeAndReplay(t *testing.T) {
 	e2.Start(ctx)
 	t.Cleanup(e2.Close)
 	st, err := e2.State(ctx, "review")
-	if err != nil || st.PipelineFrom != "build" || st.Stage() != StageBuild {
-		t.Fatalf("replayed state: from %q stage %q err %v", st.PipelineFrom, st.Stage(), err)
+	if err != nil || st.PipelineFrom != "build" || st.Mode() != contracts.ModeImplement {
+		t.Fatalf("replayed state: from %q mode %q err %v", st.PipelineFrom, st.Mode(), err)
 	}
 
 	// A review shares its build's checkout like a subthread: it re-points an

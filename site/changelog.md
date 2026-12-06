@@ -48,6 +48,9 @@ Tagged releases (`vX.Y.Z`) are the stable builds. `main-<sha>` prereleases are n
 - desktop: ⌥T launcher over any app, with a login item from the installer [(#323)](https://github.com/agenttunnel/AgentTunnel/pull/323)
 - desktop: the ⌥T launcher fills its panel, previews a highlighted thread's progress and team, and opens it in the app or the browser
 - desktop: the inherited context gets its own page, with a suggested-improvements ledger the orchestrators fill in with `tool improve`
+- core: design threads run a read-only designer that answers with mermaid diagrams
+- desktop: a Design tab shows each diagram as a card, redrawable on an Excalidraw canvas that saves back to mermaid
+- desktop: a design hands off to a plan or an implement thread
 
 ### Fixes
 

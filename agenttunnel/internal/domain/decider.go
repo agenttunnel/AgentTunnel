@@ -418,9 +418,12 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			if s.Leads > 1 {
 				events = append(events, contracts.LeadsSet{Count: 1})
 			}
-			// Solo and plan are exclusive modes; the newer choice wins.
+			// Solo, plan and design are exclusive modes; the newer choice wins.
 			if s.Planning() {
 				events = append(events, contracts.PlanRuntimeSet{})
+			}
+			if s.Designing() {
+				events = append(events, contracts.DesignRuntimeSet{})
 			}
 		}
 		// A zero runtime clears solo mode; the projector reads an empty
@@ -453,7 +456,39 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			if s.Solo() {
 				events = append(events, contracts.SoloRuntimeSet{})
 			}
+			if s.Designing() {
+				events = append(events, contracts.DesignRuntimeSet{})
+			}
 		}
+		return append(events, set), nil
+
+	case contracts.CmdDesignRuntimeSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.DesignRuntime == nil {
+			return nil, fmt.Errorf("%w: design runtime is required", ErrInvalidCommand)
+		}
+		set := *cmd.DesignRuntime
+		events := []contracts.EventPayload{}
+		if set.Runtime.Harness != "" {
+			if !set.Runtime.Harness.Valid() {
+				return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidCommand, set.Runtime.Harness)
+			}
+			// A design thread has no orchestrator team, and plan and solo are
+			// exclusive with it: the newer choice wins.
+			if s.Leads > 1 {
+				events = append(events, contracts.LeadsSet{Count: 1})
+			}
+			if s.Solo() {
+				events = append(events, contracts.SoloRuntimeSet{})
+			}
+			if s.Planning() {
+				events = append(events, contracts.PlanRuntimeSet{})
+			}
+		}
+		// A zero runtime clears design mode; the projector reads an empty
+		// Harness as "off".
 		return append(events, set), nil
 	case contracts.CmdInterviewSet:
 		if !s.Exists {
@@ -504,6 +539,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		if *cmd.Leads > 1 && s.Planning() {
 			return nil, fmt.Errorf("%w: a plan thread has no team; turn plan mode off first", ErrInvalidCommand)
+		}
+		if *cmd.Leads > 1 && s.Designing() {
+			return nil, fmt.Errorf("%w: a design thread has no team; turn design mode off first", ErrInvalidCommand)
 		}
 		events := []contracts.EventPayload{contracts.LeadsSet{Count: *cmd.Leads}}
 		// A team of leads agrees through peer messages, so a multi-lead thread
