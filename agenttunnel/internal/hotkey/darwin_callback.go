@@ -9,5 +9,12 @@ package hotkey
 // extern void goHotkeyPressed(void);
 import "C"
 
+import "log"
+
 //export goHotkeyPressed
-func goHotkeyPressed() { fire() }
+func goHotkeyPressed() {
+	// Distinguishes "the chord fired but nothing opened" from "the chord never
+	// reached the daemon" in the log.
+	log.Printf("atd: launcher shortcut pressed")
+	fire()
+}

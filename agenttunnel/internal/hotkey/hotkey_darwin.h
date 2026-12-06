@@ -3,6 +3,11 @@
 
 #include <Carbon/Carbon.h>
 
+// hotkey_is_main_thread reports whether the caller runs on the process's main
+// OS thread. Only that thread owns the run loop Carbon dispatches on; a binding
+// made elsewhere registers successfully and then never receives a press.
+int hotkey_is_main_thread(void);
+
 // hotkey_adopt_gui makes a daemon process a participant in the window server.
 //
 // Carbon hot keys dispatch through the application event target's connection to
@@ -19,6 +24,8 @@ int hotkey_unregister(EventHotKeyRef ref);
 
 // hotkey_pump runs the main run loop for at most seconds, so Carbon delivers
 // kEventHotKeyPressed during the slice and Go regains control between slices.
-void hotkey_pump(double seconds);
+// result receives the CFRunLoopRunResult; 1 (kCFRunLoopRunFinished) means the
+// loop had no sources and came back immediately.
+void hotkey_pump(double seconds, int *result);
 
 #endif
