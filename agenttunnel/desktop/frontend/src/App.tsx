@@ -119,8 +119,10 @@ import { getPref, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { applyTheme, loadTheme } from "./lib/themes";
 import {
+  ASIDE_META,
   buildCommands,
   parseSlash,
+  type AsideTabId,
   type SlashCommand,
 } from "./lib/commands";
 import { CommandPalette } from "./components/CommandPalette";
@@ -398,26 +400,7 @@ export type DependencyView = {
 /** Aside panel tabs: agents + usage are pinned; the rest are addable.
  * (The team graph, the file editor, and the shared context live as center tabs
  * beside Chat and Review. See `tab`.) */
-type AsideTabId =
-  | "agents"
-  | "usage"
-  | "inherited"
-  | "diff"
-  | "pr"
-  | "stats"
-  | "models"
-  | "council";
 const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
-const ASIDE_META: Record<AsideTabId, { label: string; key: string }> = {
-  agents: { label: "Agents", key: "A" },
-  usage: { label: "Token usage", key: "U" },
-  inherited: { label: "Inherited", key: "M" },
-  diff: { label: "Diff", key: "D" },
-  pr: { label: "Pull request", key: "P" },
-  stats: { label: "Harness stats", key: "H" },
-  models: { label: "Models", key: "L" },
-  council: { label: "Council", key: "O" },
-};
 /** Environment-level pages, left of the open projects in the tab strip. "all"
  * is the all-threads overlay rather than a page. */
 const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: ReactNode }[] = [
@@ -793,6 +776,8 @@ export default function App() {
   });
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  /** A slash command forwarded by the launcher, waiting for its thread. */
+  const [appCommand, setAppCommand] = useState<{ threadId?: string; text: string } | null>(null);
   const [thread, setThread] = useState<ThreadState | null>(null);
   // Last loaded state per thread, so switching back paints the thread at once
   // instead of an empty screen until thread.get returns. Keyed by id, so a
@@ -2111,7 +2096,10 @@ export default function App() {
       }
       // Another `agenttunnel <dir>` invocation while this window runs: the
       // launcher forwarded the thread here.
-      rpc.onAppOpen(({ threadId, projectId: openedProjectId }) => {
+      rpc.onAppOpen(({ threadId, projectId: openedProjectId, command }) => {
+        // The launcher's slash commands for this window (/review, /split …)
+        // run once the named thread is the active one.
+        if (command) setAppCommand({ threadId, text: command });
         if (openedProjectId) {
           setOpenProjectIds((prev) =>
             prev.includes(openedProjectId) ? prev : [...prev, openedProjectId],
@@ -3401,6 +3389,16 @@ export default function App() {
       return next;
     });
   }, []);
+
+  // A slash command the launcher forwarded with app.open; it waits for its
+  // thread to be the active one, so it acts on the thread the user picked.
+  useEffect(() => {
+    if (!appCommand || (appCommand.threadId && appCommand.threadId !== activeId)) return;
+    setAppCommand(null);
+    const slash = parseSlash(appCommand.text);
+    if (slash) slashCommands().find((c) => c.name === slash.name)?.run(slash.arg);
+    // slashCommands is rebuilt each render; it is read here at run time.
+  }, [appCommand, activeId]);
 
   // Built per use: every action is an arrow, so it resolves the handler at call time.
   const slashCommands = (): SlashCommand[] =>

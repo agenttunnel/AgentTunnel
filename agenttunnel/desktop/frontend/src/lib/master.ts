@@ -87,6 +87,14 @@ export type MasterThreadDetail = {
   messages: MasterHistoryMessage[];
 };
 
+/** A master conversation's title, from its first message: master
+ * conversations run no title pass, and untitled rows look alike. */
+export function chatTitle(text: string): string {
+  const line = text.split("\n", 1)[0].trim();
+  if (!line) return "New chat";
+  return line.length > 60 ? line.slice(0, 57) + "…" : line;
+}
+
 /**
  * Sends one turn to the home-screen orchestrator. With a `threadId` the server
  * records the exchange into that conversation and loads its own history;

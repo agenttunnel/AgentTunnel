@@ -810,14 +810,20 @@ func (s *Server) NotifyAll(method string, params any) {
 
 // handleAppOpen broadcasts an `app.open` frame to every client — the running
 // desktop opens the named thread and focuses its window. Without a threadId it
-// is a focus-only nudge. Handled here rather than in the dispatcher so the
-// server owns its connection registry.
+// is a focus-only nudge. A command (a composer slash command such as
+// "/review") rides along for the window to run once the thread is showing.
+// Handled here rather than in the dispatcher so the server owns its
+// connection registry.
 func (s *Server) handleAppOpen(c *conn, req Request) {
 	var p struct {
 		ThreadID string `json:"threadId"`
+		Command  string `json:"command"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 	params := map[string]any{}
+	if p.Command != "" {
+		params["command"] = p.Command
+	}
 	if p.ThreadID != "" {
 		st, err := s.engine.State(context.Background(), contracts.ThreadID(p.ThreadID))
 		if err != nil {

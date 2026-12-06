@@ -1,9 +1,11 @@
 // The launcher overlay's list: pure data, no React. Typing is a prompt as much
-// as a search, so a non-empty query offers to start a thread with it, then the
-// threads it matches. An empty query shows every live thread, most urgent
-// first: what wants the user leads, then what finished since they last looked,
-// then what is still running.
+// as a search, so a non-empty query offers to start a thread with it, to hand
+// it to the master orchestrator, then the threads it matches. A leading "/"
+// lists slash commands instead. An empty query shows every live thread, most
+// urgent first: what wants the user leads, then what finished since they last
+// looked, then what is still running.
 
+import { ASIDE_META, buildCommands, matchCommands, type AsideTabId, type SlashCommand } from "./commands";
 import { threadSearchScore } from "./threads";
 import { threadStatus, type ThreadStatus } from "./threadStatus";
 
@@ -36,7 +38,11 @@ export type ThreadItem = {
   status: ThreadStatus;
 };
 
-export type OverlayItem = { kind: "new"; key: string; project: OverlayProject; prompt: string } | ThreadItem;
+export type OverlayItem =
+  | { kind: "new"; key: string; project: OverlayProject; prompt: string }
+  | { kind: "master"; key: string; prompt: string }
+  | { kind: "command"; key: string; command: SlashCommand; arg: string }
+  | ThreadItem;
 
 /** A titled run of rows. An untitled section is the plain list. */
 export type OverlaySection = { key: string; title?: string; items: OverlayItem[] };
@@ -118,10 +124,101 @@ export function overlaySections(
     left -= items.length;
     sections.push({ key: "start", title: "Start a thread", items });
   }
+  if (left > 0) {
+    left--;
+    sections.push({ key: "master", title: "Orchestrator", items: [{ kind: "master", key: "master", prompt }] });
+  }
   if (matches.length > 0 && left > 0) {
     sections.push({ key: "matches", title: "Threads", items: matches.slice(0, left) });
   }
   return sections;
+}
+
+/**
+ * The rows for a "/" query. While the name is still being typed every matching
+ * command is offered; once a space follows the name, only that command is,
+ * carrying the rest of the line as its argument. `target` names the thread the
+ * commands act on, for the section title.
+ */
+export function commandSections(query: string, commands: SlashCommand[], target?: string): OverlaySection[] {
+  const m = /^\/(\S*)(\s+([\s\S]*))?$/.exec(query.trimStart());
+  if (!m) return [];
+  const name = m[1].toLowerCase();
+  const typedArg = m[2] !== undefined;
+  const found = typedArg ? commands.filter((c) => c.name === name) : matchCommands(commands, name);
+  const items = found.map<OverlayItem>((command) => ({
+    kind: "command",
+    key: `cmd:${command.name}`,
+    command,
+    arg: typedArg ? (m[3] ?? "").trim() : "",
+  }));
+  if (items.length === 0) return [];
+  return [{ key: "commands", title: target ? `Commands · ${target}` : "Commands", items }];
+}
+
+/** What the launcher's slash commands do, read when a command runs. Thread
+ * actions act on the open or highlighted thread; `forward` hands a main-window
+ * command (a panel, a tab, a layout toggle) to the desktop app, which opens
+ * that thread and runs it there. */
+export type LauncherActions = {
+  forward: (command: string, arg: string) => void;
+  stop: () => void;
+  toggleAuto: () => void;
+  togglePeers: () => void;
+  btw: (question: string) => void;
+  newThread: (prompt: string) => void;
+  rename: (title: string) => void;
+  archive: () => void;
+  remove: () => void;
+  master: (text: string) => void;
+};
+
+/** Commands the launcher runs itself; every other composer command is forwarded. */
+const LOCAL = new Set(["btw", "auto", "peers", "stop", "new"]);
+
+/**
+ * The launcher's slash commands: every composer command, so "/" means the same
+ * thing in both places, plus thread controls only the launcher needs. Without
+ * a desktop window to forward to (`canForward` false) the window commands are
+ * left out rather than offered and failing.
+ */
+export function launcherCommands(a: () => LauncherActions, canForward: boolean): SlashCommand[] {
+  const fwd = (name: string) => () => a().forward(name, "");
+  const composer = buildCommands<AsideTabId>({
+    panels: ASIDE_META,
+    openPanel: (id) => a().forward(id, ""),
+    setTab: (tab) => a().forward(tab, ""),
+    openSettings: fwd("settings"),
+    openHelp: fwd("help"),
+    askBtw: (q) => a().btw(q),
+    toggleAutoMode: () => a().toggleAuto(),
+    togglePeerMailbox: () => a().togglePeers(),
+    stopTurn: () => a().stop(),
+    newThread: () => a().newThread(""),
+    saveDefaults: fwd("defaults"),
+    toggleCompact: fwd("compact"),
+    toggleVimKeys: fwd("vim"),
+    splitPane: (side) => a().forward("split", side === "bottom" ? "down" : "right"),
+    closePane: fwd("close-pane"),
+  }).flatMap<SlashCommand>((c) => {
+    if (c.name === "new") {
+      return [{ ...c, description: "Start a thread with this prompt", args: "<prompt>", run: (p) => a().newThread(p) }];
+    }
+    if (LOCAL.has(c.name)) return [c];
+    return canForward ? [{ ...c, hint: "app" }] : [];
+  });
+  return [
+    {
+      name: "master",
+      description: "Ask the master orchestrator: it can start, steer, stop and rename threads",
+      args: "<message>",
+      run: (text) => a().master(text),
+    },
+    ...composer,
+    { name: "rename", description: "Rename this thread", args: "<title>", run: (t) => a().rename(t) },
+    { name: "archive", description: "Archive this thread", run: () => a().archive() },
+    { name: "delete", description: "Delete this thread (run twice to confirm)", run: () => a().remove() },
+  ];
 }
 
 /** The rows in the order they are drawn, for keyboard selection. */

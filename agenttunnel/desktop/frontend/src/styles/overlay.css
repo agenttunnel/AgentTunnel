@@ -399,6 +399,9 @@ html[data-view="overlay"] body {
   gap: 10px;
 }
 .ql-reply {
+  /* The slash menu opens above the reply box, inset like the composer's. */
+  position: relative;
+  --composer-gutter: 10px;
   flex: none;
   display: flex;
   align-items: flex-end;
@@ -423,6 +426,39 @@ html[data-view="overlay"] body {
   flex: none;
 }
 
+/* A slash command row: the name reads as code, the argument as typed text. */
+.ql-row.cmd .ql-row-title {
+  font-family: var(--mono);
+}
+.ql-row.cmd em {
+  font-style: normal;
+  color: var(--accent);
+}
+
+/* The /btw answer and the master orchestrator's exchange. */
+.ql-btw,
+.ql-master-reply {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ql-btw {
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.ql-master-user {
+  align-self: flex-end;
+  max-width: 85%;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
+}
+
 /* --- footer ------------------------------------------------------------- */
 
 .ql-foot {
@@ -442,11 +478,15 @@ html[data-view="overlay"] body {
   gap: 4px 12px;
   min-width: 0;
 }
-.ql-error {
+.ql-error,
+.ql-notice {
   color: var(--err);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ql-notice {
+  color: var(--dim);
 }
 .ql-kbd {
   font-family: var(--mono);

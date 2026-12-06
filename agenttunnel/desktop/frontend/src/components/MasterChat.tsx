@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { Rpc } from "../lib/rpc";
 import {
+  chatTitle,
   deleteMasterThread,
   getMasterReporter,
   getMasterRuntime,
@@ -58,17 +59,6 @@ function fmtWhen(at: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-/**
- * The rail's title for a lazily-created conversation: the first line of the
- * message that started it, clipped. Master conversations run no title pass,
- * so the client names them the way threads' generateTitle would.
- */
-function chatTitle(text: string): string {
-  const line = text.split("\n", 1)[0].trim();
-  if (!line) return "New chat";
-  return line.length > 60 ? line.slice(0, 57) + "…" : line;
 }
 
 /**
