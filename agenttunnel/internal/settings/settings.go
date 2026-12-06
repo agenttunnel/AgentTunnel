@@ -43,6 +43,7 @@ type Store struct {
 	disabled      map[contracts.Harness]bool
 	disabledRoles map[contracts.RoleID]bool
 	experimental  bool
+	fluidUI       bool
 	custom        map[contracts.Harness][]string
 	projects      []Project
 	staleAfterMin int
@@ -77,6 +78,7 @@ type fileConfig struct {
 	DisabledHarnesses []string                  `json:"disabledHarnesses"`
 	DisabledRoles     []string                  `json:"disabledRoles"`
 	ExperimentalRoles bool                      `json:"experimentalRoles"`
+	FluidUI           bool                      `json:"fluidUI,omitempty"`
 	CustomModels      map[string][]string       `json:"customModels"`
 	Projects          []Project                 `json:"projects"`
 	StaleAfterMinutes int                       `json:"staleAfterMinutes"`
@@ -179,6 +181,7 @@ func (s *Store) apply(fc fileConfig) {
 		s.disabledRoles[contracts.RoleID(id)] = true
 	}
 	s.experimental = fc.ExperimentalRoles
+	s.fluidUI = fc.FluidUI
 
 	s.custom = make(map[contracts.Harness][]string, len(fc.CustomModels))
 	for h, list := range fc.CustomModels {
@@ -437,6 +440,22 @@ func (s *Store) SetExperimentalRoles(v bool) {
 	s.persistLocked()
 }
 
+// FluidUI reports whether the experimental fluid UI is on: agents may answer
+// with self-contained HTML that the desktop renders in the thread.
+func (s *Store) FluidUI() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.fluidUI
+}
+
+// SetFluidUI toggles the experimental fluid UI.
+func (s *Store) SetFluidUI(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fluidUI = v
+	s.persistLocked()
+}
+
 // AddModel records a user-provided model for a harness, ignoring duplicates.
 func (s *Store) AddModel(h contracts.Harness, model string) {
 	model = strings.TrimSpace(model)
@@ -544,6 +563,7 @@ func (s *Store) snapshotLocked() fileConfig {
 		DisabledHarnesses: make([]string, 0, len(s.disabled)),
 		DisabledRoles:     make([]string, 0, len(s.disabledRoles)),
 		ExperimentalRoles: s.experimental,
+		FluidUI:           s.fluidUI,
 		CustomModels:      make(map[string][]string, len(s.custom)),
 		Projects:          append([]Project(nil), s.projects...),
 		StaleAfterMinutes: s.staleAfterMin,

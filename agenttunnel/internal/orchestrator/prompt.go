@@ -63,6 +63,21 @@ const improveHelp = "If something about this harness made the work harder — a 
 	"  \"$AT_TOOL\" tool improve --text \"<what to change and why>\"\n\n" +
 	"Suggestions land in the inherited context's improvements ledger; keep them about AgentTunnel itself, not this project."
 
+// fluidUIHelp documents the experimental fluid UI for every agent shape. The
+// desktop renders a ```fluid fence as a sandboxed HTML page in the thread; the
+// fence name keeps ```html free for showing HTML source as code.
+const fluidUIHelp = "Fluid UI is on: the desktop renders a ```fluid fenced block as a live HTML page inside the thread. " +
+	"Use one when a visual says more than markdown can: a status table with colour, a chart, a timeline, a dependency map, a before-and-after comparison, a small results dashboard. " +
+	"Write each block as one self-contained HTML fragment with inline <style> and <script> only. External URLs, fonts, images and network requests are blocked, so draw with HTML, CSS, inline SVG or canvas. " +
+	"The page inherits the app's colours as CSS variables (--bg, --text, --dim, --faint, --accent, --border, --ok, --warn, --err, --agent) on a transparent background; use them so it reads in every theme. " +
+	"Keep a block compact (well under 30 KB) and keep the key facts in prose too. Use ```html only to show HTML source as code."
+
+// fluidUILead and fluidUISubagent tell each side of a team where a block goes.
+const (
+	fluidUILead     = " A subagent's ```fluid blocks reach you in its result: carry the ones the user should see into your reply unchanged."
+	fluidUISubagent = " Your result goes to the team lead, who can show your ```fluid blocks to the user."
+)
+
 // SplitPrompt is a prompt cut in two. Static holds the role instructions, the
 // tool documentation and the protocol rules: it is byte-identical across the
 // passes and turns of one thread and role, so a provider can cache it as a
@@ -236,6 +251,8 @@ type OrchestratorPrompt struct {
 	// Wildcard offers the experimental wildcard role: the lead defines the
 	// agent in a brief. Set only when experimental roles are on.
 	Wildcard bool
+	// FluidUI documents ```fluid HTML blocks: the experimental fluid UI is on.
+	FluidUI bool
 	// Final makes this the closing pass: every dispatched task has finished, so
 	// the lead gets no dispatching tools and is asked to verify the results
 	// against the request and write the final report.
@@ -346,6 +363,10 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")
 	b.WriteString(knowledgeHelp)
+	if in.FluidUI {
+		section(&b, "Fluid UI")
+		b.WriteString(fluidUIHelp + fluidUILead)
+	}
 	if in.Subthreads && !in.Final {
 		section(&b, "Subthreads")
 		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")

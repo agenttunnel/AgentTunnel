@@ -215,6 +215,13 @@ export const SettingsSheet = memo(function SettingsSheet({
     flashSaved();
   };
 
+  const toggleFluidUI = async (enabled: boolean) => {
+    if (!rpc) return;
+    const s = await rpc.call<SettingsView>("settings.set", { fluidUI: enabled });
+    setSettings(s);
+    flashSaved();
+  };
+
   useEscapeClose(onClose);
   const boxRef = useDialogFocus<HTMLDivElement>();
   return (
@@ -450,6 +457,23 @@ export const SettingsSheet = memo(function SettingsSheet({
                 {depsBusy ? "Checking…" : "Recheck"}
               </button>
             </div>
+          </section>
+
+          <section className="set-section">
+            <h4>
+              Fluid UI <span className="badge experimental">Experimental</span>
+            </h4>
+            <div
+              className={`toggle ${settings.fluidUI ? "on" : ""}`}
+              {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
+            >
+              <span className="sw" /> Agents can answer with HTML
+            </div>
+            <p className="hint">
+              The orchestrator, its subagents and solo agents may add a live HTML page to their reply
+              for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
+              no network access. Applies from the next turn.
+            </p>
           </section>
 
           <section className="set-section">
