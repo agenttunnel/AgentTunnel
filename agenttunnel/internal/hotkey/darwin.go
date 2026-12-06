@@ -35,12 +35,19 @@ func run(ctx context.Context) error {
 	C.hotkey_adopt_gui()
 
 	var ref C.EventHotKeyRef
+	busy := 0
 	for bound := false; !bound; {
 		status := int(C.hotkey_register_option_t(&ref))
 		switch status {
 		case 0:
 			bound = true
 		case -9878: // eventHotKeyExistsErr: the desktop app still owns it
+			// One line when it starts and one when it clears: this retries for
+			// as long as the app runs, so per-attempt logging would flood.
+			busy++
+			if busy == 1 {
+				log.Printf("atd: launcher shortcut held by another process, retrying every %s", retryEvery)
+			}
 			select {
 			case <-ctx.Done():
 				return nil
@@ -53,16 +60,32 @@ func run(ctx context.Context) error {
 	defer C.hotkey_unregister(ref)
 	// Binding is what makes the launcher work with the app closed, so say so and
 	// tell the daemon: clients use it to know they must not bind the chord too.
-	log.Printf("atd: launcher shortcut bound (Option+T)")
+	// The thread is the part that used to fail silently: only the main OS
+	// thread's run loop receives Carbon events, so a binding made elsewhere
+	// registers fine and then never sees a press.
+	onMain := C.hotkey_is_main_thread() != 0
+	log.Printf("atd: launcher shortcut bound (Option+T) after %d retries, main thread=%v", busy, onMain)
 	announce()
 
+	var pumps int
+	reported := false
 	for {
 		select {
 		case <-ctx.Done():
+			log.Printf("atd: launcher shortcut loop exiting after %d pumps", pumps)
 			return nil
 		default:
 		}
 		// A short slice keeps shutdown prompt without spinning a whole core.
-		C.hotkey_pump(0.25)
+		var loopResult C.int
+		C.hotkey_pump(0.25, &loopResult)
+		pumps++
+		// kCFRunLoopRunFinished: the loop had no sources and returned at once.
+		// With a hot key bound that means presses cannot arrive, so say it once
+		// (the log stays honest about the spin instead of hiding it).
+		if int(loopResult) == 1 && !reported {
+			reported = true
+			log.Printf("atd: launcher shortcut run loop has no sources: Option+T will not fire (main thread=%v)", onMain)
+		}
 	}
 }

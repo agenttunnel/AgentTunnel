@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 // (or a window still connecting) is not yet registered, and spawning a second
 // app for the next press would show two panels.
 func launchOverlay(srv *transport.Server) {
+	log.Printf("atd: launcher shortcut pressed, shell attached=%v", srv.HasShell())
 	if srv.HasShell() {
 		srv.NotifyAll("app.launcher", nil)
 		return
@@ -63,6 +65,7 @@ var (
 func startDesktopOverlay() {
 	bin, err := desktopBinary()
 	if err != nil {
+		log.Printf("atd: launcher: no desktop app to start: %v", err)
 		return
 	}
 	cmd := exec.Command(bin, "--overlay")
@@ -71,8 +74,10 @@ func startDesktopOverlay() {
 	cmd.Stderr = nil
 	detachPlatform(cmd)
 	if err := cmd.Start(); err != nil {
+		log.Printf("atd: launcher: start %s: %v", bin, err)
 		return
 	}
+	log.Printf("atd: launcher started %s --overlay (pid %d)", bin, cmd.Process.Pid)
 	// The app outlives this call; reap it so it is never a zombie.
 	go func() { _ = cmd.Wait() }()
 }

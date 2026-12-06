@@ -1,6 +1,7 @@
 //go:build darwin
 
 #include <Carbon/Carbon.h>
+#include <pthread.h>
 #include <stddef.h>
 
 #include "hotkey_darwin.h"
@@ -21,6 +22,8 @@ static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *us
 	}
 	return noErr;
 }
+
+int hotkey_is_main_thread(void) { return pthread_main_np() != 0; }
 
 void hotkey_adopt_gui(void) {
 	ProcessSerialNumber psn = {0, kCurrentProcess};
@@ -48,6 +51,9 @@ int hotkey_unregister(EventHotKeyRef ref) {
 	return (int)UnregisterEventHotKey(ref);
 }
 
-void hotkey_pump(double seconds) {
-	CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+void hotkey_pump(double seconds, int *result) {
+	// 1 == kCFRunLoopRunFinished: the run loop had no sources and returned at
+	// once. On the main thread with a hot key bound that should not happen, so
+	// the Go side treats it as a broken binding rather than a busy spin.
+	*result = (int)CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 }

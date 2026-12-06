@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -40,7 +41,15 @@ var version = "dev"
 // Scheduler restart-on-failure) therefore never respawn a yield. Config errors
 // exit 1; the agent-session guard exits 2.
 
-func main() { os.Exit(run()) }
+func main() {
+	// Carbon dispatches hot keys on the main run loop, and hotkey.Run needs the
+	// main OS thread. Startup blocks long before it gets there (daemon
+	// construction, listener setup), which reschedules the goroutine onto a
+	// worker thread; locking here, first, is what keeps it on the main one.
+	// Locking inside hotkey.Run would pin whichever thread it had moved to.
+	runtime.LockOSThread()
+	os.Exit(run())
+}
 
 func run() int {
 	if len(os.Args) > 1 && os.Args[1] == "tool" {
