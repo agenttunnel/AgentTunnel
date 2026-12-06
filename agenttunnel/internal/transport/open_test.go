@@ -225,7 +225,7 @@ func TestAppOpenBroadcastsToClients(t *testing.T) {
 	}
 	defer forwarder.CloseNow()
 	req, _ := json.Marshal(map[string]any{
-		"id": "1", "method": "app.open", "params": map[string]any{"threadId": res.ThreadID},
+		"id": "1", "method": "app.open", "params": map[string]any{"threadId": res.ThreadID, "command": "/review"},
 	})
 	if err := forwarder.Write(ctx, websocket.MessageText, req); err != nil {
 		t.Fatal(err)
@@ -241,12 +241,13 @@ func TestAppOpenBroadcastsToClients(t *testing.T) {
 			Params struct {
 				ThreadID  string `json:"threadId"`
 				ProjectID string `json:"projectId"`
+				Command   string `json:"command"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(msg, &frame) != nil || frame.Method != "app.open" {
 			continue
 		}
-		if frame.Params.ThreadID != res.ThreadID || frame.Params.ProjectID != res.ProjectID {
+		if frame.Params.ThreadID != res.ThreadID || frame.Params.ProjectID != res.ProjectID || frame.Params.Command != "/review" {
 			t.Fatalf("app.open frame = %+v", frame.Params)
 		}
 		return

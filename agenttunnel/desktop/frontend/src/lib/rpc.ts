@@ -21,7 +21,7 @@ export type Conn = {
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 type ThreadEventHandler = (event: unknown) => void;
-type AppOpenHandler = (params: { threadId?: string; projectId?: string }) => void;
+type AppOpenHandler = (params: { threadId?: string; projectId?: string; command?: string }) => void;
 type NotificationHandler = (notification: { method: string; params: unknown }) => void;
 
 /** online: the socket is open. reconnecting: it dropped and a retry is pending
@@ -248,7 +248,7 @@ export class Rpc {
       return;
     }
     if (msg.method === "app.open") {
-      this.appOpenHandlers.forEach((h) => h((msg.params ?? {}) as { threadId?: string; projectId?: string }));
+      this.appOpenHandlers.forEach((h) => h((msg.params ?? {}) as Parameters<AppOpenHandler>[0]));
       return;
     }
     if (msg.method === "app.launcher") {

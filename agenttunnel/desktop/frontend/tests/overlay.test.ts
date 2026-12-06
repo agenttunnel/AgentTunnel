@@ -2,12 +2,15 @@
 // Run with: npm test (bun test tests, no extra dependencies).
 import { expect, test } from "bun:test";
 import {
+  commandSections,
   lastReply,
+  launcherCommands,
   overlayCounts,
   overlayItems,
   overlayProgress,
   overlaySections,
   preferredProject,
+  type LauncherActions,
   type OverlayThread,
 } from "../src/lib/overlay";
 
@@ -45,11 +48,11 @@ test("archived threads never show", () => {
   expect(keys("", [t("a", { archived: true }), t("b")])).toEqual(["thread:b"]);
 });
 
-test("a query leads with start rows, then the matching threads", () => {
+test("a query leads with start rows, then the orchestrator, then the matching threads", () => {
   const threads = [t("fix login", { projectId: "p2" }), t("add overlay")];
   const sections = overlaySections("overlay", projects, threads);
-  expect(sections.map((s) => s.title)).toEqual(["Start a thread", "Threads"]);
-  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new:p2", "new:p1", "thread:add overlay"]);
+  expect(sections.map((s) => s.title)).toEqual(["Start a thread", "Orchestrator", "Threads"]);
+  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new:p2", "new:p1", "master", "thread:add overlay"]);
   const first = overlayItems(sections)[0];
   expect(first.kind === "new" && first.prompt).toBe("overlay");
 });
@@ -110,4 +113,57 @@ test("counts separate what needs the user from what is merely working", () => {
     overlayItems(overlaySections("", projects, threads)).flatMap((i) => (i.kind === "thread" ? [i] : [])),
   );
   expect(counts).toEqual({ asking: 2, running: 1, unseen: 1 });
+});
+
+test("a query offers the master orchestrator between new threads and matches", () => {
+  const sections = overlaySections("fix the build", projects, [t("fix the build")]);
+  expect(sections.map((s) => s.key)).toEqual(["start", "master", "matches"]);
+  expect(sections[1].items[0]).toMatchObject({ kind: "master", prompt: "fix the build" });
+});
+
+const noop = () => undefined;
+const actions = (calls: string[]): LauncherActions => ({
+  forward: (name, arg) => calls.push(`forward ${name} ${arg}`.trim()),
+  stop: () => calls.push("stop"),
+  toggleAuto: noop,
+  togglePeers: noop,
+  btw: (q) => calls.push(`btw ${q}`),
+  newThread: (p) => calls.push(`new ${p}`),
+  rename: (title) => calls.push(`rename ${title}`),
+  archive: noop,
+  remove: noop,
+  master: (text) => calls.push(`master ${text}`),
+});
+
+test("the launcher offers every composer command, forwarding window ones to the app", () => {
+  const calls: string[] = [];
+  const cmds = launcherCommands(() => actions(calls), true);
+  const names = cmds.map((c) => c.name);
+  for (const name of ["review", "files", "agents", "split", "settings", "stop", "btw", "master", "rename", "delete"]) {
+    expect(names).toContain(name);
+  }
+  cmds.find((c) => c.name === "review")!.run("");
+  cmds.find((c) => c.name === "split")!.run("down");
+  cmds.find((c) => c.name === "stop")!.run("");
+  cmds.find((c) => c.name === "new")!.run("ship it");
+  expect(calls).toEqual(["forward review", "forward split down", "stop", "new ship it"]);
+});
+
+test("without a desktop window the launcher drops the commands it cannot forward", () => {
+  const names = launcherCommands(() => actions([]), false).map((c) => c.name);
+  expect(names).not.toContain("review");
+  expect(names).toContain("stop");
+  expect(names).toContain("master");
+});
+
+test("a slash query lists matching commands, and a typed argument narrows to one", () => {
+  const cmds = launcherCommands(() => actions([]), true);
+  const listed = overlayItems(commandSections("/re", cmds, "my thread"));
+  expect(listed[0]).toMatchObject({ kind: "command", arg: "" });
+  expect(listed.map((i) => (i.kind === "command" ? i.command.name : ""))).toContain("rename");
+  expect(commandSections("/re", cmds, "my thread")[0].title).toBe("Commands · my thread");
+  const one = overlayItems(commandSections("/rename New title", cmds));
+  expect(one).toHaveLength(1);
+  expect(one[0]).toMatchObject({ kind: "command", arg: "New title" });
+  expect(commandSections("/nope x", cmds)).toEqual([]);
 });

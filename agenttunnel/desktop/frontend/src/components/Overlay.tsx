@@ -5,15 +5,22 @@ import { applyTheme, loadTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
 import { STATUS_LABEL, threadStatus } from "../lib/threadStatus";
 import {
+  commandSections,
   lastReply,
+  launcherCommands,
   overlayCounts,
   overlayItems,
   overlayProgress,
   overlaySections,
+  preferredProject,
+  type LauncherActions,
   type OverlayItem,
   type OverlayProject,
   type OverlayThread,
 } from "../lib/overlay";
+import { matchCommands, parseSlash, slashQuery, type SlashCommand } from "../lib/commands";
+import { chatTitle, newMasterThread, sendMaster, type MasterMessage } from "../lib/master";
+import { SlashMenu } from "./SlashMenu";
 import { fmtAge } from "../components/ThreadClock";
 import type { AgentQuestion } from "../lib/questions";
 import { QuestionCard } from "./QuestionCard";
@@ -27,6 +34,13 @@ type Detail = {
   tasks?: { name?: string; title?: string; status?: string }[] | null;
   agents?: Record<string, { status?: string; name?: string; role?: string }> | null;
 };
+
+/** One line of the launcher's master orchestrator view. `threadId` is a
+ * thread the orchestrator started, offered to open. */
+type MasterEntry = { role: "user" | "assistant"; text: string; error?: string; threadId?: string };
+
+/** A side question (/btw) and its answer, shown atop the thread view. */
+type BtwNote = { question: string; answer: string | null; error: string | null };
 
 /** Coalesces a burst of thread.changed pushes into one refetch. */
 const RELOAD_MS = 250;
@@ -46,7 +60,10 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * Overlay is the quick launcher the global shortcut (Option+T) summons over any
  * app. It is a plain daemon client: type to start a thread or find one, browse
  * the live list with a preview beside it, then reply, steer, stop, answer a
- * thread's questions, or open it in the desktop window or the web app.
+ * thread's questions, or open it in the desktop window or the web app. A
+ * leading "/" runs the composer's slash commands (plus rename, archive and
+ * delete) on the highlighted or open thread, and the master orchestrator takes
+ * a prompt in its own view.
  *
  * It only fetches while shown: pushes that arrive while it is hidden are
  * dropped, and every summons reloads the list.
@@ -67,6 +84,21 @@ export default function Overlay() {
   const [error, setError] = useState<string | null>(null);
   /** The web app's address, when the daemon serves one. */
   const [webUrl, setWebUrl] = useState("");
+  /** A non-error result line for the footer (a command's outcome). */
+  const [notice, setNotice] = useState<string | null>(null);
+  const [btw, setBtw] = useState<BtwNote | null>(null);
+  /** Highlighted row in the reply box's slash menu. */
+  const [slashIndex, setSlashIndex] = useState(0);
+  // The master orchestrator view: open while masterOpen, and one durable
+  // master conversation per summons.
+  const [masterOpen, setMasterOpen] = useState(false);
+  const [masterEntries, setMasterEntries] = useState<MasterEntry[]>([]);
+  const masterThreadRef = useRef<string | null>(null);
+  /** The thread /delete armed; a second /delete on it deletes. */
+  const armedDeleteRef = useRef<string | null>(null);
+  /** The last thread highlighted in the list: what "/" commands act on once
+   * the list turns into commands. */
+  const lastThreadRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -166,6 +198,13 @@ export default function Overlay() {
       setReply("");
       setSelected(0);
       setError(null);
+      setNotice(null);
+      setBtw(null);
+      setMasterOpen(false);
+      setMasterEntries([]);
+      masterThreadRef.current = null;
+      armedDeleteRef.current = null;
+      lastThreadRef.current = null;
       inputRef.current?.focus();
       if (rpcRef.current) loadList().catch((e) => setError(errText(e)));
     });
@@ -193,13 +232,31 @@ export default function Overlay() {
   const forwardLauncherRef = useRef(forwardLauncher);
   forwardLauncherRef.current = forwardLauncher;
 
-  const sections = useMemo(() => overlaySections(query, projects, threads), [query, projects, threads]);
+  const shell = inDesktopShell();
+  // Built once: each command reads the latest actions when it runs.
+  const actionsRef = useRef<LauncherActions | null>(null);
+  const commands = useMemo(() => launcherCommands(() => actionsRef.current!, shell), [shell]);
+  const slashMode = query.trimStart().startsWith("/");
+  const targetId = openId ?? lastThreadRef.current;
+  const targetTitle = targetId ? threads.find((t) => t.id === targetId)?.title : undefined;
+  const sections = useMemo(
+    () =>
+      slashMode ? commandSections(query, commands, targetTitle) : overlaySections(query, projects, threads),
+    [slashMode, query, commands, targetTitle, projects, threads],
+  );
   const items = useMemo(() => overlayItems(sections), [sections]);
   /** Key → flat position, so each row renders in O(1). */
   const indexOfKey = useMemo(() => new Map(items.map((item, i) => [item.key, i])), [items]);
   const current = Math.min(selected, Math.max(0, items.length - 1));
   const currentItem = items[current];
   const currentThread = currentItem?.kind === "thread" ? currentItem.thread : undefined;
+  if (currentThread) lastThreadRef.current = currentThread.id;
+  /** The reply box's slash menu: open while a command name is being typed. */
+  const replySlash = slashQuery(reply);
+  const replyCommands = useMemo(
+    () => (replySlash === null || masterOpen ? [] : matchCommands(commands, replySlash)),
+    [replySlash, masterOpen, commands],
+  );
   const row = openId ? threads.find((t) => t.id === openId) : undefined;
   const running = (row?.runningAgents ?? 0) > 0;
   const pending = useMemo(() => (detail?.questions ?? []).filter((q) => q.status === "pending"), [detail]);
@@ -212,7 +269,6 @@ export default function Overlay() {
     () => overlayProgress(currentThread, preview?.id === currentThread?.id ? preview : null),
     [currentThread, preview],
   );
-  const shell = inDesktopShell();
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${current}"]`)?.scrollIntoView({ block: "nearest" });
@@ -238,6 +294,7 @@ export default function Overlay() {
     if (!rpc || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await fn(rpc);
     } catch (e) {
@@ -273,17 +330,152 @@ export default function Overlay() {
     hide();
   };
 
-  const startThread = (item: Extract<OverlayItem, { kind: "new" }>) =>
+  const startThread = (projectId: string, prompt: string) =>
     run(async (rpc) => {
-      const { threadId } = await rpc.call<{ threadId: string }>("thread.create", { projectId: item.project.id });
+      const { threadId } = await rpc.call<{ threadId: string }>("thread.create", { projectId });
       // Detached: the turn belongs to the daemon, not to this launcher.
-      await rpc.call("thread.turn.start", { threadId, text: item.prompt, detach: true });
+      await rpc.call("thread.turn.start", { threadId, text: prompt, detach: true });
       await loadList();
       openThread(threadId);
     });
 
+  /** askMaster sends one message to the master orchestrator and shows its
+   * view. The first message makes the conversation durable (it lands in the
+   * desktop's master history); if that fails the exchange still runs
+   * statelessly with what is on screen as history. */
+  const askMaster = (text: string) => {
+    const prompt = text.trim();
+    if (busy) return;
+    setMasterOpen(true);
+    setOpenId(null);
+    setQuery("");
+    requestAnimationFrame(() => replyRef.current?.focus());
+    if (prompt === "") return;
+    const history: MasterMessage[] = masterEntries.map((e) => ({ role: e.role, text: e.text }));
+    setMasterEntries((prev) => [...prev, { role: "user", text: prompt }]);
+    setReply("");
+    return run(async (rpc) => {
+      let tid = masterThreadRef.current;
+      if (!tid) {
+        try {
+          tid = (await newMasterThread(rpc, chatTitle(prompt))).id;
+          masterThreadRef.current = tid;
+        } catch {
+          /* no durable history: the exchange still runs statelessly */
+        }
+      }
+      const r = await sendMaster(rpc, prompt, tid, tid ? [] : history);
+      setMasterEntries((prev) => [
+        ...prev,
+        { role: "assistant", text: r.reply, error: r.error ?? r.warning, threadId: r.threadId },
+      ]);
+      if ((r.results ?? []).some((x) => x.ok)) await loadList();
+    });
+  };
+
+  /** onThread runs a command against the open thread, else the one last
+   * highlighted in the list. */
+  const onThread = (fn: (rpc: Rpc, id: string, title: string) => Promise<void>) => {
+    const id = openIdRef.current ?? lastThreadRef.current;
+    if (!id) {
+      setError("Highlight a thread first, then type the command.");
+      return;
+    }
+    const title = threads.find((t) => t.id === id)?.title ?? "thread";
+    return run((rpc) => fn(rpc, id, title));
+  };
+
+  const toggleFlag = (field: "autoMode" | "peerMailbox") =>
+    onThread(async (rpc, id) => {
+      const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean }>("thread.get", { threadId: id });
+      const enabled = !d[field];
+      await rpc.call(field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox", { threadId: id, enabled });
+      setNotice(`${field === "autoMode" ? "Auto mode" : "Peer messages"} ${enabled ? "on" : "off"}.`);
+    });
+
+  actionsRef.current = {
+    forward: (name, arg) => {
+      const id = openIdRef.current ?? lastThreadRef.current ?? undefined;
+      void run(async (rpc) => {
+        await rpc.call("app.open", { ...(id ? { threadId: id } : {}), command: `/${name}${arg ? ` ${arg}` : ""}` });
+        hide(true);
+      });
+    },
+    stop: () =>
+      onThread(async (rpc, id, title) => {
+        await rpc.call("thread.turn.stop", { threadId: id });
+        await loadList();
+        setNotice(`Stopped “${title}”.`);
+      }),
+    toggleAuto: () => toggleFlag("autoMode"),
+    togglePeers: () => toggleFlag("peerMailbox"),
+    btw: (question) =>
+      onThread(async (rpc, id) => {
+        if (openIdRef.current !== id) openThread(id);
+        setBtw({ question, answer: null, error: null });
+        try {
+          const r = await rpc.call<{ answer: string }>("thread.btw", { threadId: id, question });
+          setBtw({ question, answer: r.answer, error: null });
+        } catch (e) {
+          setBtw({ question, answer: null, error: errText(e) });
+        }
+      }),
+    newThread: (prompt) => {
+      const p = preferredProject(threads, projects);
+      if (!p) setError("Add a project in AgentTunnel first.");
+      else void startThread(p.id, prompt);
+    },
+    rename: (title) =>
+      onThread(async (rpc, id) => {
+        await rpc.call("thread.rename", { threadId: id, title });
+        await loadList();
+        setNotice(`Renamed to “${title}”.`);
+      }),
+    archive: () =>
+      onThread(async (rpc, id, title) => {
+        await rpc.call("thread.setArchived", { threadId: id, enabled: true });
+        if (openIdRef.current === id) back();
+        await loadList();
+        setNotice(`Archived “${title}”.`);
+      }),
+    remove: () =>
+      onThread(async (rpc, id, title) => {
+        if (armedDeleteRef.current !== id) {
+          armedDeleteRef.current = id;
+          setNotice(`Run /delete again to delete “${title}”. Its worktree is kept.`);
+          return;
+        }
+        armedDeleteRef.current = null;
+        await rpc.call("thread.delete", { threadId: id });
+        if (openIdRef.current === id) back();
+        lastThreadRef.current = null;
+        await loadList();
+        setNotice(`Deleted “${title}”.`);
+      }),
+    master: (text) => void askMaster(text),
+  };
+
+  /** runCommand runs a picked command, or completes its name in the box when
+   * it still needs an argument (a `<placeholder>`; `right|down` is optional). */
+  const runCommand = (cmd: SlashCommand, arg: string, setText: (text: string) => void) => {
+    if (cmd.args?.startsWith("<") && arg === "") {
+      setText(`/${cmd.name} `);
+      return;
+    }
+    setText("");
+    setSelected(0);
+    setSlashIndex(0);
+    cmd.run(arg);
+  };
+
   const send = () => {
     const text = reply.trim();
+    if (masterOpen) return askMaster(text);
+    if (busy) return;
+    // A slash line naming a known command runs it; anything else is a message.
+    const slash = parseSlash(text);
+    const cmd = slash && commands.find((c) => c.name === slash.name);
+    if (slash && cmd) return runCommand(cmd, slash.arg, setReply);
     if (!openId || text === "") return;
     const id = openId;
     return run(async (rpc) => {
@@ -306,7 +498,9 @@ export default function Overlay() {
 
   const activate = (item: OverlayItem | undefined, inApp: boolean) => {
     if (!item) return;
-    if (item.kind === "new") void startThread(item);
+    if (item.kind === "command") runCommand(item.command, item.arg, setQuery);
+    else if (item.kind === "master") void askMaster(item.prompt);
+    else if (item.kind === "new") void startThread(item.project.id, item.prompt);
     else if (inApp && shell) void openInApp(item.thread.id);
     else if (inApp && webUrl) openInWeb(item.thread.id);
     else openThread(item.thread.id);
@@ -316,6 +510,9 @@ export default function Overlay() {
     setOpenId(null);
     setDetail(null);
     setError(null);
+    setBtw(null);
+    setMasterOpen(false);
+    setReply("");
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
@@ -335,6 +532,9 @@ export default function Overlay() {
         return;
       }
       activate(items[current], mod);
+    } else if (e.key === "Tab" && currentItem?.kind === "command") {
+      e.preventDefault();
+      setQuery(`/${currentItem.command.name}${currentItem.command.args ? " " : ""}`);
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (query) {
@@ -345,6 +545,11 @@ export default function Overlay() {
   };
 
   const onThreadKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (masterOpen && e.key === "Escape") {
+      e.preventDefault();
+      back();
+      return;
+    }
     if (!openId) return;
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Escape") {
@@ -364,11 +569,58 @@ export default function Overlay() {
   };
 
   const onReplyKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (replyCommands.length > 0) {
+      const at = Math.min(slashIndex, replyCommands.length - 1);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setSlashIndex((at + step + replyCommands.length) % replyCommands.length);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) {
+        e.preventDefault();
+        if (e.key === "Tab") setReply(`/${replyCommands[at].name}${replyCommands[at].args ? " " : ""}`);
+        else runCommand(replyCommands[at], "", setReply);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setReply("");
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void send();
     }
   };
+
+  const replyBox = (
+    <div className="ql-reply">
+      {replyCommands.length > 0 && (
+        <SlashMenu
+          items={replyCommands}
+          index={Math.min(slashIndex, replyCommands.length - 1)}
+          onPick={(cmd) => runCommand(cmd, "", setReply)}
+        />
+      )}
+      <textarea
+        ref={replyRef}
+        rows={2}
+        placeholder={masterOpen ? "Ask the orchestrator…" : running ? "Steer the running turn… (/ for commands)" : "Reply… (/ for commands)"}
+        value={reply}
+        onChange={(e) => {
+          setReply(e.target.value);
+          setSlashIndex(0);
+        }}
+        onKeyDown={onReplyKey}
+      />
+      <button className="primary ql-send" onClick={() => void send()} disabled={busy || reply.trim() === ""}>
+        {masterOpen ? "Ask" : running ? "Steer" : "Send"}
+      </button>
+    </div>
+  );
 
   return (
     <div className="ql" data-busy={busy || undefined}>
@@ -398,6 +650,18 @@ export default function Overlay() {
             )}
           </header>
           <div className="ql-body-thread">
+            {btw && (
+              <div className="ql-btw">
+                <div className="ql-pv-label">By the way · {btw.question}</div>
+                {btw.error ? (
+                  <p className="ql-error">{btw.error}</p>
+                ) : btw.answer === null ? (
+                  <p className="ql-empty">Asking…</p>
+                ) : (
+                  <Markdown text={btw.answer} />
+                )}
+              </div>
+            )}
             {pending.map((q) => (
               <QuestionCard
                 key={q.questionId}
@@ -425,19 +689,41 @@ export default function Overlay() {
               <p className="ql-empty">{detail ? (running ? "Working…" : "No reply yet.") : "Loading…"}</p>
             )}
           </div>
-          <div className="ql-reply">
-            <textarea
-              ref={replyRef}
-              rows={2}
-              placeholder={running ? "Steer the running turn…" : "Reply…"}
-              value={reply}
-              onChange={(e) => setReply(e.target.value)}
-              onKeyDown={onReplyKey}
-            />
-            <button className="primary ql-send" onClick={() => void send()} disabled={busy || reply.trim() === ""}>
-              {running ? "Steer" : "Send"}
+          {replyBox}
+        </section>
+      ) : masterOpen ? (
+        <section className="ql-thread" onKeyDown={onThreadKey}>
+          <header className="ql-head">
+            <button className="ql-back" onClick={back} title="Back (Esc)">
+              ←
             </button>
+            <span className="ql-head-title">
+              <span>Master orchestrator</span>
+              <span className="ql-head-sub">Starts, steers, stops and renames threads across projects</span>
+            </span>
+          </header>
+          <div className="ql-body-thread">
+            {masterEntries.length === 0 && <p className="ql-empty">Ask the orchestrator anything about your threads.</p>}
+            {masterEntries.map((m, i) =>
+              m.role === "user" ? (
+                <p key={i} className="ql-master-user">
+                  {m.text}
+                </p>
+              ) : (
+                <div key={i} className="ql-master-reply">
+                  <Markdown text={m.text} />
+                  {m.error && <p className="ql-error">{m.error}</p>}
+                  {m.threadId && (
+                    <button className="sm" onClick={() => openThread(m.threadId!)}>
+                      Open the started thread
+                    </button>
+                  )}
+                </div>
+              ),
+            )}
+            {busy && <p className="ql-empty">Thinking…</p>}
           </div>
+          {replyBox}
         </section>
       ) : (
         <>
@@ -449,7 +735,7 @@ export default function Overlay() {
               ref={inputRef}
               autoFocus
               spellCheck={false}
-              placeholder={online ? "Ask an agent, or find a thread…" : "Connecting to the daemon…"}
+              placeholder={online ? "Ask an agent, find a thread, or / for commands…" : "Connecting to the daemon…"}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -489,9 +775,11 @@ export default function Overlay() {
                 <p className="ql-empty">
                   {projects.length === 0
                     ? "Add a project in AgentTunnel first."
-                    : query.trim()
-                      ? "No matching threads. Press Enter to start one."
-                      : "No threads yet. Type to start one."}
+                    : slashMode
+                      ? "No such command."
+                      : query.trim()
+                        ? "No matching threads. Press Enter to start one."
+                        : "No threads yet. Type to start one."}
                 </p>
               )}
             </div>
@@ -510,13 +798,24 @@ export default function Overlay() {
       <footer className="ql-foot">
         {error ? (
           <span className="ql-error">{error}</span>
+        ) : notice ? (
+          <span className="ql-notice">{notice}</span>
+        ) : masterOpen ? (
+          <span className="ql-keys">
+            <span>
+              <kbd className="ql-kbd">↵</kbd> ask
+            </span>
+            <span>
+              <kbd className="ql-kbd">esc</kbd> back
+            </span>
+          </span>
         ) : openId ? (
           <span className="ql-keys">
             <span>
               <kbd className="ql-kbd">↵</kbd> send
             </span>
             <span>
-              <kbd className="ql-kbd">⇧↵</kbd> newline
+              <kbd className="ql-kbd">/</kbd> commands
             </span>
             {running && (
               <span>
@@ -543,8 +842,17 @@ export default function Overlay() {
               <kbd className="ql-kbd">↑↓</kbd> select
             </span>
             <span>
-              <kbd className="ql-kbd">↵</kbd> {currentItem?.kind === "new" ? "start" : "open"}
+              <kbd className="ql-kbd">↵</kbd> {ENTER_LABEL[currentItem?.kind ?? "thread"]}
             </span>
+            {currentItem?.kind === "command" ? (
+              <span>
+                <kbd className="ql-kbd">⇥</kbd> complete
+              </span>
+            ) : (
+              <span>
+                <kbd className="ql-kbd">/</kbd> commands
+              </span>
+            )}
             {shell && (
               <span>
                 <kbd className="ql-kbd">⌘↵</kbd> app
@@ -565,7 +873,16 @@ export default function Overlay() {
   );
 }
 
-/** LauncherRow is one line in the list: a thread, or a prompt to start one. */
+/** What Enter does on the highlighted row, for the footer. */
+const ENTER_LABEL: Record<OverlayItem["kind"], string> = {
+  thread: "open",
+  new: "start",
+  master: "ask",
+  command: "run",
+};
+
+/** LauncherRow is one line in the list: a thread, a prompt to start one or
+ * hand to the orchestrator, or a slash command. */
 function LauncherRow({
   item,
   index,
@@ -579,6 +896,48 @@ function LauncherRow({
   onHover: () => void;
   onClick: (e: { metaKey: boolean; ctrlKey: boolean }) => void;
 }) {
+  if (item.kind === "command") {
+    const c = item.command;
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row cmd${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">
+            /{c.name}
+            {item.arg ? <em> {item.arg}</em> : c.args && <span className="slash-args"> {c.args}</span>}
+          </span>
+          <span className="ql-row-sub">{c.description}</span>
+        </span>
+        {c.hint && <span className="ql-row-meta">{c.hint === "app" ? "opens app" : c.hint}</span>}
+      </div>
+    );
+  }
+  if (item.kind === "master") {
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row new${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">
+            Ask the orchestrator <em>“{item.prompt}”</em>
+          </span>
+          <span className="ql-row-sub">Master orchestrator · acts across all threads</span>
+        </span>
+        <span className="ql-new-label">↵ ask</span>
+      </div>
+    );
+  }
   if (item.kind === "new") {
     return (
       <div

@@ -7,6 +7,19 @@
 
 import { fuzzyScore } from "./fuzzy";
 
+/** The main window's side panels, as the slash commands and shortcuts name them. */
+export type AsideTabId = "agents" | "usage" | "inherited" | "diff" | "pr" | "stats" | "models" | "council";
+export const ASIDE_META: Record<AsideTabId, { label: string; key: string }> = {
+  agents: { label: "Agents", key: "A" },
+  usage: { label: "Token usage", key: "U" },
+  inherited: { label: "Inherited", key: "M" },
+  diff: { label: "Diff", key: "D" },
+  pr: { label: "Pull request", key: "P" },
+  stats: { label: "Harness stats", key: "H" },
+  models: { label: "Models", key: "L" },
+  council: { label: "Council", key: "O" },
+};
+
 export type CenterTab = "chat" | "review" | "files" | "context" | "graph" | "board" | "p2p";
 
 export type SlashCommand = {
