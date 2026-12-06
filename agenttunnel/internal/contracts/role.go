@@ -17,6 +17,7 @@ const (
 	RoleReviewer       RoleID = "reviewer"
 	RoleFacilitator    RoleID = "facilitator"
 	RoleContextManager RoleID = "context-manager"
+	RoleDesigner       RoleID = "designer"
 	// RoleWildcard is an agent the team lead defines: its dispatch carries a
 	// brief that becomes the agent's system prompt. The wire role stays this id.
 	RoleWildcard RoleID = "wildcard"
@@ -37,9 +38,9 @@ type Role struct {
 	Required     bool `json:"required,omitempty"`
 }
 
-// BuiltinRoles returns the eight roles AgentTunnel ships: orchestrator, planner,
-// executor, tester (QA), reviewer, the council facilitator, and the experimental
-// context manager and wildcard.
+// BuiltinRoles returns the nine roles AgentTunnel ships: orchestrator, planner,
+// executor, tester (QA), reviewer, the council facilitator, the design thread's
+// designer, and the experimental context manager and wildcard.
 func BuiltinRoles() []Role {
 	return []Role{
 		{
@@ -108,6 +109,15 @@ func BuiltinRoles() []Role {
 			SystemPrompt: "You are a neutral council facilitator. Read the members' positions, surface where they agree " +
 				"and where they split, and state one decisive recommendation with the dissent recorded. Do not add " +
 				"arguments of your own or invent agreement that is not there.",
+		},
+		{
+			ID:             RoleDesigner,
+			Name:           "Designer",
+			Builtin:        true,
+			DefaultHarness: HarnessOpenCode,
+			SystemPrompt: "You are a designer. Draw the system the user describes as mermaid diagrams, grounded in the " +
+				"repository: name real packages, files and types, and show how the parts connect. Prefer diagrams to prose. " +
+				"Do not edit files; your output is a design.",
 		},
 		{
 			ID:             RoleContextManager,

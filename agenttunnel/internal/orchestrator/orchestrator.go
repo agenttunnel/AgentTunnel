@@ -485,6 +485,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		return err
 	}
 
+	// A design thread draws a design and changes nothing; see runDesignTurn.
+	if state.Designing() {
+		return o.runDesignTurn(ctx, threadID, userMessage, images, *state.DesignRuntime)
+	}
+
 	// A plan thread drafts a plan and changes nothing; see runPlanTurn.
 	if state.Planning() {
 		return o.runPlanTurn(ctx, threadID, userMessage, images, state.PlanRuntimes)

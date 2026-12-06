@@ -112,7 +112,7 @@ func TestRoleChoicesFollowSettings(t *testing.T) {
 	r, _, _ := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
 
 	usable, disabled := r.roleChoices()
-	if usable != "planner|executor|tester|reviewer" || disabled != "context-manager, wildcard" {
+	if usable != "planner|executor|tester|reviewer|designer" || disabled != "context-manager, wildcard" {
 		t.Fatalf("defaults: usable %q, disabled %q", usable, disabled)
 	}
 
@@ -120,7 +120,7 @@ func TestRoleChoicesFollowSettings(t *testing.T) {
 	r.settings.SetRoleEnabled(contracts.RoleTester, false)
 	r.settings.SetExperimentalRoles(true)
 	usable, disabled = r.roleChoices()
-	if usable != "executor|reviewer|context-manager|wildcard" || disabled != "planner, tester" {
+	if usable != "executor|reviewer|designer|context-manager|wildcard" || disabled != "planner, tester" {
 		t.Fatalf("after disabling planner/tester and enabling experimental: usable %q, disabled %q", usable, disabled)
 	}
 }

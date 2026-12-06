@@ -55,3 +55,24 @@ func TestBuiltinPromptsAskForDefinitionOfDone(t *testing.T) {
 		t.Fatalf("orchestrator prompt must require a tester before finishing: %s", p)
 	}
 }
+
+func TestDesignerIsAReadOnlyBuiltin(t *testing.T) {
+	var designer Role
+	for _, role := range BuiltinRoles() {
+		if role.ID == RoleDesigner {
+			designer = role
+		}
+	}
+	if designer.ID == "" {
+		t.Fatal("designer builtin missing")
+	}
+	if !IsBuiltinRole(RoleDesigner) {
+		t.Fatal("designer must be a builtin so a design thread can name it")
+	}
+	if designer.Required || designer.Experimental {
+		t.Fatalf("designer must be neither required nor experimental: %+v", designer)
+	}
+	if !strings.Contains(designer.SystemPrompt, "mermaid") || !strings.Contains(designer.SystemPrompt, "Do not edit files") {
+		t.Fatalf("designer prompt must ask for mermaid and forbid edits: %s", designer.SystemPrompt)
+	}
+}
