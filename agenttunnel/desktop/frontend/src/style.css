@@ -1279,7 +1279,19 @@ body.is-resizing * {
 }
 .thread-row.active {
   background: var(--panel-2);
-  border-color: var(--border);
+  border-color: var(--accent-line);
+}
+/* The selected row carries an accent bar on its leading edge, so it reads at
+ * a glance even among tinted solo rows. */
+.thread-row.active::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
 }
 /* One line per thread: status dot, title, then its age. Details live in the
  * row's tooltip. */
@@ -6232,10 +6244,6 @@ button.danger-text {
   background: rgba(171, 178, 196, 0.1);
   border-color: rgba(171, 178, 196, 0.45);
 }
-/* The active row keeps its ring over a harness tint. */
-.thread-row.active {
-  box-shadow: inset 0 0 0 1px var(--accent-line);
-}
 /* Solo identity (lib/soloIdentity.ts): each solo thread takes one of these six
    hues, the harness tints above, picked by its id. Its card, sidebar row, and
    chat-head tabs wear the hue, and the open solo thread's shell takes it as
@@ -6264,6 +6272,15 @@ button.danger-text {
 .tab.solo-identity {
   background: color-mix(in srgb, var(--hue-base) 8%, transparent);
   border-color: color-mix(in srgb, var(--hue-base) 45%, transparent);
+}
+/* The selected solo row deepens its own hue instead of sharing the faint
+   wash every other solo row wears. */
+.thread-row.solo-identity.active {
+  background: color-mix(in srgb, var(--hue-base) 18%, transparent);
+  border-color: var(--hue-base);
+}
+.thread-row.solo-identity.active::before {
+  background: var(--hue-base);
 }
 /* The shell's accent: every var(--accent) below resolves to the open solo
    thread's hue. Tokens derived from --accent on :root (focus, running status)
