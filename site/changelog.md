@@ -47,6 +47,7 @@ Tagged releases (`vX.Y.Z`) are the stable builds. `main-<sha>` prereleases are n
 - desktop: one place to watch a running turn, and a calmer thread view [(#322)](https://github.com/agenttunnel/AgentTunnel/pull/322)
 - desktop: ⌥T launcher over any app, with a login item from the installer [(#323)](https://github.com/agenttunnel/AgentTunnel/pull/323)
 - desktop: the ⌥T launcher fills its panel, previews a highlighted thread's progress and team, and opens it in the app or the browser
+- desktop: the inherited context gets its own page, with a suggested-improvements ledger the orchestrators fill in with `tool improve`
 
 ### Fixes
 

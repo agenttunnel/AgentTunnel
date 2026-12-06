@@ -34,6 +34,8 @@ Threads are event-sourced. On start, the daemon replays each `threads/*.jsonl` f
 
 Each thread's shared notebook is in `notebooks/` and is rebuilt by replaying its file. It survives a daemon restart and is deleted with its thread. Checkpoint snapshots are **not** in this directory: they are unreachable commits under `refs/agenttunnel/checkpoints` inside the project repository. See [Checkpoints and rewind](checkpoints.html).
 
+`.orchestrator-context/` holds the inherited context: `GUIDE.md` (standing guidance), `rules/*.md` (extra rules), `LOG.md` (learnings agents append with `tool learn`), and `IMPROVEMENTS.md` (suggested harness improvements orchestrators append with `tool improve`). The guide, rules, and log are injected into every agent prompt; the improvements ledger is not, so it stays a backlog for maintainers. The desktop's **Inherited** page reads all four and edits them.
+
 `daemon.json` holds the token and is removed when the daemon exits. Don't share it. `desktop.json` is the similar handoff record for a running desktop window.
 
 Back up `~/.agenttunnel` by copying it while the daemon is stopped. To delete everything, stop the daemon and remove the directory. This cannot be undone.

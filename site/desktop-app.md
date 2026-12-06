@@ -69,6 +69,7 @@ name as its label. Close it with `×`.
 | Page | What it is |
 | --- | --- |
 | Projects | The project grid. Add a folder, remove a project, open a project. |
+| Inherited | The context every agent receives, editable beside the rendered form, plus the **suggested improvements to the AgentTunnel harness** orchestrators append to. |
 | Project screen | A project's threads in **List** or **Board** view, with search, `New draft`, `New thread`, and **Clean up**. |
 | Orchestrator | The master chat: work across projects in one conversation. |
 | Worktrees | Every project's checkouts, with filters and pruning. See [Worktrees](worktrees.html). |

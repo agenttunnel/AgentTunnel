@@ -198,6 +198,8 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 		b.WriteString("Work on this request belongs to you, not a subthread. A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
 	}
+	b.WriteString("\n\n## Improvements to this harness\n")
+	b.WriteString(improveHelp)
 	return b.String()
 }
 

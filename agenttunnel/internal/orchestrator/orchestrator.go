@@ -107,6 +107,15 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 				o.runner.auditLog("context.learn", map[string]any{"agentId": string(call.AgentID), "text": text})
 			}
 
+		case toolbox.KindImprove:
+			// A real `tool improve` is answered at once by the HTTP endpoint; this
+			// catches the printed form, which a harness may emit instead of running
+			// the command.
+			if text := strings.TrimSpace(call.Text); text != "" && o.runner.inherited != nil {
+				_ = o.runner.inherited.SuggestImprovement(text)
+				o.runner.auditLog("context.improve", map[string]any{"agentId": string(call.AgentID), "text": text})
+			}
+
 		case toolbox.KindMessage:
 			// A rejection (peer mailbox off, unknown recipient) is already
 			// audited inside PostMessage; there is no task to make of it. The

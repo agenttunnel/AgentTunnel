@@ -47,8 +47,8 @@ export type PaletteActions<P extends string> = {
   toggleAutoMode: () => void;
   togglePeerMailbox: () => void;
   toggleCompact: () => void;
-  /** Opens an environment page: Projects, Orchestrator, Worktrees or Stats. */
-  goToPage: (page: "projects" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
+  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Stats or Knowledge. */
+  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
   openHelp: () => void;
 };
 
@@ -64,6 +64,7 @@ const CENTER_TABS: { tab: CenterTab; label: string }[] = [
 
 const PAGES = [
   { page: "projects", label: "Go to Projects" },
+  { page: "inherited", label: "Go to Inherited context" },
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
   { page: "stats", label: "Go to Stats" },
