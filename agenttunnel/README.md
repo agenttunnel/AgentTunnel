@@ -259,6 +259,7 @@ Agents coordinate beyond the turn loop:
 | Logs for every agent/subagent                                 | `logstore/`, exposed as `agents.logs`                                      |
 | Shared context between agents                                 | `contextstore/notebook.go`                                                 |
 | Global inherited context                                      | `contextstore/inherited.go` (`.orchestrator-context/`)                     |
+| Suggested harness improvements (orchestrator feedback)        | `IMPROVEMENTS.md` in the inherited context; `tool improve`; Inherited page  |
 | Peer agent-to-agent messaging                                 | `contextstore/mailbox.go` — **on by default**, toggled per thread          |
 | Subagent sub-spawns gated by the lead                         | `orchestrator/spawns.go` — proposals pend until approved                   |
 | Council (parallel debate to a synthesized outcome)            | `orchestrator/council.go`                                                  |
@@ -328,6 +329,13 @@ Pushed frames are `thread.event`, `thread.changed`, `app.open`, and
 A `lead` patch in `settings.set` (`{harness, model, variant}`) pins the master
 orchestrator's runtime; empty fields inherit the Orchestrator role, and
 `thread.setLeadRuntime` still overrides it per lead.
+
+The inherited context is `context.inherited.get` and `context.inherited.save`,
+plus `context.inherited.rule.save` and `context.inherited.rule.delete` for its
+rules. It also carries `IMPROVEMENTS.md`, a ledger of suggested harness changes
+that orchestrators append to with `"$AT_TOOL" tool improve --text "..."`. The
+desktop's **Inherited** page reads and edits it, and it stays out of the prompt
+render so it remains a backlog rather than guidance.
 
 ## Where state lives
 

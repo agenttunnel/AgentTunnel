@@ -6,6 +6,8 @@ type InheritedView = {
   dir: string;
   guide: string;
   log: string;
+  /** Suggestions about the harness itself, appended by orchestrators. */
+  improvements: string;
   rules: { name: string; body: string }[] | null;
   rendered: string;
 };
@@ -31,13 +33,16 @@ export const InheritedPanel = memo(function InheritedPanel({
   const [inherited, setInherited] = useState<InheritedView | null>(lastView);
   const [inheritedGuide, setInheritedGuide] = useState(lastView?.guide ?? "");
   const [inheritedLog, setInheritedLog] = useState(lastView?.log ?? "");
+  const [inheritedImprovements, setInheritedImprovements] = useState(
+    lastView?.improvements ?? "",
+  );
   const [inheritedDirty, setInheritedDirty] = useState(false);
   const [inheritedRules, setInheritedRules] = useState<{ name: string; body: string }[]>(
     lastView?.rules ?? [],
   );
   const [newRuleName, setNewRuleName] = useState("");
 
-  /** Loads the inherited-context panel: guide, log, and rules. */
+  /** Loads the inherited-context panel: guide, log, improvements, and rules. */
   const loadInherited = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc) return;
@@ -47,6 +52,7 @@ export const InheritedPanel = memo(function InheritedPanel({
       setInherited(view);
       setInheritedGuide(view.guide);
       setInheritedLog(view.log);
+      setInheritedImprovements(view.improvements);
       setInheritedRules(view.rules ?? []);
       setInheritedDirty(false);
     } catch (e) {
@@ -58,7 +64,7 @@ export const InheritedPanel = memo(function InheritedPanel({
     loadInherited();
   }, [activeId, loadInherited]);
 
-  /** Saves the guide and log drafts. */
+  /** Saves the guide, log and improvements drafts. */
   const saveInherited = async () => {
     const rpc = rpcRef.current;
     if (!rpc) return;
@@ -66,6 +72,7 @@ export const InheritedPanel = memo(function InheritedPanel({
       await rpc.call("context.inherited.save", {
         guide: inheritedGuide,
         log: inheritedLog,
+        improvements: inheritedImprovements,
       });
       setInheritedDirty(false);
       await loadInherited();
@@ -120,6 +127,18 @@ export const InheritedPanel = memo(function InheritedPanel({
             />
           </div>
           <div className="inh-block">
+            <span className="field-label">IMPROVEMENTS.md — suggested harness improvements</span>
+            <textarea
+              className="inh-edit"
+              rows={5}
+              value={inheritedImprovements}
+              onChange={(e) => {
+                setInheritedImprovements(e.target.value);
+                setInheritedDirty(true);
+              }}
+            />
+          </div>
+          <div className="inh-block">
             <span className="field-label">LOG.md — learnings log</span>
             <textarea
               className="inh-edit"
@@ -132,7 +151,7 @@ export const InheritedPanel = memo(function InheritedPanel({
             />
           </div>
           <button className="primary" disabled={!inheritedDirty} onClick={saveInherited}>
-            Save guide &amp; log
+            Save files
           </button>
           <div className="inh-block" style={{ marginTop: 14 }}>
             <span className="field-label">Rules (rules/*.md)</span>

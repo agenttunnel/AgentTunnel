@@ -2485,6 +2485,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		improvements, err := inh.Improvements()
+		if err != nil {
+			return nil, err
+		}
 		rules, err := inh.Rules()
 		if err != nil {
 			return nil, err
@@ -2492,13 +2496,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		rendered, _ := inh.Render()
 		return map[string]any{
 			"dir": inh.Dir(), "guide": guide, "log": logText,
-			"rules": rules, "rendered": rendered,
+			"improvements": improvements, "rules": rules, "rendered": rendered,
 		}, nil
 
 	case "context.inherited.save":
 		var p struct {
-			Guide *string `json:"guide"`
-			Log   *string `json:"log"`
+			Guide        *string `json:"guide"`
+			Log          *string `json:"log"`
+			Improvements *string `json:"improvements"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
@@ -2517,7 +2522,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 				return nil, err
 			}
 		}
-		d.auditLog("context.save", map[string]any{"guideSet": p.Guide != nil, "logSet": p.Log != nil})
+		if p.Improvements != nil {
+			if err := inh.SetImprovements(*p.Improvements); err != nil {
+				return nil, err
+			}
+		}
+		d.auditLog("context.save", map[string]any{
+			"guideSet": p.Guide != nil, "logSet": p.Log != nil, "improvementsSet": p.Improvements != nil,
+		})
 		return map[string]any{"ok": true}, nil
 
 	case "context.inherited.rule.save":

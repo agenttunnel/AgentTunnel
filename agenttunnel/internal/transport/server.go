@@ -221,6 +221,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindPRAttach:
 		s.handlePRAttachCall(w, r, req)
 		return
+	case toolbox.KindImprove:
+		s.handleImproveCall(w, r, req)
+		return
 	}
 
 	// Peer messages are delivered immediately rather than queued in the tool
@@ -532,6 +535,30 @@ func (s *Server) handleContextCall(w http.ResponseWriter, r *http.Request, req t
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// handleImproveCall appends a harness suggestion to the inherited context's
+// improvements ledger. It applies at once: the ledger is environment-wide, and a
+// solo agent has no orchestrator pass to drain a queued call.
+func (s *Server) handleImproveCall(w http.ResponseWriter, r *http.Request, req toolCallRequest) {
+	inh := s.disp.inherited()
+	if inh == nil {
+		http.Error(w, "inherited context is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		http.Error(w, "text is required for an improve", http.StatusBadRequest)
+		return
+	}
+	if err := inh.SuggestImprovement(req.Text); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.disp.auditLog("tool", map[string]any{
+		"kind": req.Kind, "agentId": string(req.AgentID), "threadId": string(req.ThreadID),
+	})
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
 // handleSteerCall queues the lead's steer for one subagent and answers with the

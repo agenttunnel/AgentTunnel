@@ -32,6 +32,21 @@ the family that fits the row above. When a pick is confirmed to work well, or
 goes badly, record it in LOG.md with the task kind, harness, model, and outcome.
 `
 
+// improvementsSeed starts the harness-improvement ledger. The orchestrators
+// that run AgentTunnel all day are its source of feedback, so the section is
+// written for them to append to.
+const improvementsSeed = `# Suggested improvements to the AgentTunnel harness
+
+Ideas from the orchestrators that run on this harness. Each entry names the
+friction and the change that would remove it, so a maintainer can act on it
+without re-deriving the context.
+
+Append one with:
+
+  "$AT_TOOL" tool improve --text "<what to change and why>"
+
+`
+
 // InheritedContext is the global, cross-project memory. It lives outside any
 // repository so learnings carry between projects.
 type InheritedContext struct {
@@ -54,8 +69,9 @@ func (c *InheritedContext) Ensure() error {
 		return err
 	}
 	for name, seed := range map[string]string{
-		"GUIDE.md": guideSeed,
-		"LOG.md":   "# Learnings log\n",
+		"GUIDE.md":        guideSeed,
+		"LOG.md":          "# Learnings log\n",
+		"IMPROVEMENTS.md": improvementsSeed,
 	} {
 		path := filepath.Join(c.dir, name)
 		if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -156,6 +172,26 @@ func (c *InheritedContext) Record(learning string) error {
 	return err
 }
 
+// SuggestImprovement appends one harness suggestion to IMPROVEMENTS.md. The
+// orchestrators run the harness all day, so their friction reports are the
+// ledger's source; the file stays out of Render, since it is a backlog for the
+// maintainer rather than guidance every agent must carry.
+func (c *InheritedContext) SuggestImprovement(text string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.Ensure(); err != nil {
+		return err
+	}
+	line := "- " + strings.TrimSpace(text) + " (" + c.clock().UTC().Format(time.RFC3339) + ")\n"
+	f, err := os.OpenFile(filepath.Join(c.dir, "IMPROVEMENTS.md"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(line)
+	return err
+}
+
 // Rule is one rules/*.md file, by file base name.
 type Rule struct {
 	Name string `json:"name"`
@@ -174,6 +210,15 @@ func (c *InheritedContext) Guide() (string, error) {
 // Log returns LOG.md.
 func (c *InheritedContext) Log() (string, error) {
 	data, err := os.ReadFile(filepath.Join(c.dir, "LOG.md"))
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	return string(data), err
+}
+
+// Improvements returns IMPROVEMENTS.md.
+func (c *InheritedContext) Improvements() (string, error) {
+	data, err := os.ReadFile(filepath.Join(c.dir, "IMPROVEMENTS.md"))
 	if os.IsNotExist(err) {
 		return "", nil
 	}
@@ -213,6 +258,16 @@ func (c *InheritedContext) SetLog(body string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(c.dir, "LOG.md"), []byte(body), 0o644)
+}
+
+// SetImprovements overwrites IMPROVEMENTS.md.
+func (c *InheritedContext) SetImprovements(body string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.Ensure(); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(c.dir, "IMPROVEMENTS.md"), []byte(body), 0o644)
 }
 
 // ruleName keeps a rule's file name safe: letters, digits, dashes, underscores.

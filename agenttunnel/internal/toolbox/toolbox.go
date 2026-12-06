@@ -28,6 +28,11 @@ const (
 	// KindLearn appends a durable learning to the environment's inherited
 	// context, so later threads start with what this one discovered.
 	KindLearn Kind = "learn"
+	// KindImprove appends a suggestion about the harness itself to the inherited
+	// context's improvements ledger. It is answered at once, not queued: the file
+	// lives outside any thread, and a solo agent has no orchestrator pass to
+	// drain it. See transport's handleImproveCall.
+	KindImprove Kind = "improve"
 	// KindMessage sends a peer message to another agent (or the orchestrator)
 	// through the thread's mailbox. It requires the peer mailbox to be enabled.
 	KindMessage Kind = "message"

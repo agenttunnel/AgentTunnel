@@ -156,6 +156,7 @@ import {
 import { useLatestCallback } from "./lib/store";
 import { TurnLog, useReplyStreaming, type TurnState } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
+import { InheritedPage } from "./components/InheritedPage";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
 import {
@@ -321,9 +322,10 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "orchestrator" | "worktrees" | "stats" | "knowledge";
+type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
   projects: "Projects",
+  inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
   stats: "Stats",
@@ -415,6 +417,17 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <rect x="14" y="3" width="7" height="7" rx="1.5" />
         <rect x="3" y="14" width="7" height="7" rx="1.5" />
         <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </>
+    ),
+  },
+  {
+    page: "inherited",
+    label: "Inherited",
+    title: "Context every agent inherits, and suggested harness improvements",
+    icon: (
+      <>
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
       </>
     ),
   },
@@ -4122,6 +4135,31 @@ export default function App() {
             onPrune={(projectId) => worktreeAction(projectId, "worktree.prune", {})}
             onPruneMerged={pruneMergedWorktrees}
           />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // The inherited context is environment-wide: the same memory reaches every
+  // project, so it is readable and auditable with no project open.
+  if (!projectId && homePage === "inherited") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Inherited context</h2>
+              <p className="screen-sub">
+                Cross-project memory injected into every agent prompt, plus suggested harness
+                improvements from the orchestrators.
+              </p>
+            </div>
+          </div>
+          <InheritedPage rpc={rpcRef.current} />
         </div>
         {overlays}
       </div>

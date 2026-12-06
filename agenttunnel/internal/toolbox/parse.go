@@ -103,7 +103,7 @@ func ParseCommandLine(line string) (Call, bool) {
 	switch call.Kind {
 	case KindDispatch, KindSpawn:
 		return call, strings.TrimSpace(call.Task) != ""
-	case KindNote, KindProgress, KindDone, KindLearn:
+	case KindNote, KindProgress, KindDone, KindLearn, KindImprove:
 		return call, strings.TrimSpace(call.Text) != ""
 	case KindMessage:
 		return call, strings.TrimSpace(call.Text) != "" && strings.TrimSpace(call.To) != ""
@@ -124,7 +124,7 @@ func ParseCommandLine(line string) (Call, bool) {
 
 func knownKind(s string) bool {
 	switch Kind(s) {
-	case KindDispatch, KindNote, KindProgress, KindDone, KindLearn, KindMessage,
+	case KindDispatch, KindNote, KindProgress, KindDone, KindLearn, KindImprove, KindMessage,
 		KindSpawn, KindApprove, KindReject, KindReviewComment, KindReviewReply, KindReviewResolve,
 		KindRevive:
 		return true

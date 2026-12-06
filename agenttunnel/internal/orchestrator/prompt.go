@@ -55,6 +55,14 @@ const planStageHelp = "Before any other work, write the plan as the thread's tas
 const contextCardHelp = "Save a small, reusable piece of context as a card in the thread's shared hub. Teammates see it in their prompts, and the user can compose cards into their next turn. One card is one fact, decision or constraint, with a short title and at most 2000 characters; saving a card with the same title replaces it:\n\n" +
 	"  \"$AT_TOOL\" tool context --name \"<short title>\" --text \"<the context>\"\n"
 
+// improveHelp documents the improve tool for the orchestrators — a team lead or
+// a solo agent. A suggestion about the harness itself goes to the inherited
+// context's improvements ledger, separate from project learnings, so maintainers
+// can audit what the orchestrators would change.
+const improveHelp = "If something about this harness made the work harder — a missing tool, a confusing prompt, a slow path — say what to change and why with:\n\n" +
+	"  \"$AT_TOOL\" tool improve --text \"<what to change and why>\"\n\n" +
+	"Suggestions land in the inherited context's improvements ledger; keep them about AgentTunnel itself, not this project."
+
 // SplitPrompt is a prompt cut in two. Static holds the role instructions, the
 // tool documentation and the protocol rules: it is byte-identical across the
 // passes and turns of one thread and role, so a provider can cache it as a
@@ -102,6 +110,8 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString(askHelp)
 	st.WriteString("\n")
 	st.WriteString(knowledgeHelp)
+	st.WriteString("\n")
+	st.WriteString(improveHelp)
 	st.WriteString("\n")
 	if peerMailbox {
 		st.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
@@ -330,6 +340,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString("  \"$AT_TOOL\" tool write-file --path <path> --text \"<content>\"   (or --stdin to pipe the content in)\n")
 	b.WriteString("  \"$AT_TOOL\" tool shell --command \"<command>\" [--cwd <dir>] [--timeout <seconds>]\n\n")
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
+	section(&b, "Improvements to this harness")
+	b.WriteString(improveHelp)
 	section(&b, "Asking the human")
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")

@@ -49,6 +49,43 @@ func TestInheritedContextEnsureRenderRecord(t *testing.T) {
 	}
 }
 
+// The improvements ledger is seeded for orchestrators to append to, keeps
+// entries in order, is editable, and stays out of the prompt render: it is a
+// backlog for the maintainer, not guidance every agent must carry.
+func TestInheritedContextImprovements(t *testing.T) {
+	c := NewInheritedContext(t.TempDir())
+	if err := c.Ensure(); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if got, err := c.Improvements(); err != nil || !strings.Contains(got, "Suggested improvements to the AgentTunnel harness") {
+		t.Fatalf("seed = %q, err = %v", got, err)
+	}
+	if err := c.SuggestImprovement("give the lead a way to read a PR diff"); err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	if err := c.SuggestImprovement("one merged PR per turn"); err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	got, err := c.Improvements()
+	if err != nil {
+		t.Fatalf("improvements: %v", err)
+	}
+	first, second := strings.Index(got, "read a PR diff"), strings.Index(got, "one merged PR per turn")
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("entries missing or out of order:\n%s", got)
+	}
+	if err := c.SetImprovements("# cleaned\n"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got, _ := c.Improvements(); got != "# cleaned\n" {
+		t.Fatalf("set did not replace: %q", got)
+	}
+	rendered, _ := c.Render()
+	if strings.Contains(rendered, "one merged PR per turn") {
+		t.Fatalf("the improvements ledger must stay out of the prompt render:\n%s", rendered)
+	}
+}
+
 func TestMailboxDisabledByDefault(t *testing.T) {
 	m := NewMailbox()
 	if m.Enabled() {
