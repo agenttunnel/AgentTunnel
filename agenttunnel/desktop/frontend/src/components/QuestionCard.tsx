@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { QUESTION_DECLINED, canSubmit, type AgentQuestion, type QuestionKind } from "../lib/questions";
+import { PathText } from "./PathText";
 
 const KIND_LABEL: Record<QuestionKind, string> = {
   choice: "Pick one",
@@ -40,9 +41,13 @@ export function QuestionCard({ question: q, askedBy, onAnswer, onDismiss, onSett
           <span className="q-asker">{askedBy}</span>
           <span className={answered ? "q-kind" : "q-kind closed-kind"}>{answered ? "Answered" : "Closed"}</span>
         </div>
-        <div className="q-text">{q.question}</div>
+        <div className="q-text">
+          <PathText text={q.question} />
+        </div>
         {answered ? (
-          <div className="q-answer">{answer}</div>
+          <div className="q-answer">
+            <PathText text={answer} />
+          </div>
         ) : (
           <div className="q-answer muted">
             {q.reason === QUESTION_DECLINED ? "Skipped" : q.reason || "No answer"}
@@ -134,7 +139,9 @@ export function QuestionCard({ question: q, askedBy, onAnswer, onDismiss, onSett
         <span className="q-asker">{askedBy}</span>
         <span className="q-kind">{KIND_LABEL[q.kind]}</span>
       </div>
-      <div className="q-text">{q.question}</div>
+      <div className="q-text">
+        <PathText text={q.question} />
+      </div>
 
       {options.length > 0 && (
         <div

@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { wordDiff, type TokSpan } from "../lib/worddiff";
+import { PathText } from "./PathText";
 import {
   formatDuration,
   parseToolDiff,
@@ -42,12 +43,20 @@ function ToolCardView({ line, stopped }: Props) {
 
   return (
     <div className={`tool-card ${status}`}>
-      <button
-        type="button"
+      <div
         className="tool-head"
-        onClick={() => setUserOpen(!open)}
+        role="button"
+        tabIndex={0}
         aria-expanded={open}
         title={first}
+        onClick={() => setUserOpen(!open)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setUserOpen(!open);
+          }
+        }}
       >
         <span className="tool-glyph" aria-hidden="true">
           {glyph}
@@ -55,7 +64,9 @@ function ToolCardView({ line, stopped }: Props) {
         <span className="tool-icon" aria-hidden="true">
           {icon}
         </span>
-        <span className="tool-summary">{summary}</span>
+        <span className="tool-summary">
+          <PathText text={summary} />
+        </span>
         {stats && (
           <span className="tool-stats">
             <span className="tc-add">+{stats.add}</span> <span className="tc-del">−{stats.del}</span>
@@ -66,15 +77,23 @@ function ToolCardView({ line, stopped }: Props) {
         <span className="tool-caret" aria-hidden="true">
           {open ? "▾" : "▸"}
         </span>
-      </button>
+      </div>
       {open && (
         <div className="tool-body">
           {tool.diff ? (
             <ToolDiff diff={tool.diff} />
           ) : (
-            detail && <div className="tool-args">{detail}</div>
+            detail && (
+              <div className="tool-args">
+                <PathText text={detail} />
+              </div>
+            )
           )}
-          {line.output && <div className="tool-output">{line.output}</div>}
+          {line.output && (
+            <div className="tool-output">
+              <PathText text={line.output} />
+            </div>
+          )}
         </div>
       )}
     </div>

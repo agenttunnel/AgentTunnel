@@ -71,8 +71,22 @@ import { WorktreesPage } from "./components/WorktreesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
-import type { MarkdownDocLike } from "./components/MarkdownViewer";
+import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
 import { docPathFromHref } from "./lib/markdownLinks";
+import {
+  EMPTY_DOC_STATE,
+  closeDocument,
+  collapseToSinglePane,
+  docBasename,
+  hasDocument,
+  normalizeDocPath,
+  openDocument,
+  renameDocument,
+  splitSecondPane,
+  type DocPane,
+  type DocReaderState,
+} from "./lib/markdownDocs";
+import { createMarkdownWriteTracker, readerPath } from "./lib/markdownWrites";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
 import { QuestionCard } from "./components/QuestionCard";
@@ -918,12 +932,31 @@ export default function App() {
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
-  /** The markdown file open in the center viewer tab, relative to the thread's root. */
-  const [docPath, setDocPath] = useThreadScoped<string | null>(activeId, null);
-  const [doc, setDoc] = useState<MarkdownDocLike | null>(null);
-  const [docError, setDocError] = useState<string | null>(null);
-  const [docLoading, setDocLoading] = useState(false);
-  const docReqRef = useRef(0);
+  /** The documents open in the reader, which panes show them, and whether it is split. */
+  const [docs, setDocs] = useThreadScoped<DocReaderState>(activeId, EMPTY_DOC_STATE);
+  /** Fetched text per thread, then per document; a missing entry is unloaded. */
+  const [docEntries, setDocEntries] = useState<Record<string, Record<string, DocReaderEntry>>>({});
+  // The fetch guard reads the loaded documents synchronously, off render.
+  const docEntriesRef = useRef(docEntries);
+  docEntriesRef.current = docEntries;
+  /** Which pane a tab click or a chat link targets; the last pane clicked. */
+  const [docPane, setDocPane] = useState<DocPane>(0);
+  // Every path link in the app opens through one context value, so it must not
+  // change when pane focus does: the links would all re-render for a click that
+  // only moves the caret between panes.
+  const docPaneRef = useRef(docPane);
+  docPaneRef.current = docPane;
+  /** Bumped per document per request, so only the newest read of a path lands. */
+  const docReqRef = useRef<Record<string, number>>({});
+  // The streamed event handler runs from its first render's closure; this ref
+  // lets it see the reader as it is now.
+  const docsRef = useRef(docs);
+  docsRef.current = docs;
+  // Documents the user closed by hand: an agent editing one again does not
+  // reopen it, so closing keeps it closed. A turn boundary clears this.
+  const dismissedDocsRef = useRef<Set<string>>(new Set());
+  /** Set after the auto-open callback exists; the event handler calls through it. */
+  const autoOpenRef = useRef<(rawPath: string) => void>(() => {});
 
   // Pull requests the active thread opened; tagged with its thread so a late reply never shows elsewhere.
   const [prState, setPRState] = useState<PRListing | null>(null);
@@ -1239,43 +1272,171 @@ export default function App() {
     [loadPR],
   );
 
-  const loadDoc = useCallback(async (id: string | null, path: string) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !id) return;
-    // Only the newest request may write: a slow earlier read must not overwrite a later document.
-    const req = ++docReqRef.current;
-    const current = () => activeIdRef.current === id && req === docReqRef.current;
-    setDoc(null);
-    setDocError(null);
-    setDocLoading(true);
-    try {
-      const d = await rpc.call<MarkdownDocLike>("markdown.read", { threadId: id, path });
-      if (current()) setDoc(d);
-    } catch (e) {
-      if (current()) setDocError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (current()) setDocLoading(false);
-    }
-  }, []);
-
-  const openDoc = useCallback(
-    (path: string) => {
-      setDocPath(path);
-      setTab("doc");
+  /**
+   * loadDoc fetches one open document. A slow read of a path that was reloaded
+   * or renamed since must not overwrite the newer text, so each path counts
+   * its own requests. An already-loaded document is not refetched unless asked.
+   */
+  const loadDoc = useCallback(
+    async (id: string | null, path: string, force = false) => {
+      const rpc = rpcRef.current;
+      if (!rpc || !id) return;
+      if (!force && docEntriesRef.current[id]?.[path]?.doc) return;
+      const key = `${id}\u0000${path}`;
+      const req = (docReqRef.current[key] = (docReqRef.current[key] ?? 0) + 1);
+      const current = () => activeIdRef.current === id && docReqRef.current[key] === req;
+      setDocEntries((prev) => ({
+        ...prev,
+        [id]: { ...prev[id], [path]: { doc: prev[id]?.[path]?.doc ?? null, loading: true, error: null } },
+      }));
+      try {
+        const d = await rpc.call<MarkdownDocLike>("markdown.read", { threadId: id, path });
+        if (!current()) return;
+        const canonical = normalizeDocPath(d.path);
+        setDocEntries((prev) => {
+          const thread = { ...prev[id] };
+          const entry: DocReaderEntry = { doc: d, loading: false, error: null };
+          if (canonical !== path) delete thread[path];
+          thread[canonical] = entry;
+          return { ...prev, [id]: thread };
+        });
+        if (canonical !== path) {
+          // A click like `../docs/plan.md` resolves through the daemon to the
+          // project-relative path; retitle the tab so both spellings do not
+          // become two.
+          setDocs((prev) => renameDocument(prev, path, canonical));
+        }
+      } catch (e) {
+        if (current()) {
+          setDocEntries((prev) => ({
+            ...prev,
+            [id]: {
+              ...prev[id],
+              // A failed reload keeps the text already on screen; the reader
+              // shows the error over it rather than blanking the page.
+              [path]: {
+                doc: prev[id]?.[path]?.doc ?? null,
+                loading: false,
+                error: e instanceof Error ? e.message : String(e),
+              },
+            },
+          }));
+        }
+      }
     },
-    [setDocPath, setTab],
+    [setDocs],
   );
-  // Chat links carry raw hrefs (percent-encoded, maybe with #fragments); the viewer's own links are already resolved.
-  const openChatDoc = useCallback((href: string) => openDoc(docPathFromHref(href)), [openDoc]);
-  const closeDoc = useCallback(() => {
-    setDocPath(null);
-    setTab("chat");
-  }, [setDocPath, setTab]);
 
-  // Waits for the RPC: a document persisted as the open tab loads once status turns online.
+  /** openDoc shows a document in `pane` (the focused pane by default) and reads it. */
+  const openDoc = useCallback(
+    (path: string, pane: DocPane = docPaneRef.current) => {
+      const canonical = normalizeDocPath(path);
+      if (canonical === "") return;
+      // A lone pane has no second place to put a document, even if the last
+      // thread left the focus there.
+      const target = pane === 1 && !docsRef.current.split ? 0 : pane;
+      setDocs((prev) => openDocument(prev, canonical, target));
+      setDocPane(target);
+      setTab("doc");
+      loadDoc(activeIdRef.current, canonical).catch(() => undefined);
+    },
+    [loadDoc, setDocs, setTab],
+  );
+  const openChatDoc = useCallback(
+    (href: string) => openDoc(docPathFromHref(href)),
+    [openDoc],
+  );
+  const reloadDoc = useCallback(
+    (path: string) => loadDoc(activeIdRef.current, path, true).catch(() => undefined),
+    [loadDoc],
+  );
+  const closeDoc = useCallback(
+    (path: string) => {
+      const id = activeIdRef.current;
+      if (id) dismissedDocsRef.current.add(`${id}\u0000${path}`);
+      setDocs((prev) => closeDocument(prev, path));
+      if (!id) return;
+      setDocEntries((prev) => {
+        const thread = prev[id];
+        if (!thread || !(path in thread)) return prev;
+        const next = { ...thread };
+        delete next[path];
+        return { ...prev, [id]: next };
+      });
+    },
+    [setDocs],
+  );
+  const splitDoc = useCallback(() => {
+    setDocs((prev) => splitSecondPane(prev));
+    setDocPane(1);
+  }, [setDocs]);
+  const collapseDoc = useCallback(() => {
+    setDocs((prev) => collapseToSinglePane(prev));
+    setDocPane(0);
+  }, [setDocs]);
+
+  /**
+   * autoOpenDoc surfaces a markdown file an agent wrote. It opens in the main
+   * pane, which also pulls the reader to the front: markdown is the product's
+   * first language, so a produced document is meant to be read, not hunted for.
+   * A file the user closed by hand stays closed until the next turn.
+   */
+  const autoOpenDoc = useCallback(
+    (rawPath: string) => {
+      const threadId = activeIdRef.current;
+      if (!threadId) return;
+      const summary = threads.find((t) => t.id === threadId);
+      const path = readerPath(rawPath, {
+        worktree: summary?.worktree?.path,
+        project: projects.find((p) => p.id === (summary?.projectId ?? projectId))?.path,
+      });
+      if (!path || dismissedDocsRef.current.has(`${threadId}\u0000${path}`)) return;
+      if (hasDocument(docsRef.current, path)) {
+        // Already open: refresh it in place so the edit's result is what
+        // shows, wherever the reader is.
+        loadDoc(threadId, path, true).catch(() => undefined);
+        return;
+      }
+      setDocs((prev) => openDocument(prev, path, 0));
+      setDocPane(0);
+      setTab("doc");
+      loadDoc(threadId, path).catch(() => undefined);
+    },
+    [loadDoc, projects, projectId, setDocs, setTab, threads],
+  );
+  autoOpenRef.current = autoOpenDoc;
+
+  // A new turn re-arms the documents the user closed: an agent revising one
+  // in the new turn may surface it again.
   useEffect(() => {
-    if (tab === "doc" && docPath && status === "online") loadDoc(activeId, docPath).catch(() => undefined);
-  }, [tab, docPath, activeId, status, loadDoc]);
+    const id = activeIdRef.current;
+    if (!id) return;
+    const prefix = `${id}\u0000`;
+    for (const key of dismissedDocsRef.current) {
+      if (key.startsWith(prefix)) dismissedDocsRef.current.delete(key);
+    }
+  }, [thread?.turn, activeId]);
+
+  // The reader's panes load once the RPC is up. A document persisted as the
+  // open tab fetches after a reconnect; the rest are already in memory.
+  const docPaneEntries = docs.panes;
+  useEffect(() => {
+    if (tab !== "doc" || status !== "online") return;
+    for (const path of docPaneEntries) {
+      if (path) loadDoc(activeId, path).catch(() => undefined);
+    }
+  }, [tab, status, activeId, docPaneEntries, loadDoc]);
+
+  // Closing the last document leaves nothing for the Docs tab to show.
+  useEffect(() => {
+    if (tab === "doc" && docs.open.length === 0) setTab("chat");
+  }, [tab, docs.open.length, setTab]);
+
+  // Pane focus is a layout concern, not a per-thread one: a new thread starts
+  // on the main pane.
+  useEffect(() => {
+    setDocPane(0);
+  }, [activeId]);
 
   // Picks a panel in the tab strip and shows it in the center pane.
   const showPanel = useCallback((id: AsideTabId) => {
@@ -2024,6 +2185,9 @@ export default function App() {
     let stale = false;
     // Frames that arrive before the snapshot lands wait here, then merge after it.
     let buffered: LogEntry[] | null = [];
+    // Folded tool calls are replayed by the snapshot, so this tracker starts
+    // clean: the daemon reports a finished call once, and only new output counts.
+    const writeTracker = createMarkdownWriteTracker();
     resetLive([]);
     rpc.call("thread.subscribe", { threadId: activeId }).catch(() => undefined);
     // Opening a thread clears its "finished but unseen" state server-side. The
@@ -2071,6 +2235,10 @@ export default function App() {
           at: ev.at,
           tool: ev.payload.tool as ToolCall | undefined,
         };
+        if (line.tool) {
+          const produced = writeTracker.observe(line.agentId, line.tool);
+          if (produced) autoOpenRef.current(produced);
+        }
         if (buffered) buffered.push(line);
         else appendLive(line);
         // A finished tool call may have touched files: keep a visible diff current.
@@ -4609,25 +4777,14 @@ export default function App() {
               )}
             </div>
             )}
-            {docPath !== null && (
+            {docs.open.length > 0 && (
               <div
                 className={`tab ${tab === "doc" ? "on" : ""}`}
-                title={docPath}
+                title={`Documents: ${docs.open.join(", ")}`}
                 {...tabProps(tab === "doc", () => setTab("doc"))}
               >
-                {docPath.slice(docPath.lastIndexOf("/") + 1)}
-                <button
-                  type="button"
-                  className="tab-x"
-                  title="Close document"
-                  aria-label={`Close ${docPath}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeDoc();
-                  }}
-                >
-                  ×
-                </button>
+                {docs.panes[0] ? docBasename(docs.panes[0]) : "Docs"}
+                {docs.open.length > 1 && <span className="pill">{docs.open.length}</span>}
               </div>
             )}
             {/* Left of the rule the tabs switch the view; right of it, detail panels. */}
@@ -5085,17 +5242,23 @@ export default function App() {
           <div className="board-view">
             <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
           </div>
-        ) : tab === "doc" && docPath !== null ? (
-          <Suspense fallback={<div className="stream empty">Loading…</div>}>
-            <MarkdownViewer
-              path={docPath}
-              doc={doc}
-              loading={docLoading}
-              error={docError}
-              onOpenPath={openDoc}
-              onClose={closeDoc}
-            />
-          </Suspense>
+        ) : tab === "doc" ? (
+          docs.open.length === 0 ? null : (
+            <Suspense fallback={<div className="stream empty">Loading…</div>}>
+              <MarkdownViewer
+                state={docs}
+                entries={activeId ? (docEntries[activeId] ?? {}) : {}}
+                focusPane={docs.split ? docPane : 0}
+                onFocusPane={setDocPane}
+                onSelect={openDoc}
+                onClose={closeDoc}
+                onSplit={splitDoc}
+                onCollapse={collapseDoc}
+                onReload={reloadDoc}
+                onOpenPath={openDoc}
+              />
+            </Suspense>
+          )
         ) : tab === "p2p" ? (
           <PeerChat
             key={activeId ?? ""}

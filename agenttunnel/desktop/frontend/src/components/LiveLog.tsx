@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { liveLogStore, useStreamingLine, type LiveLine, type ReplySource } from "../lib/liveLog";
 import { useStoreField } from "../lib/store";
 import { Markdown } from "./Markdown";
+import { PathText } from "./PathText";
 import { ToolCard } from "./ToolCard";
 import { agentStopped } from "../lib/toolCalls";
 import { setAgentFocus, useFocusedAgent } from "../lib/agentLive";
@@ -25,7 +26,9 @@ const LiveLogEntry = memo(function LiveLogEntry({ line, agents }: { line: LiveLi
       <Markdown text={line.text} />
     </div>
   ) : (
-    <div className={`log-line ${line.kind}`}>{line.text}</div>
+    <div className={`log-line ${line.kind}`}>
+      <PathText text={line.text} />
+    </div>
   );
 });
 

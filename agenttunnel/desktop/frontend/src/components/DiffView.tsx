@@ -1,6 +1,7 @@
 import { Fragment, memo, useMemo, useRef, useState } from "react";
 import { useLatestCallback } from "../lib/store";
 import { wordDiff, type TokSpan } from "../lib/worddiff";
+import { PathText } from "./PathText";
 import {
   ReviewThreads,
   reviewAnchorKey,
@@ -207,18 +208,29 @@ export function DiffView({
           {files.map((f, i) => {
             const st = fileStatus(f);
             return (
-              <button
+              <div
                 key={f.path}
                 className="diff-file-row"
+                role="button"
+                tabIndex={0}
                 onClick={() => scrollToFile(idPrefix, i)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    scrollToFile(idPrefix, i);
+                  }
+                }}
               >
                 <span className={`badge ${st}`}>{statusLetter[st]}</span>
-                <span className="diff-file-name">{f.path}</span>
+                <span className="diff-file-name">
+                  <PathText text={f.path} />
+                </span>
                 <span className="diff-file-counts">
                   <span style={{ color: "var(--ok)" }}>+{f.additions}</span>{" "}
                   <span style={{ color: "var(--err)" }}>-{f.deletions}</span>
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -298,7 +310,9 @@ const DiffFile = memo(function DiffFile({
     <div className="diff-file" id={id}>
       <div className="diff-head">
         <span className={`badge ${fileStatus(f)}`}>{statusLetter[fileStatus(f)]}</span>
-        <span className="path">{f.path}</span>
+        <span className="path">
+          <PathText text={f.path} />
+        </span>
         <span className="counts">
           <span style={{ color: "var(--ok)" }}>+{f.additions}</span>{" "}
           <span style={{ color: "var(--err)" }}>-{f.deletions}</span>

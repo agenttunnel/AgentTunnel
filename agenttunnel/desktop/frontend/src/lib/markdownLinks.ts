@@ -7,12 +7,17 @@
 /** A markdown file path ending in .md or .markdown (query and fragment already stripped). */
 const MD_PATH = /^[^?#]*\.(?:md|markdown)$/i;
 
-/** Matches a project-relative path ending in .md/.markdown inside prose. The
- * lookarounds keep it out of URLs (`https://x/a.md`), identifiers (`foo.mdx`),
- * `~/` and `/absolute` paths, and mid-word or sentence-internal hits. A trailing
- * period ends a sentence and is allowed. */
+/** Matches a project-relative, `/absolute`, or drive path ending in
+ * .md/.markdown inside prose. The lookarounds keep it out of URLs
+ * (`https://x/a.md`) and identifiers (`foo.mdx`), and off the middle of a
+ * longer path; a trailing period ends a sentence and is allowed. */
 const BARE_MD_PATH =
-  /(?<![\w./:@~+-])((?:\.{1,2}\/)?(?:[\w@+-][\w@+.-]*\/)*[\w@+-][\w@+.-]*\.(?:md|markdown))(?![\w/-]|\.\w)/gi;
+  /(?<![\w./:@~+-])((?:[A-Za-z]:[\\/]|[\\/])?(?:\.{1,2}[\\/])?(?:[\w@+-][\w@+.-]*[\\/])*[\w@+-][\w@+.-]*\.(?:md|markdown))(?![\w/\\-]|\.\w)/gi;
+
+/** isMarkdownPath reports whether a path names a markdown document. */
+export function isMarkdownPath(path: string): boolean {
+  return MD_PATH.test(path.replace(/[?#].*$/, ""));
+}
 
 /** isMarkdownFileHref reports whether a link target names a local markdown file
  * (not a web, mail, or in-page link). */
@@ -24,14 +29,16 @@ export function isMarkdownFileHref(href: string): boolean {
 }
 
 /** isLinkableMarkdownPath gates inline code and bare prose. Only a single token
- * (`cat README.md` is not a file) that is project-relative (`docs/a.md`,
- * `./a.md`, `../a.md`). A first segment with a dot before any slash
- * (`github.com/a/b.md`) reads as a domain, not a folder. */
+ * (`cat README.md` is not a file): project-relative (`docs/a.md`, `./a.md`,
+ * `../a.md`), `/absolute`, or a drive path. A first segment with a dot before
+ * any slash (`github.com/a/b.md`) reads as a domain, not a folder. */
 export function isLinkableMarkdownPath(text: string): boolean {
-  if (/\s/.test(text) || text.startsWith("/") || text.startsWith("~") || hasScheme(text)) return false;
+  if (/\s/.test(text) || text.startsWith("~") || hasScheme(text)) return false;
   if (!MD_PATH.test(text)) return false;
-  const segments = text.replace(/^(?:\.{1,2}\/)+/, "").split("/");
-  return segments.slice(0, -1).every((s) => s === ".." || !s.includes("."));
+  const slashed = text.replace(/\\/g, "/");
+  if (slashed.startsWith("/") || /^[A-Za-z]:\//.test(slashed)) return true;
+  const segments = slashed.replace(/^(?:\.{1,2}\/)+/, "").split("/");
+  return segments.length === 1 || !segments[0].includes(".");
 }
 
 /** isExternalHref reports whether a link is a web or mail link that may leave the
@@ -40,8 +47,10 @@ export function isExternalHref(href: string): boolean {
   return /^(?:https?|mailto):/i.test(href);
 }
 
-/** hasScheme reports whether href starts with a URL scheme such as `https:`. */
+/** hasScheme reports whether href starts with a URL scheme such as `https:`.
+ * A Windows drive (`C:\docs`) is a path, not a scheme. */
 function hasScheme(href: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(href)) return false;
   return /^[a-z][a-z0-9+.-]*:/i.test(href);
 }
 
@@ -69,7 +78,7 @@ export function docPathFromHref(href: string): string {
 /** joinDocPath resolves a link from inside a document against that document's
  * folder. Absolute paths pass through; the daemon checks containment. */
 export function joinDocPath(docPath: string, target: string): string {
-  if (target.startsWith("/")) return target;
+  if (target.startsWith("/") || /^[A-Za-z]:[\\/]/.test(target)) return target;
   const slash = docPath.lastIndexOf("/");
   return slash < 0 ? target : `${docPath.slice(0, slash)}/${target}`;
 }

@@ -1,3 +1,5 @@
+import { PathText } from "./PathText";
+
 // Local structural types matching the thread.get wire shape (same approach as
 // DiffView: no import of the app component).
 export type ReviewReplyLike = { authorId: string; body: string; at: string };
@@ -56,17 +58,21 @@ function ThreadCard({ thread, people }: { thread: ReviewThreadLike; people: Revi
           {resolved ? "resolved" : "open"}
         </span>
         <span className="rt-anchor">
-          {thread.file}:{range}
+          <PathText text={thread.file} />:{range}
         </span>
       </div>
-      <div className="rt-body">{thread.body}</div>
+      <div className="rt-body">
+        <PathText text={thread.body} />
+      </div>
       {(thread.replies ?? []).map((r, i) => (
         <div className="rt-reply" key={i}>
           <div className="rt-head">
             <Author id={r.authorId} people={people} />
             <span className="rt-time">{timeOf(r.at)}</span>
           </div>
-          <div className="rt-body">{r.body}</div>
+          <div className="rt-body">
+            <PathText text={r.body} />
+          </div>
         </div>
       ))}
     </div>

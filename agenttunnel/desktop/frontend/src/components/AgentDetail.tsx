@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ToolCard } from "./ToolCard";
+import { PathText } from "./PathText";
 import { AgentElapsed, PhaseBadge, PhaseGlyph } from "./AgentStatus";
 import type { DetailTab } from "./AgentTree";
 import { agentStopped, foldToolLines } from "../lib/toolCalls";
@@ -289,7 +290,7 @@ export function AgentDetail({
                   <ToolCard key={`tool:${l.tool.id}`} line={l} stopped={stopped} />
                 ) : (
                   <div key={hidden + i} className={`log-line ${l.kind}`}>
-                    {l.text}
+                    <PathText text={l.text} />
                   </div>
                 ),
               )}
@@ -300,7 +301,9 @@ export function AgentDetail({
             <>
               <section className="set-section">
                 <h4>Mission</h4>
-                <div className="md mission">{agent.task}</div>
+                <div className="md mission">
+                  <PathText text={agent.task ?? ""} />
+                </div>
               </section>
               {deps.length > 0 && (
                 <section className="set-section">
