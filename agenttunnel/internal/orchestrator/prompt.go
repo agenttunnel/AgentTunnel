@@ -216,7 +216,10 @@ type OrchestratorPrompt struct {
 	DependencyThreads string
 	Team              string
 	Pass              int
-	Steering          []string
+	// Failed names the tasks the previous wave left failed or cancelled, for
+	// the lead to retry. Rendered on later passes only.
+	Failed   []string
+	Steering []string
 	// Steer offers the steer tool: the thread has subagents to steer.
 	Steer bool
 	// AgentLogs offers the agent-logs tool: the thread has subagents whose
@@ -435,8 +438,13 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 		section(&b, "Pass")
 		b.WriteString("This is pass ")
 		b.WriteString(strconv.Itoa(in.Pass + 1))
-		b.WriteString(". The agents above have already run or are running — do not dispatch the same work again. ")
+		b.WriteString(". The agents above have already run or are running — do not dispatch work that succeeded again. ")
 		b.WriteString("Only dispatch what is still missing, then summarise the outcome.")
+		if len(in.Failed) > 0 {
+			b.WriteString("\n\nThese tasks from the last wave failed or were cancelled: ")
+			b.WriteString(strings.Join(in.Failed, ", "))
+			b.WriteString(". Read the reason on the roster (and the agent's log if it is unclear), then retry each one: dispatch it again under the same name, with the task adjusted if the reason says why it failed. If a retry cannot work, route around it. Do not end the turn on a failure you can fix.")
+		}
 	}
 	section(&b, "User request")
 	b.WriteString(in.UserMessage)
