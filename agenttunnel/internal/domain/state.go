@@ -41,6 +41,16 @@ type TurnUsage struct {
 	EndedAt time.Time `json:"endedAt,omitempty"`
 	// Failed is set when a lead ended failed or cancelled in this turn.
 	Failed bool `json:"failed,omitempty"`
+	// Runs is when each agent ran in this turn. A lead is dispatched again every
+	// turn, so its Agent record only keeps the latest run; this keeps each turn's.
+	Runs map[contracts.AgentID]AgentRun `json:"runs,omitempty"`
+}
+
+// AgentRun is one agent's run within a turn: when it was dispatched and when it
+// reached a terminal status. EndedAt is zero while the run is still going.
+type AgentRun struct {
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt,omitempty"`
 }
 
 // MailboxMessage is one peer message in a thread's read model: the durable
@@ -365,6 +375,21 @@ func (s *ThreadState) turnFor(turn int) *TurnUsage {
 	return &s.Turns[len(s.Turns)-1]
 }
 
+// endRun stamps the end of an agent's latest run. The run belongs to the turn
+// that dispatched it, which is not always the current one: a subagent can finish
+// after a later turn has opened.
+func (s *ThreadState) endRun(agent contracts.AgentID, at time.Time) {
+	for i := len(s.Turns) - 1; i >= 0; i-- {
+		run, ok := s.Turns[i].Runs[agent]
+		if !ok {
+			continue
+		}
+		run.EndedAt = at
+		s.Turns[i].Runs[agent] = run
+		return
+	}
+}
+
 // HasPullRequest reports whether the thread already tracks the request at url.
 func (s *ThreadState) HasPullRequest(url string) bool {
 	for _, ref := range s.PullRequests {
@@ -440,6 +465,12 @@ func (s *ThreadState) Clone() *ThreadState {
 		}
 		for k, v := range t.Agents {
 			c.Turns[i].Agents[k] = v
+		}
+		if t.Runs != nil {
+			c.Turns[i].Runs = make(map[contracts.AgentID]AgentRun, len(t.Runs))
+			for k, v := range t.Runs {
+				c.Turns[i].Runs[k] = v
+			}
 		}
 	}
 	c.Steps = make(map[contracts.AgentID][]UsageStep, len(s.Steps))
