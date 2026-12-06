@@ -258,6 +258,8 @@ export type ThreadState = {
   soloRuntime?: LeadRuntimeView;
   /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
   planRuntimes?: LeadRuntimeView[];
+  /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
+  designRuntime?: LeadRuntimeView;
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
@@ -327,6 +329,8 @@ export type ThreadSummary = {
   soloRuntime?: LeadRuntimeView;
   /** Plan panel; absent means not a plan thread. */
   planRuntimes?: LeadRuntimeView[];
+  /** Design mode runtime; absent means not a design thread. */
+  designRuntime?: LeadRuntimeView;
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */
@@ -3167,6 +3171,27 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Turns design mode on (a non-empty harness) or off (an empty harness);
+   * from the next turn one designer draws the system and changes nothing.
+   * Same flat params as thread.setSolo. */
+  const setDesign = async (rt: LeadRuntimeView | null) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    const runtime = (r?: LeadRuntimeView | null) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
+    });
+    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
+    try {
+      await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
+      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Turns the PR interview on or off. It needs solo mode, and ending solo
    * mode ends it. */
   const setInterview = async (enabled: boolean) => {
@@ -5027,6 +5052,7 @@ export default function App() {
                     setLeadRuntime={setLeadRuntime}
                     setSolo={setSolo}
                     setPlan={setPlan}
+                    setDesign={setDesign}
                     setAutoApprovedModels={setAutoApprovedModels}
                     harnessInfo={harnesses}
                     updateRole={updateRole}
@@ -5281,6 +5307,7 @@ export default function App() {
                   setLeadRuntime={setLeadRuntime}
                   setSolo={setSolo}
                   setPlan={setPlan}
+                  setDesign={setDesign}
                   setAutoApprovedModels={setAutoApprovedModels}
                   harnessInfo={harnesses}
                   updateRole={updateRole}

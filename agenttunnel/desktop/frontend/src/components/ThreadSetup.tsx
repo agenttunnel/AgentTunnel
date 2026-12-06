@@ -22,6 +22,8 @@ export type ThreadSetupProps = {
   setSolo: (rt: LeadRuntimeView | null) => Promise<void>;
   /** Turns plan mode on with this panel of planners, or off with null. */
   setPlan: (rts: LeadRuntimeView[] | null) => Promise<void>;
+  /** Turns design mode on with this runtime, or off with null. */
+  setDesign: (rt: LeadRuntimeView | null) => Promise<void>;
   /** Replaces this thread's auto-mode allowlist; empty inherits the environment's. */
   setAutoApprovedModels: (models: Record<string, string[]>) => Promise<void>;
   /** Discovered models per harness, for the per-thread auto-mode picker. */
@@ -57,11 +59,12 @@ const STATUS_PERIOD_OPTIONS: DropdownOption[] = [
   { value: "600", label: "Every 10 minutes" },
 ];
 
-/** Solo and plan both run without an orchestrator team, so the team controls
- * park while either is on. */
-function parkedBy(thread: ThreadState | null): "solo" | "plan" | null {
+/** Solo, plan and design all run without an orchestrator team, so the team
+ * controls park while any of them is on. */
+function parkedBy(thread: ThreadState | null): "solo" | "plan" | "design" | null {
   if (thread?.soloRuntime) return "solo";
   if (thread?.planRuntimes?.length) return "plan";
+  if (thread?.designRuntime) return "design";
   return null;
 }
 
@@ -160,60 +163,58 @@ function SoloModeToggle({
   );
 }
 
-/** The solo harness/model pickers, shown wherever solo mode is on. */
-export type SoloPickersProps = Pick<
+/** One runtime's harness, model and thinking pickers. Solo mode and design
+ * mode each show one, so both share it. */
+export type RuntimePickersProps = Pick<
   ThreadSetupProps,
-  | "thread"
-  | "setSolo"
-  | "refreshModels"
-  | "addModel"
-  | "modelOptions"
-  | "harnessOptionsFor"
->;
+  "thread" | "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
+> & {
+  /** The row's name, such as "Solo" or "Designer". */
+  label: string;
+  runtime?: LeadRuntimeView;
+  setRuntime: (rt: LeadRuntimeView) => Promise<void>;
+};
 
-export function SoloPickers({
+export function RuntimePickers({
+  label,
   thread,
-  setSolo,
+  runtime,
+  setRuntime,
   refreshModels,
   addModel,
   modelOptions,
   harnessOptionsFor,
-}: SoloPickersProps) {
-  const solo = thread?.soloRuntime;
-  const soloHarn = solo?.harness ?? "";
+}: RuntimePickersProps) {
+  const harness = runtime?.harness ?? "";
   return (
     <div className="role-edit">
-      <span className="rn">Solo</span>
+      <span className="rn">{label}</span>
       <Dropdown
-        value={soloHarn}
-        options={harnessOptionsFor(soloHarn)}
+        value={harness}
+        options={harnessOptionsFor(harness)}
         disabled={!thread}
-        onChange={(v) => setSolo({ harness: v })}
+        onChange={(v) => setRuntime({ harness: v })}
       />
       <Dropdown
-        value={solo?.model ?? ""}
-        options={modelOptions(soloHarn, solo?.model ?? "")}
+        value={runtime?.model ?? ""}
+        options={modelOptions(harness, runtime?.model ?? "")}
         searchable
         placeholder="model (default)"
         disabled={!thread}
-        onRefresh={() => refreshModels(soloHarn).catch(() => undefined)}
+        onRefresh={() => refreshModels(harness).catch(() => undefined)}
         addLabel="Add model"
         onAdd={(m) => {
-          addModel(soloHarn, m)
-            .then(() =>
-              setSolo({ harness: soloHarn, model: m, variant: solo?.variant ?? "" }),
-            )
+          addModel(harness, m)
+            .then(() => setRuntime({ harness, model: m, variant: runtime?.variant ?? "" }))
             .catch(() => undefined);
         }}
-        onChange={(v) =>
-          setSolo({ harness: soloHarn, model: v, variant: solo?.variant ?? "" })
-        }
+        onChange={(v) => setRuntime({ harness, model: v, variant: runtime?.variant ?? "" })}
       />
       <ThinkingPicker
-        harness={soloHarn}
-        value={solo?.variant ?? ""}
+        harness={harness}
+        value={runtime?.variant ?? ""}
         disabled={!thread}
-        onChange={(v) => setSolo({ harness: soloHarn, model: solo?.model ?? "", variant: v })}
+        onChange={(v) => setRuntime({ harness, model: runtime?.model ?? "", variant: v })}
       />
     </div>
   );
@@ -252,6 +253,29 @@ function PlanModeToggle({
       title="Plan mode: planners read the repo and draft a plan, and change nothing"
     >
       <span className="sw" /> Plan mode
+    </div>
+  );
+}
+
+/** The design on/off toggle. Turning design on pins a harness the same way
+ * solo mode does; the designer then draws and changes nothing. */
+function DesignModeToggle({
+  settings,
+  thread,
+  setDesign,
+  harnessOptionsFor,
+}: Pick<ThreadSetupProps, "settings" | "thread" | "setDesign" | "harnessOptionsFor">) {
+  const designOn = !!thread?.designRuntime;
+  const harness = firstHarness(thread?.designRuntime?.harness ?? "", settings, harnessOptionsFor);
+  return (
+    <div
+      className={`toggle${designOn ? " on" : ""}`}
+      {...switchProps(designOn, () =>
+        thread && (designOn ? setDesign(null) : harness && setDesign({ harness })),
+      )}
+      title="Design mode: a designer draws the system as diagrams you can edit on a canvas, and changes nothing"
+    >
+      <span className="sw" /> Design mode
     </div>
   );
 }
@@ -352,7 +376,9 @@ function ModeHint({ thread }: Pick<ThreadSetupProps, "thread">) {
         ? "Solo mode is on — this thread runs one agent and no orchestrator team. Other settings are parked."
         : mode === "plan"
           ? "Plan mode is on — planners draft a plan and change nothing. Other settings are parked."
-          : thread?.autoMode
+          : mode === "design"
+            ? "Design mode is on — a designer draws the system as diagrams and changes nothing. Other settings are parked."
+            : thread?.autoMode
             ? "Auto mode is on — the orchestrator picks each task's model and harness. Other roles are parked."
             : "Roles are global: their harness and model apply to every thread on the next turn. Leads below are per thread."}
     </p>
@@ -599,6 +625,7 @@ export function ThreadSetup({
   setLeadRuntime,
   setSolo,
   setPlan,
+  setDesign,
   setAutoApprovedModels,
   harnessInfo,
   updateRole,
@@ -617,6 +644,7 @@ export function ThreadSetup({
 }: ThreadSetupProps) {
   const soloOn = !!thread?.soloRuntime;
   const planOn = !!thread?.planRuntimes?.length;
+  const designOn = !!thread?.designRuntime;
 
   return (
     <>
@@ -648,9 +676,11 @@ export function ThreadSetup({
               harnessOptionsFor={harnessOptionsFor}
             />
             {soloOn && (
-              <SoloPickers
+              <RuntimePickers
+                label="Solo"
                 thread={thread}
-                setSolo={setSolo}
+                runtime={thread?.soloRuntime}
+                setRuntime={setSolo}
                 refreshModels={refreshModels}
                 addModel={addModel}
                 modelOptions={modelOptions}
@@ -667,6 +697,24 @@ export function ThreadSetup({
               <PlanPickers
                 thread={thread}
                 setPlan={setPlan}
+                refreshModels={refreshModels}
+                addModel={addModel}
+                modelOptions={modelOptions}
+                harnessOptionsFor={harnessOptionsFor}
+              />
+            )}
+            <DesignModeToggle
+              settings={settings}
+              thread={thread}
+              setDesign={setDesign}
+              harnessOptionsFor={harnessOptionsFor}
+            />
+            {designOn && (
+              <RuntimePickers
+                label="Designer"
+                thread={thread}
+                runtime={thread?.designRuntime}
+                setRuntime={setDesign}
                 refreshModels={refreshModels}
                 addModel={addModel}
                 modelOptions={modelOptions}

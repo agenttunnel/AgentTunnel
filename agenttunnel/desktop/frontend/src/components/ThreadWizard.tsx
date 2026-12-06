@@ -3,8 +3,8 @@ import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
 import {
   PlanPickers,
+  RuntimePickers,
   ScheduleSection,
-  SoloPickers,
   StatusReportsSection,
   TeamSettings,
   type ThreadSetupProps,
@@ -42,13 +42,13 @@ function loadLastSolo(): LeadRuntimeView | null {
  * persists immediately through its usual RPC, so a remount loses nothing. */
 function initialWizardStep(thread: ThreadState | null, summary: ThreadSummary | null): WizardStep {
   if (summary?.waiting) return 3;
-  const soloChosen = !!thread?.soloRuntime || !!thread?.planRuntimes?.length;
+  const soloChosen = !!thread?.soloRuntime || !!thread?.planRuntimes?.length || !!thread?.designRuntime;
   const leadTouched = (thread?.leadRuntimes ?? []).some((rt) => rt.harness || rt.model);
   return soloChosen || leadTouched ? 2 : 1;
 }
 
 const STEPS: { step: WizardStep; label: string; sub: string }[] = [
-  { step: 1, label: "Mode", sub: "Team, solo, plan or PR review" },
+  { step: 1, label: "Mode", sub: "Design, plan, implement or PR review" },
   { step: 2, label: "Models", sub: "Who runs it" },
   { step: 3, label: "Schedule", sub: "Optional" },
 ];
@@ -61,12 +61,15 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   const { settings, thread, summary } = setup;
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
   const planOn = !!thread?.planRuntimes?.length;
+  const designOn = !!thread?.designRuntime;
   const [reviewUrl, setReviewUrl] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const interviewOn = !!thread?.interview;
-  const soloOn = !!thread?.soloRuntime && !interviewOn;
   const solo = !!thread?.soloRuntime;
+  // Implement is the default: no other mode is on. Its Team/Solo choice is the
+  // solo runtime, and PR review is solo too, so it is not a separate choice here.
+  const implementOn = !designOn && !planOn && !interviewOn;
   // Mirrors ThreadSetup's solo toggle: pinning solo on needs a harness — the
   // thread's current one, else the Orchestrator role's, else the first found.
   const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
@@ -137,30 +140,16 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <div className="setup-mode-cards">
             <button
               type="button"
-              className={`setup-mode-card${!solo && !planOn ? " on" : ""}`}
-              aria-pressed={!solo && !planOn}
-              onClick={() => (solo && setup.setSolo(null)) || (planOn && setup.setPlan(null))}
-            >
-              <span className="setup-mode-title">Multi-agent</span>
-              <span className="setup-mode-sub">
-                An orchestrator plans the work and dispatches a team.
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`setup-mode-card${soloOn ? " on" : ""}`}
-              aria-pressed={soloOn}
+              className={`setup-mode-card${designOn ? " on" : ""}`}
+              aria-pressed={designOn}
               disabled={!firstSoloHarness}
               title={firstSoloHarness ? undefined : "No harness available yet"}
-              onClick={() => {
-                if (interviewOn) void setInterview(false);
-                else if (!solo && firstSoloHarness) void setup.setSolo({ harness: firstSoloHarness });
-              }}
+              onClick={() => !designOn && firstSoloHarness && void setup.setDesign({ harness: firstSoloHarness })}
             >
-              <span className="setup-mode-title">Solo</span>
+              <span className="setup-mode-title">Design</span>
               <span className="setup-mode-sub">
                 {firstSoloHarness
-                  ? `One agent runs the whole turn on ${firstSoloHarness}.`
+                  ? "A designer draws the system as diagrams you can edit on a canvas. Nothing is changed."
                   : "Needs a provider CLI — none detected yet."}
               </span>
             </button>
@@ -181,6 +170,19 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
             </button>
             <button
               type="button"
+              className={`setup-mode-card${implementOn ? " on" : ""}`}
+              aria-pressed={implementOn}
+              onClick={() => {
+                if (designOn) void setup.setDesign(null);
+                if (planOn) void setup.setPlan(null);
+                if (interviewOn) void setInterview(false);
+              }}
+            >
+              <span className="setup-mode-title">Implement</span>
+              <span className="setup-mode-sub">An orchestrator plans the work and dispatches a team.</span>
+            </button>
+            <button
+              type="button"
               className={`setup-mode-card${interviewOn ? " on" : ""}`}
               aria-pressed={interviewOn}
               disabled={!firstSoloHarness}
@@ -195,6 +197,35 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
                 Review a pull request on its own screen: the diff, the findings, and fixes you can hand to threads.
               </span>
             </button>
+          </div>
+        )}
+        {step === 1 && implementOn && (
+          <div className="wizard-implement">
+            <div className="view-toggle" role="group" aria-label="Implement with">
+              <button
+                type="button"
+                className={!solo ? "primary" : undefined}
+                aria-pressed={!solo}
+                onClick={() => solo && void setup.setSolo(null)}
+              >
+                Team
+              </button>
+              <button
+                type="button"
+                className={solo ? "primary" : undefined}
+                aria-pressed={solo}
+                disabled={!firstSoloHarness}
+                title={firstSoloHarness ? undefined : "No harness available yet"}
+                onClick={() => !solo && firstSoloHarness && void setup.setSolo({ harness: firstSoloHarness })}
+              >
+                Solo
+              </button>
+            </div>
+            <p className="hint">
+              {solo
+                ? `One agent runs the whole turn on ${thread?.soloRuntime?.harness || firstSoloHarness}.`
+                : "An orchestrator plans the work and dispatches a team."}
+            </p>
           </div>
         )}
         {step === 1 && interviewOn && (
@@ -228,9 +259,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
         {step === 2 && !settings && <p className="hint">Loading roles…</p>}
         {step === 2 && settings && solo && (
           <>
-            <SoloPickers
+            <RuntimePickers
+              label="Solo"
               thread={thread}
-              setSolo={setup.setSolo}
+              runtime={thread?.soloRuntime}
+              setRuntime={setup.setSolo}
               refreshModels={setup.refreshModels}
               addModel={setup.addModel}
               modelOptions={setup.modelOptions}
@@ -243,6 +276,21 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
             </p>
           </>
         )}
+        {step === 2 && settings && designOn && (
+          <>
+            <RuntimePickers
+              label="Designer"
+              thread={thread}
+              runtime={thread?.designRuntime}
+              setRuntime={setup.setDesign}
+              refreshModels={setup.refreshModels}
+              addModel={setup.addModel}
+              modelOptions={setup.modelOptions}
+              harnessOptionsFor={setup.harnessOptionsFor}
+            />
+            <p className="hint">The designer reads the repo and draws. Switch modes in step 1.</p>
+          </>
+        )}
         {step === 2 && settings && planOn && (
           <PlanPickers
             thread={thread}
@@ -253,7 +301,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
             harnessOptionsFor={setup.harnessOptionsFor}
           />
         )}
-        {step === 2 && settings && !solo && !planOn && (
+        {step === 2 && settings && implementOn && !solo && (
           <TeamSettings
             settings={settings}
             thread={thread}
