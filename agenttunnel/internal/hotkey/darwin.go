@@ -24,8 +24,8 @@ func Supported() bool { return true }
 // run binds Option+T and pumps the main run loop until ctx ends.
 //
 // RunApplicationEventLoop is 32-bit only, so the loop is a timed
-// CFRunLoopRunInMode: hot key events dispatch during the slice, and control
-// returns to Go between slices.
+// ReceiveNextEvent that dispatches each event it pulls: hot key presses fire
+// during the slice, and control returns to Go between slices.
 func run(ctx context.Context) error {
 	// Carbon dispatches on the main run loop; pin this goroutine to its thread.
 	runtime.LockOSThread()
@@ -68,7 +68,6 @@ func run(ctx context.Context) error {
 	announce()
 
 	var pumps int
-	reported := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -77,15 +76,7 @@ func run(ctx context.Context) error {
 		default:
 		}
 		// A short slice keeps shutdown prompt without spinning a whole core.
-		var loopResult C.int
-		C.hotkey_pump(0.25, &loopResult)
+		C.hotkey_pump(0.25)
 		pumps++
-		// kCFRunLoopRunFinished: the loop had no sources and returned at once.
-		// With a hot key bound that means presses cannot arrive, so say it once
-		// (the log stays honest about the spin instead of hiding it).
-		if int(loopResult) == 1 && !reported {
-			reported = true
-			log.Printf("atd: launcher shortcut run loop has no sources: Option+T will not fire (main thread=%v)", onMain)
-		}
 	}
 }

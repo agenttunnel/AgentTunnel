@@ -22,10 +22,9 @@ int hotkey_register_option_t(EventHotKeyRef *out);
 
 int hotkey_unregister(EventHotKeyRef ref);
 
-// hotkey_pump runs the main run loop for at most seconds, so Carbon delivers
-// kEventHotKeyPressed during the slice and Go regains control between slices.
-// result receives the CFRunLoopRunResult; 1 (kCFRunLoopRunFinished) means the
-// loop had no sources and came back immediately.
-void hotkey_pump(double seconds, int *result);
+// hotkey_pump receives and dispatches Carbon events for at most seconds, so a
+// press reaches the hot key handler during the slice and Go regains control
+// between slices.
+void hotkey_pump(double seconds);
 
 #endif
