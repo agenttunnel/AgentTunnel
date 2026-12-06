@@ -302,23 +302,17 @@ func (s *ThreadState) sharesWorktree() bool {
 	return s.ParentThreadID != "" || (s.Worktree != nil && s.Worktree.Inherited)
 }
 
-// Pipeline stages. A thread's stage follows from its mode, so a thread that
-// switches plan mode off to build in place moves stage with it.
-const (
-	StagePlan   = "plan"
-	StageBuild  = "build"
-	StageReview = "review"
-)
-
-// Stage is the thread's place in a plan → build → review pipeline.
-func (s *ThreadState) Stage() string {
+// Mode is what the thread is for, read from its runtimes, so a thread that
+// switches plan mode off moves to implement with it. The design case goes
+// ahead of Planning() when design mode lands.
+func (s *ThreadState) Mode() contracts.ThreadMode {
 	switch {
 	case s.Planning():
-		return StagePlan
+		return contracts.ModePlan
 	case s.Interview:
-		return StageReview
+		return contracts.ModeReview
 	default:
-		return StageBuild
+		return contracts.ModeImplement
 	}
 }
 

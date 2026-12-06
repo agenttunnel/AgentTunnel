@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { ThreadSummary } from "../App";
-import { nextStage, pipelineOf, STAGES, stageOf, type Stage } from "../lib/pipeline";
+import { modeOf, nextStage, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
 import type { Rpc } from "../lib/rpc";
 
-const LABEL: Record<Stage, string> = { plan: "Plan", build: "Build", review: "Review" };
+const LABEL: Record<Mode, string> = { design: "Design", plan: "Plan", implement: "Implement", review: "Review" };
 
 /** The forward handoff's label: first time it opens the next stage, after that it updates it. */
-function forwardLabel(stage: Stage, hasNext: boolean): string {
+function forwardLabel(stage: Mode, hasNext: boolean): string {
   if (stage === "plan") return hasNext ? "Send revision to build" : "Build this plan";
   return hasNext ? "Ask for another review" : "Review this build";
 }
@@ -50,7 +50,7 @@ export function PipelineBar({
   const self = threads.find((t) => t.id === threadId);
   if (!self || self.parentThreadId) return null;
   const chain = pipelineOf(threads, threadId);
-  const stage = stageOf(self);
+  const stage = modeOf(self);
   const next = nextStage(stage);
   const prev = self.pipelineFrom ? threads.find((t) => t.id === self.pipelineFrom) : undefined;
   const hasNext = !!(next && chain[next]);
@@ -75,7 +75,7 @@ export function PipelineBar({
           : await rpc.call<{ threadId: string }>("pipeline.advance", {
               threadId,
               note: text.trim(),
-              harness: stage === "build" && !hasNext ? reviewHarness || undefined : undefined,
+              harness: stage === "implement" && !hasNext ? reviewHarness || undefined : undefined,
             });
       setForm(null);
       setText("");
@@ -91,7 +91,7 @@ export function PipelineBar({
   return (
     <nav className="pipeline" aria-label="Pipeline">
       <ol className="pl-stages">
-        {STAGES.map((s, i) => {
+        {STAGES.filter((s) => s !== "design" || chain.design).map((s, i) => {
           const t = chain[s];
           const busy = (t?.runningAgents ?? 0) > 0;
           return (
@@ -122,7 +122,7 @@ export function PipelineBar({
       <div className="pl-actions">
         {prev && (
           <button type="button" className="ghost sm" onClick={() => setForm(form === "back" ? null : "back")}>
-            ← Send back to {LABEL[stageOf(prev)].toLowerCase()}
+            ← Send back to {LABEL[modeOf(prev)].toLowerCase()}
           </button>
         )}
         {next && (
@@ -158,7 +158,7 @@ export function PipelineBar({
             }}
             placeholder={
               form === "back"
-                ? `What should the ${prev ? LABEL[stageOf(prev)].toLowerCase() : ""} change?`
+                ? `What should the ${prev ? LABEL[modeOf(prev)].toLowerCase() : ""} change?`
                 : "Anything to add for the next stage? (optional)"
             }
           />

@@ -68,8 +68,8 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 	}
 	note := strings.TrimSpace(p.Note)
 
-	switch st.Stage() {
-	case domain.StagePlan:
+	switch st.Mode() {
+	case contracts.ModePlan:
 		plan := strings.TrimSpace(st.Shared[planContextKey])
 		if plan == "" {
 			return nil, fmt.Errorf("%w: this thread has no plan yet; run a plan turn first", domain.ErrInvalidCommand)
@@ -79,7 +79,7 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 		}
 		return d.pipelineCreate(ctx, st, "Build: ", buildTurn(plan, note), nil)
 
-	case domain.StageBuild:
+	case contracts.ModeImplement:
 		if len(st.Messages) == 0 {
 			return nil, fmt.Errorf("%w: this thread has not built anything yet", domain.ErrInvalidCommand)
 		}
@@ -131,7 +131,7 @@ func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, 
 	if !prev.Exists {
 		return nil, fmt.Errorf("%w: the earlier stage %q was deleted", domain.ErrThreadNotFound, st.PipelineFrom)
 	}
-	return d.pipelineSend(ctx, st.PipelineFrom, returnTurn(st.Stage(), st.Title, text), false)
+	return d.pipelineSend(ctx, st.PipelineFrom, returnTurn(st.Mode(), st.Title, text), false)
 }
 
 // pipelineCreate opens the next stage after from and starts its first turn. A
@@ -239,9 +239,9 @@ func rereviewTurn(note string) string {
 }
 
 // returnTurn is what an earlier stage receives from a later one.
-func returnTurn(stage, title, text string) string {
-	switch stage {
-	case domain.StageReview:
+func returnTurn(mode contracts.ThreadMode, title, text string) string {
+	switch mode {
+	case contracts.ModeReview:
 		return fmt.Sprintf("The review %q sent this back to the build. Fix it in this checkout, then say what you changed:\n\n%s", title, text)
 	default:
 		return fmt.Sprintf("The build %q sent this back to the plan. Revise the plan to account for it:\n\n%s", title, text)

@@ -297,7 +297,7 @@ export type ThreadSummary = {
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
-  stage?: "plan" | "build" | "review";
+  mode?: "design" | "plan" | "implement" | "review";
   /** Who started this thread; absent (older threads) means user. */
   owner?: "user" | "orchestrator";
   updatedAt?: string;

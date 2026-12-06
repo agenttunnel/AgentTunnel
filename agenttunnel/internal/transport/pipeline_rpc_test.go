@@ -87,8 +87,8 @@ func TestPipelinePlanAdvancesToOneBuild(t *testing.T) {
 		t.Fatalf("first advance = %+v, want a new build", out)
 	}
 	st := f.received(build, "1. Add the cache.")
-	if st.PipelineFrom != plan || st.Stage() != domain.StageBuild || st.Title != "Build: Cache the index" {
-		t.Fatalf("build = from %q stage %q title %q", st.PipelineFrom, st.Stage(), st.Title)
+	if st.PipelineFrom != plan || st.Mode() != contracts.ModeImplement || st.Title != "Build: Cache the index" {
+		t.Fatalf("build = from %q mode %q title %q", st.PipelineFrom, st.Mode(), st.Title)
 	}
 	if !strings.Contains(st.Messages[0].Text, "keep it small") {
 		t.Fatalf("the note did not travel: %q", st.Messages[0].Text)
