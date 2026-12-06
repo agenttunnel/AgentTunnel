@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"log"
+	"net/http"
 	"sync/atomic"
 
+	"github.com/coder/websocket"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -37,15 +42,69 @@ const (
 //
 //   - overlayAttached: a normal app. It may have a main window, and the shell
 //     registers the shortcut only if the daemon could not.
-//   - overlaySpawned: `agenttunnel-desktop --overlay`, started by atd for one
-//     press. There is no main window; the panel is shown at once and the app
-//     quits when it closes.
+//   - overlaySpawned: `agenttunnel-desktop --overlay`, started by an older atd
+//     for one press. There is no main window; the panel is shown at once and
+//     the app quits when it closes.
+//   - overlayResident: `agenttunnel-desktop --launcher`, started by atd once it
+//     holds the shortcut. There is no main window; the panel starts hidden,
+//     each press only shows it, and the app quits when atd closes its stdin.
 type overlayMode int
 
 const (
 	overlayAttached overlayMode = iota
 	overlaySpawned
+	overlayResident
 )
+
+// activationPolicy keeps the resident launcher out of the Dock and Cmd+Tab.
+func activationPolicy(mode overlayMode) application.ActivationPolicy {
+	if mode == overlayResident {
+		return application.ActivationPolicyAccessory
+	}
+	return application.ActivationPolicyRegular
+}
+
+// listenForPresses is the resident launcher's own connection to atd. It says
+// hello as the launcher, so the daemon routes every press here, and shows the
+// panel from Go: WebKit suspends the page of a window that is not on screen,
+// so the page could not pass a press on. Showing the panel wakes the page,
+// which refreshes on at:overlay-shown. The connection ends only with atd, and
+// so does this process (quitOnEOF).
+func listenForPresses(conn shellConn, o *overlay) {
+	ctx := context.Background()
+	ws, _, err := websocket.Dial(ctx, conn.wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + conn.token}},
+	})
+	if err != nil {
+		log.Printf("agenttunnel-desktop: launcher: %v", err)
+		return
+	}
+	defer ws.CloseNow()
+	hello := []byte(`{"id":"hello","method":"client.hello","params":{"launcher":true}}`)
+	if err := ws.Write(ctx, websocket.MessageText, hello); err != nil {
+		log.Printf("agenttunnel-desktop: launcher hello: %v", err)
+		return
+	}
+	for {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var frame struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(data, &frame) == nil && frame.Method == "app.launcher" {
+			o.toggle()
+		}
+	}
+}
+
+// quitOnEOF calls quit once r ends. The resident launcher reads the stdin pipe
+// atd holds and never writes, so EOF means its daemon is gone.
+func quitOnEOF(r io.Reader, quit func()) {
+	_, _ = io.Copy(io.Discard, r)
+	quit()
+}
 
 // overlay is the launcher panel and its wiring.
 type overlay struct {
@@ -54,9 +113,8 @@ type overlay struct {
 	app    *application.App
 	shown  func()
 	hidden func()
-	// lastWindow says this panel is the process's only window: dismissing it
-	// must end the process, or an attached shell would linger with no window and
-	// no way to reopen one (a host-mode app can reopen the main window).
+	// lastWindow says dismissing this panel ends the process: a one-press
+	// spawned panel has nothing left to do. The resident launcher hides and waits.
 	lastWindow bool
 }
 
@@ -101,7 +159,7 @@ func installOverlay(app *application.App, main *application.WebviewWindow, mode 
 		Windows: application.WindowsWindow{HiddenOnTaskbar: true},
 	})
 
-	o := &overlay{win: win, mode: mode, app: app, lastWindow: main == nil}
+	o := &overlay{win: win, mode: mode, app: app, lastWindow: mode == overlaySpawned}
 	o.shown = func() {
 		win.Center()
 		win.Show()

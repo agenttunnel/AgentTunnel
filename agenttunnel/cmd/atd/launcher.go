@@ -1,85 +1,79 @@
 package main
 
 import (
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/transport"
 )
 
-// launchOverlay answers a press of the system-wide launcher shortcut. An
-// attached desktop shell shows its own panel; with no shell connected the app
-// is started for this press alone (--overlay), so the shortcut works with the
-// desktop app not running.
-//
-// The shell check is re-run after a short delay: a panel started a moment ago
-// (or a window still connecting) is not yet registered, and spawning a second
-// app for the next press would show two panels.
+// launchOverlay answers a press of the system-wide launcher shortcut. The
+// resident launcher shows its panel at once; with it not attached, an open
+// desktop app shows its own. With neither, the server holds the press and the
+// launcher (started now if it is not already starting) shows it on hello.
 func launchOverlay(srv *transport.Server) {
-	log.Printf("atd: launcher shortcut pressed, shell attached=%v", srv.HasShell())
-	if srv.HasShell() {
-		srv.NotifyAll("app.launcher", nil)
+	if srv.ShowLauncher() {
 		return
 	}
-	// Claim the burst before the async check so a held key spawns at most one.
-	overlayStartMu.Lock()
-	recent := time.Since(overlayLastStart) < overlayStartDelay
-	if !recent {
-		overlayLastStart = time.Now()
-	}
-	overlayStartMu.Unlock()
-	if recent {
-		return
-	}
-	go func() {
-		// A window that is still connecting answers now; give it the moment it
-		// needs instead of racing it.
-		time.Sleep(overlayProbeDelay)
-		if srv.HasShell() {
-			srv.NotifyAll("app.launcher", nil)
-			return
-		}
-		startDesktopOverlay()
-	}()
+	log.Printf("atd: launcher shortcut pressed with no launcher attached; starting one")
+	startLauncher()
 }
 
-// overlayProbeDelay is how long a press waits for an already-starting shell to
-// show up as a client before treating the press as "no shell attached".
-const overlayProbeDelay = 300 * time.Millisecond
-
-// The spawn is debounced: holding the key down fires repeatedly, and a press
-// while the app is still booting must not stack a second process.
+// The resident launcher this daemon started, if it is still running. stdin is
+// the write end of its stdin pipe: atd never writes to it, and holding it is
+// what keeps the launcher alive (see startLauncher).
 var (
-	overlayStartMu    sync.Mutex
-	overlayLastStart  time.Time
-	overlayStartDelay = 2 * time.Second
+	launcherMu    sync.Mutex
+	launcherCmd   *exec.Cmd
+	launcherStdin io.WriteCloser
 )
 
-// startDesktopOverlay starts `agenttunnel-desktop --overlay` beside this
-// binary. The app attaches to this daemon through discovery and shows only the
-// launcher panel, quitting when the panel closes.
-func startDesktopOverlay() {
+// startLauncher starts `agenttunnel-desktop --launcher` beside this binary
+// unless the one it started is still running, so a held key or a press during
+// boot never stacks a second app. The launcher attaches to this daemon through
+// discovery, keeps its panel built and hidden, and shows it on each app.launcher
+// push, so a press costs a window show instead of an app start.
+//
+// Its stdin is a pipe this process holds open and never writes. The launcher
+// quits on EOF, which the kernel delivers whenever this daemon exits, however
+// it exits, so a restarted daemon never meets its predecessor's panel.
+func startLauncher() {
+	launcherMu.Lock()
+	defer launcherMu.Unlock()
+	if launcherCmd != nil {
+		return
+	}
 	bin, err := desktopBinary()
 	if err != nil {
 		log.Printf("atd: launcher: no desktop app to start: %v", err)
 		return
 	}
-	cmd := exec.Command(bin, "--overlay")
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
+	cmd := exec.Command(bin, "--launcher")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		log.Printf("atd: launcher: %v", err)
+		return
+	}
 	detachPlatform(cmd)
 	if err := cmd.Start(); err != nil {
 		log.Printf("atd: launcher: start %s: %v", bin, err)
 		return
 	}
-	log.Printf("atd: launcher started %s --overlay (pid %d)", bin, cmd.Process.Pid)
-	// The app outlives this call; reap it so it is never a zombie.
-	go func() { _ = cmd.Wait() }()
+	log.Printf("atd: launcher started %s --launcher (pid %d)", bin, cmd.Process.Pid)
+	launcherCmd, launcherStdin = cmd, stdin
+	go func() {
+		err := cmd.Wait()
+		log.Printf("atd: launcher (pid %d) exited: %v", cmd.Process.Pid, err)
+		launcherMu.Lock()
+		if launcherCmd == cmd {
+			launcherCmd, launcherStdin = nil, nil
+		}
+		launcherMu.Unlock()
+	}()
 }
 
 // desktopBinary locates the desktop app: AT_DESKTOP is the explicit override (a

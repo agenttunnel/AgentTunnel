@@ -56,6 +56,12 @@ type Server struct {
 	// shortcut. It is set once at startup and read by app.info, so a shell knows
 	// whether it must bind the chord itself.
 	holdsLauncher atomic.Bool
+
+	// launcherPending is a launcher press that found no client to show it. The
+	// resident launcher atd starts shows it the moment it says hello. Guarded by
+	// launcherMu, which is taken before connMu.
+	launcherMu      sync.Mutex
+	launcherPending bool
 }
 
 // SetHoldsLauncher records that this daemon owns the launcher shortcut.
@@ -798,17 +804,37 @@ func (s *Server) handleAppOpen(c *conn, req Request) {
 	c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
 }
 
-// HasShell reports whether a desktop shell is attached, i.e. whether a press of
-// the launcher shortcut can be answered in place instead of starting the app.
-func (s *Server) HasShell() bool {
+// ShowLauncher asks a client to show the launcher panel and reports whether
+// one was asked. The resident launcher (client.hello with launcher) answers
+// alone when it is attached, so an open desktop app does not show a second
+// panel. Without it, every desktop shell is asked and each shows its own panel.
+// With no shell at all, the request waits for the next launcher to say hello.
+func (s *Server) ShowLauncher() bool {
+	s.launcherMu.Lock()
+	defer s.launcherMu.Unlock()
+	var launcher *conn
+	var shells []*conn
 	s.connMu.Lock()
-	defer s.connMu.Unlock()
 	for c := range s.conns {
-		if c.shell {
-			return true
+		if c.launcher {
+			launcher = c
+		} else if c.shell {
+			shells = append(shells, c)
 		}
 	}
-	return false
+	s.connMu.Unlock()
+	if launcher != nil {
+		shells = []*conn{launcher}
+	}
+	if len(shells) == 0 {
+		s.launcherPending = true
+		return false
+	}
+	s.launcherPending = false
+	for _, c := range shells {
+		c.send(Response{Method: "app.launcher"})
+	}
+	return true
 }
 
 // conn is one JSON-RPC client: a /ws socket, or a Session whose frames arrive
@@ -821,8 +847,11 @@ type conn struct {
 	srv    *Server
 
 	// shell marks a desktop client (client.hello), so a launcher press can be
-	// routed to it instead of starting a new app process.
-	shell bool
+	// routed to it instead of starting a new app process. launcher marks the
+	// resident launcher, which takes presses ahead of every other shell. Both
+	// are guarded by Server.connMu.
+	shell    bool
+	launcher bool
 
 	writeMu sync.Mutex
 	subMu   sync.Mutex
@@ -877,11 +906,26 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 		// A desktop shell announces itself so the daemon can route the launcher
 		// shortcut to its panel instead of starting an app process.
 		var p struct {
-			Shell bool `json:"shell"`
+			Shell    bool `json:"shell"`
+			Launcher bool `json:"launcher"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		c.shell = c.shell || p.Shell
+		srv := c.srv
+		srv.launcherMu.Lock()
+		srv.connMu.Lock()
+		c.shell = c.shell || p.Shell || p.Launcher
+		c.launcher = c.launcher || p.Launcher
+		srv.connMu.Unlock()
+		// A press that arrived while the launcher was still starting.
+		show := p.Launcher && srv.launcherPending
+		if show {
+			srv.launcherPending = false
+		}
+		srv.launcherMu.Unlock()
 		c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
+		if show {
+			c.send(Response{Method: "app.launcher"})
+		}
 		return
 	}
 	if req.Method == "daemon.shutdown" {
