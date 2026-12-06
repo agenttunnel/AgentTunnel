@@ -350,6 +350,48 @@ func TestSoloTurnEmptyOutputFails(t *testing.T) {
 	}
 }
 
+// TestSoloReplyKeepsHarnessStderrOut: the turn-cap warning Command Code prints
+// on stderr must not become the solo agent's message. The reply is the answer
+// the harness wrote before it hit the cap, and the witness line reaches the
+// activity log instead of the transcript.
+func TestSoloReplyKeepsHarnessStderrOut(t *testing.T) {
+	r, eng, ctx := newHarness(t, `printf 'Warning: Reached maximum conversation turns (100). The response may be incomplete.\n' >&2
+printf '{"type":"text","text":"Now add the textarea."}\n'`)
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode})
+	beginTurn(t, eng, ctx, "turn", "finish the panel")
+
+	if err := New(r).RunTurn(ctx, "t1", "finish the panel"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+
+	state, err := eng.State(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	for _, m := range state.Messages {
+		if m.Author == "solo" {
+			replies = append(replies, m.Text)
+		}
+	}
+	if len(replies) != 1 || replies[0] != "Now add the textarea." {
+		t.Fatalf("solo replies = %q, want only the answer", replies)
+	}
+
+	logged := false
+	for _, e := range r.Logs().Entries("t1") {
+		if strings.Contains(e.Text, "Reached maximum conversation turns") {
+			if e.Kind != contracts.LogRaw {
+				t.Fatalf("warning logged as %q, want raw", e.Kind)
+			}
+			logged = true
+		}
+	}
+	if !logged {
+		t.Fatal("the harness diagnostic was dropped from the activity log")
+	}
+}
+
 // TestOrchestratorModeUnaffected is the regression guard on the RunTurn
 // branch: a thread without a solo runtime still runs the full orchestrator
 // prompt.

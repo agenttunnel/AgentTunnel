@@ -1024,6 +1024,12 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 // already in them). A tool call ends the block: the text after it is a new
 // block (Claude sends each one whole) and starts a new paragraph instead of
 // running into the last sentence.
+//
+// A harness's stderr is a diagnostic — a warning, a progress note — and never
+// the agent's answer, so it is logged but kept out of the reply. Folding it in
+// put the CLI's words in the agent's mouth: a Command Code turn cap reads as
+// "Warning: Reached maximum conversation turns…" followed by the reply it cut
+// off, as if the agent had said both.
 type replyText struct {
 	parts []string
 	gap   bool
@@ -1031,6 +1037,8 @@ type replyText struct {
 
 func (t *replyText) add(ev providers.Event) {
 	switch {
+	case ev.Stderr:
+		return
 	case ev.Kind == contracts.LogTool:
 		t.toolCall()
 	case ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "":
@@ -1620,6 +1628,11 @@ func (r *Runner) publishAgentOutput(threadID contracts.ThreadID, out contracts.A
 
 // recordEvent logs one adapter event and streams it, keeping its structured
 // tool call on both.
+//
+// A stderr line is a diagnostic from the harness, not the agent's prose: it is
+// logged as raw so no client renders it as the reply being written. Command
+// Code prints its turn-cap warning there, and as "text" it showed up above the
+// cut-off answer as if the agent had said it.
 func (r *Runner) recordEvent(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, ev providers.Event) {
 	if ev.Model != "" {
 		r.recordModel(ctx, threadID, agent, ev.Model)
@@ -1627,8 +1640,12 @@ func (r *Runner) recordEvent(ctx context.Context, threadID contracts.ThreadID, a
 	if ev.Kind == "" {
 		return
 	}
-	_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: agent, Kind: ev.Kind, Text: ev.Text, Tool: ev.Tool, At: r.clock()})
-	r.publishAgentOutput(threadID, contracts.AgentOutput{AgentID: agent, Kind: ev.Kind, Text: ev.Text, Tool: ev.Tool})
+	kind := ev.Kind
+	if ev.Stderr && kind == contracts.LogText {
+		kind = contracts.LogRaw
+	}
+	_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: agent, Kind: kind, Text: ev.Text, Tool: ev.Tool, At: r.clock()})
+	r.publishAgentOutput(threadID, contracts.AgentOutput{AgentID: agent, Kind: kind, Text: ev.Text, Tool: ev.Tool})
 }
 
 // toolEnv is the environment that lets an agent call back through `atd tool`.
