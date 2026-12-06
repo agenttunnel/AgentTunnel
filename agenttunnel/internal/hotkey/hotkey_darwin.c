@@ -51,9 +51,15 @@ int hotkey_unregister(EventHotKeyRef ref) {
 	return (int)UnregisterEventHotKey(ref);
 }
 
-void hotkey_pump(double seconds, int *result) {
-	// 1 == kCFRunLoopRunFinished: the run loop had no sources and returned at
-	// once. On the main thread with a hot key bound that should not happen, so
-	// the Go side treats it as a broken binding rather than a busy spin.
-	*result = (int)CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+void hotkey_pump(double seconds) {
+	// A bare CFRunLoopRunInMode only queues kEventHotKeyPressed: Carbon events
+	// reach InstallApplicationEventHandler's handler only once something pulls
+	// them off the queue and dispatches them. RunApplicationEventLoop did that
+	// and is gone on 64-bit, so do it by hand. ReceiveNextEvent blocks for at
+	// most seconds, so the loop idles instead of spinning.
+	EventRef event;
+	if (ReceiveNextEvent(0, NULL, seconds, true, &event) == noErr) {
+		SendEventToEventTarget(event, GetEventDispatcherTarget());
+		ReleaseEvent(event);
+	}
 }
