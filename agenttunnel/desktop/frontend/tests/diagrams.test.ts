@@ -1,7 +1,7 @@
 // A plan's diagrams are its mermaid fences; edits rewrite them in place.
 // Run with: npm test (bun test tests, no extra dependencies).
 import { expect, test } from "bun:test";
-import { addDiagram, diagramsOf, replaceDiagram } from "../src/lib/planDiagrams";
+import { addDiagram, diagramsOf, replaceDiagram } from "../src/lib/diagrams";
 
 const plan = [
   "# Cache the index",
