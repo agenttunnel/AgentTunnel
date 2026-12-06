@@ -161,3 +161,80 @@ func TestPipelineBuildAdvancesToReviewOfItsCheckout(t *testing.T) {
 		t.Fatalf("return from a thread outside a pipeline: err = %v", err)
 	}
 }
+
+// setDesign gives a thread its designer and the design the designer returned.
+func (f *wtFixture) setDesign(id contracts.ThreadID, design string) {
+	f.mustCall("thread.setDesign", map[string]any{"threadId": id, "harness": "opencode"})
+	if err := f.eng.Dispatch(f.ctx, contracts.Command{
+		ID: f.disp.nextID(), Type: contracts.CmdSharedContextSet, ThreadID: id,
+		SharedContext: &contracts.SharedContextSet{Key: designContextKey, Value: design, AuthorID: "design"},
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// design.save only edits a design thread; a build cannot take one.
+func TestDesignSaveRefusedOnImplementThread(t *testing.T) {
+	f, _ := newReviewFixture(t)
+	build := f.createThread("Cache", false)
+	if _, err := f.call("design.save", map[string]any{"threadId": build, "design": "x"}); err == nil || !strings.Contains(err.Error(), "not a design thread") {
+		t.Fatalf("design.save on an implement thread: err = %v", err)
+	}
+}
+
+// A hand edit to the design lands as the user's, and the next handoff carries it.
+func TestDesignHandEditLands(t *testing.T) {
+	f, _ := newReviewFixture(t)
+	design := f.createThread("Queue", false)
+	f.setDesign(design, "# Queue\n```mermaid\nflowchart LR\n  api --> q\n```")
+
+	edited := "# Queue\n```mermaid\nflowchart LR\n  api --> worker\n```"
+	f.mustCall("design.save", map[string]any{"threadId": design, "design": edited})
+	if got := f.state(design); got.Shared[designContextKey] != edited || got.SharedAuthors[designContextKey] != planEditor {
+		t.Fatalf("saved design = %q by %q", got.Shared[designContextKey], got.SharedAuthors[designContextKey])
+	}
+}
+
+// A design hands off to a plan by default, and to an implement when asked. Each
+// new thread's first message carries the design.
+func TestDesignAdvancesToPlanOrImplement(t *testing.T) {
+	f, _ := newReviewFixture(t)
+	f.withTurns()
+
+	if _, err := f.call("pipeline.advance", map[string]any{"threadId": f.createThread("Empty", false)}); err == nil {
+		t.Fatal("advance on a thread with no mode to advance from")
+	}
+
+	planDesign := f.createThread("Queue", false)
+	f.setDesign(planDesign, "# Queue\n```mermaid\nflowchart LR\n  api --> worker\n```")
+	out := f.mustCall("pipeline.advance", map[string]any{"threadId": planDesign}).(map[string]any)
+	plan := out["threadId"].(contracts.ThreadID)
+	st := f.received(plan, "api --> worker")
+	if st.PipelineFrom != planDesign || st.Mode() != contracts.ModePlan || st.Title != "Plan: Queue" {
+		t.Fatalf("plan = from %q mode %q title %q", st.PipelineFrom, st.Mode(), st.Title)
+	}
+
+	implDesign := f.createThread("Cache", false)
+	f.setDesign(implDesign, "# Cache\n```mermaid\nflowchart LR\n  api --> cache\n```")
+	out = f.mustCall("pipeline.advance", map[string]any{"threadId": implDesign, "mode": "implement"}).(map[string]any)
+	build := out["threadId"].(contracts.ThreadID)
+	st = f.received(build, "api --> cache")
+	if st.PipelineFrom != implDesign || st.Mode() != contracts.ModeImplement || st.Title != "Implement: Cache" {
+		t.Fatalf("implement = from %q mode %q title %q", st.PipelineFrom, st.Mode(), st.Title)
+	}
+}
+
+// Once a design has opened a plan, advancing it to implement is refused and
+// names the plan as the place to go on.
+func TestDesignAdvanceRefusesTheOtherMode(t *testing.T) {
+	f, _ := newReviewFixture(t)
+	f.withTurns()
+	design := f.createThread("Queue", false)
+	f.setDesign(design, "# Queue\n```mermaid\nflowchart LR\n  api --> worker\n```")
+	f.mustCall("pipeline.advance", map[string]any{"threadId": design})
+
+	_, err := f.call("pipeline.advance", map[string]any{"threadId": design, "mode": "implement"})
+	if err == nil || !strings.Contains(err.Error(), "plan") {
+		t.Fatalf("implement after a plan: err = %v, want a refusal naming the plan", err)
+	}
+}

@@ -418,6 +418,8 @@ type ThreadSummary struct {
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
 	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
+	// DesignRuntime is the thread's designer; nil means not a design thread.
+	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
 
 	// Staleness is derived: a thread with running agents never goes stale.
 	RunningAgents     int  `json:"runningAgents"`
@@ -527,6 +529,14 @@ type (
 	setPlanParams struct {
 		ThreadID contracts.ThreadID      `json:"threadId"`
 		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	// setDesignParams sets or clears a thread's design runtime, flat like
+	// setSoloParams. An empty Harness clears it.
+	setDesignParams struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Harness  contracts.Harness  `json:"harness,omitempty"`
+		Model    string             `json:"model,omitempty"`
+		Variant  string             `json:"variant,omitempty"`
 	}
 	// setInterviewParams turns a solo thread's PR interview on or off.
 	setInterviewParams struct {
@@ -1278,7 +1288,8 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
-					Waiting: st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
+					DesignRuntime: st.DesignRuntime,
+					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
 					LastSeenAt: st.LastSeenAt, Unseen: unseen,
 					PendingQuestions: pendingQuestions(st),
@@ -1928,6 +1939,21 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setDesign":
+		var p setDesignParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdDesignRuntimeSet, ThreadID: p.ThreadID,
+			DesignRuntime: &contracts.DesignRuntimeSet{
+				Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
+			},
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setPlan":
 		var p setPlanParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2233,6 +2259,16 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.planSave(ctx, p.ThreadID, p.Plan)
+
+	case "design.save":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Design   string             `json:"design"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.designSave(ctx, p.ThreadID, p.Design)
 
 	case "pipeline.return":
 		var p struct {

@@ -28,6 +28,8 @@ type pipelineParams struct {
 	// and orchestrator roles.
 	Harness contracts.Harness `json:"harness,omitempty"`
 	Model   string            `json:"model,omitempty"`
+	// Mode is where a design hands off: plan or implement. Empty means plan.
+	Mode contracts.ThreadMode `json:"mode,omitempty"`
 }
 
 // pipelineNext is the newest live thread that carries on from id, or "".
@@ -69,6 +71,9 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 	note := strings.TrimSpace(p.Note)
 
 	switch st.Mode() {
+	case contracts.ModeDesign:
+		return d.designAdvance(ctx, st, next, p, note)
+
 	case contracts.ModePlan:
 		plan := strings.TrimSpace(st.Shared[planContextKey])
 		if plan == "" {
@@ -108,6 +113,81 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 	}
 }
 
+// designAdvance hands a design to a plan or an implement, whichever p.Mode names
+// (plan by default). An existing handoff of the same mode gets the design as a
+// new turn; one of the other mode blocks the advance, since its thread is the
+// design's next stage now.
+func (d *Dispatcher) designAdvance(ctx context.Context, st *domain.ThreadState, next contracts.ThreadID, p pipelineParams, note string) (any, error) {
+	design := strings.TrimSpace(st.Shared[designContextKey])
+	if design == "" {
+		return nil, fmt.Errorf("%w: this thread has no design yet; run a design turn first", domain.ErrInvalidCommand)
+	}
+	target := p.Mode
+	if target == "" {
+		target = contracts.ModePlan
+	}
+	if target != contracts.ModePlan && target != contracts.ModeImplement {
+		return nil, fmt.Errorf("%w: a design hands off to a plan or an implement, not %q", domain.ErrInvalidCommand, target)
+	}
+	if next != "" {
+		nst, err := d.engine.State(ctx, next)
+		if err != nil {
+			return nil, err
+		}
+		if nst.Mode() != target {
+			return nil, fmt.Errorf("%w: this design already opened %q as a %s thread; advance that thread to %s instead",
+				domain.ErrInvalidCommand, nst.Title, nst.Mode(), nst.Mode())
+		}
+		return d.pipelineSend(ctx, next, designTurn(target, design, note), false)
+	}
+	if target == contracts.ModeImplement {
+		return d.pipelineCreate(ctx, st, "Implement: ", designTurn(target, design, note), nil)
+	}
+	return d.pipelinePlanCreate(ctx, st, designTurn(target, design, note))
+}
+
+// designContextKey is the shared-context key a design thread keeps its design under.
+const designContextKey = "design"
+
+// designTurn is what a handoff from a design sends to its next stage.
+func designTurn(target contracts.ThreadMode, design, note string) string {
+	var b strings.Builder
+	if target == contracts.ModeImplement {
+		b.WriteString("Implement this design. It was agreed on a design thread; its diagrams describe the intended architecture. Build it, verify your work, and report what you changed. Where the code disagrees with the design, follow the code and say so.\n\n")
+	} else {
+		b.WriteString("Turn this design into a plan. It was agreed on a design thread; its diagrams describe the intended architecture. Keep the diagrams in the plan.\n\n")
+	}
+	b.WriteString(design)
+	withNote(&b, note)
+	return b.String()
+}
+
+// designSave replaces a design thread's design with the user's edit, typically
+// a diagram redrawn on the canvas. It is refused while the designer runs, since
+// that turn would overwrite the edit.
+func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, design string) (any, error) {
+	st, err := d.engine.State(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Exists || !st.Designing() {
+		return nil, fmt.Errorf("%w: thread %q is not a design thread", domain.ErrInvalidCommand, id)
+	}
+	if strings.TrimSpace(design) == "" {
+		return nil, errors.New("design is required")
+	}
+	if d.threadRunning(id) {
+		return nil, fmt.Errorf("%w: the designer is revising this design; edit it when the turn ends", domain.ErrInvalidCommand)
+	}
+	if err := d.engine.Dispatch(ctx, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdSharedContextSet, ThreadID: id,
+		SharedContext: &contracts.SharedContextSet{Key: designContextKey, Value: design, AuthorID: planEditor},
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
 // pipelineReturn sends text back to the stage before: a review's finding to the
 // build that made the branch, or a build's question to the plan it follows.
 func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, text string) (any, error) {
@@ -138,16 +218,8 @@ func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, 
 // review (solo set) shares the build's checkout the way a subthread shares its
 // parent's; a build gets its own worktree on its first turn, like any thread.
 func (d *Dispatcher) pipelineCreate(ctx context.Context, from *domain.ThreadState, prefix, text string, solo *contracts.LeadRuntime) (any, error) {
-	child := d.newThreadID()
-	create := contracts.Command{
-		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
-		Title: prefix + from.Title, ProjectID: from.ProjectID, PipelineFrom: from.ID,
-		Owner: contracts.ThreadOwnerUser,
-	}
-	if solo != nil {
-		create.Worktree = inheritWorktree(from.Worktree)
-	}
-	if err := d.engine.Dispatch(ctx, create); err != nil {
+	child, err := d.createStage(ctx, from, prefix, solo != nil)
+	if err != nil {
 		return nil, err
 	}
 	if solo != nil {
@@ -162,6 +234,40 @@ func (d *Dispatcher) pipelineCreate(ctx context.Context, from *domain.ThreadStat
 		}
 	}
 	return d.pipelineSend(ctx, child, text, true)
+}
+
+// pipelinePlanCreate opens a plan thread after a design. The designer's runtime
+// drafts the plan, so the plan panel is that single runtime.
+func (d *Dispatcher) pipelinePlanCreate(ctx context.Context, from *domain.ThreadState, text string) (any, error) {
+	child, err := d.createStage(ctx, from, "Plan: ", false)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.engine.Dispatch(ctx, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdPlanRuntimeSet, ThreadID: child,
+		PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: []contracts.LeadRuntime{*from.DesignRuntime}},
+	}); err != nil {
+		return nil, err
+	}
+	return d.pipelineSend(ctx, child, text, true)
+}
+
+// createStage dispatches the thread a pipeline stage opens after from. Only a
+// stage that shares from's checkout (a solo review) inherits its worktree.
+func (d *Dispatcher) createStage(ctx context.Context, from *domain.ThreadState, prefix string, sharesCheckout bool) (contracts.ThreadID, error) {
+	child := d.newThreadID()
+	create := contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
+		Title: prefix + from.Title, ProjectID: from.ProjectID, PipelineFrom: from.ID,
+		Owner: contracts.ThreadOwnerUser,
+	}
+	if sharesCheckout {
+		create.Worktree = inheritWorktree(from.Worktree)
+	}
+	if err := d.engine.Dispatch(ctx, create); err != nil {
+		return "", err
+	}
+	return child, nil
 }
 
 // pipelineSend runs text as a new turn on target, or steers the turn already
