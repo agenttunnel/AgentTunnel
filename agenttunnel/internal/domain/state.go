@@ -127,6 +127,10 @@ type ThreadState struct {
 	// never change the repository. One entry is a solo plan, several a
 	// multi-model plan. Empty means not a plan thread. Read through Planning.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
+	// DesignRuntime is the thread's design runtime: one designer that answers
+	// with mermaid and never changes the repository. Nil means not a design
+	// thread. Read through Designing.
+	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
 	// Interview marks a solo thread as a PR interview: the agent speaks as the
 	// pull request the thread's branch makes against the default branch. Only a
 	// solo thread can hold it; clearing solo mode clears it.
@@ -296,6 +300,10 @@ func (s *ThreadState) Solo() bool { return s.SoloRuntime != nil }
 // and change nothing.
 func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
 
+// Designing reports whether the thread is a design thread: its turns draw
+// mermaid diagrams and change nothing.
+func (s *ThreadState) Designing() bool { return s.DesignRuntime != nil }
+
 // sharesWorktree reports whether the thread's checkout belongs to another
 // thread: a subthread's parent, or the build a pipeline review reads.
 func (s *ThreadState) sharesWorktree() bool {
@@ -303,10 +311,11 @@ func (s *ThreadState) sharesWorktree() bool {
 }
 
 // Mode is what the thread is for, read from its runtimes, so a thread that
-// switches plan mode off moves to implement with it. The design case goes
-// ahead of Planning() when design mode lands.
+// switches plan or design mode off moves to implement with it.
 func (s *ThreadState) Mode() contracts.ThreadMode {
 	switch {
+	case s.Designing():
+		return contracts.ModeDesign
 	case s.Planning():
 		return contracts.ModePlan
 	case s.Interview:
@@ -417,6 +426,10 @@ func (s *ThreadState) Clone() *ThreadState {
 		c.SoloRuntime = &rt
 	}
 	c.PlanRuntimes = append([]contracts.LeadRuntime(nil), s.PlanRuntimes...)
+	if s.DesignRuntime != nil {
+		rt := *s.DesignRuntime
+		c.DesignRuntime = &rt
+	}
 	c.RoleRuntimes = make(map[string]contracts.LeadRuntime, len(s.RoleRuntimes))
 	for k, v := range s.RoleRuntimes {
 		c.RoleRuntimes[k] = v
