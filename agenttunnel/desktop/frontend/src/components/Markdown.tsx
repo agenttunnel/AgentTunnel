@@ -51,22 +51,30 @@ let mermaidSeq = 0;
 // Streamed text re-renders the block on every chunk; wait for a pause before drawing.
 const MERMAID_SETTLE_MS = 250;
 
+// mermaid keeps one global theme: initialize and render must run as a pair, so
+// renders queue behind each other. An export pinned to the light theme cannot then
+// swap a diagram's theme mid-render, and an on-screen render cannot swap the export's.
+let mermaidQueue: Promise<unknown> = Promise.resolve();
+
 /**
  * renderMermaid draws one mermaid source to SVG in strict mode, which sanitizes the
  * output. The theme follows the app unless a caller pins one (an export pins the
  * light theme so its drawings read on a white page).
  */
-export async function renderMermaid(source: string, theme?: "default" | "dark"): Promise<string> {
-  const mermaid = await loadMermaid();
-  // solarized-light is the only light theme; every other one is dark.
-  const light = document.documentElement.dataset.theme === "solarized-light";
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    theme: theme ?? (light ? "default" : "dark"),
+export function renderMermaid(source: string, theme?: "default" | "dark"): Promise<string> {
+  const run = mermaidQueue.then(async () => {
+    const mermaid = await loadMermaid();
+    // solarized-light is the only light theme; every other one is dark.
+    const light = document.documentElement.dataset.theme === "solarized-light";
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: theme ?? (light ? "default" : "dark"),
+    });
+    return (await mermaid.render(`at-mermaid-${++mermaidSeq}`, source)).svg;
   });
-  const { svg } = await mermaid.render(`at-mermaid-${++mermaidSeq}`, source);
-  return svg;
+  mermaidQueue = run.catch(() => undefined);
+  return run;
 }
 
 /**

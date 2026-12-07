@@ -41,3 +41,30 @@ test("the in-app copy buttons do not leak into the document", async () => {
   expect(html).not.toContain("md-code-copy");
   expect(html).not.toContain("Copy");
 });
+
+test("the title skips '#' lines inside code fences", () => {
+  expect(designTitle("Intro\n\n```sh\n# install deps\n```\n", "Thread")).toBe("Thread");
+  expect(designTitle("```sh\n# install deps\n```\n\n# Real title\n", "Thread")).toBe("Real title");
+});
+
+test("an empty mermaid fence does not swallow the text after it", async () => {
+  const html = await exportDesignHtml(
+    "# Plan\n\n```mermaid\n```\n\nAfter the fence.\n\n```mermaid\nflowchart LR\n  a --> b\n```\n",
+    "Plan",
+  );
+  expect(html).toContain("After the fence.");
+  expect(html).toContain("<pre>flowchart LR\n  a --&gt; b</pre>");
+});
+
+test("a remote image becomes its alt text, so the file makes no network requests", async () => {
+  const html = await exportDesignHtml("![Login flow](https://example.com/p.png)\n", "Plan");
+  expect(html).not.toContain("<img");
+  expect(html).not.toMatch(/https?:\/\//);
+  expect(html).toContain("Login flow");
+});
+
+test("a code block keeps its language label and no button", async () => {
+  const html = await exportDesignHtml("```ts\nconst x = 1;\n```\n", "Plan");
+  expect(html).toContain('<span class="md-code-lang">ts</span>');
+  expect(html).not.toContain("<button");
+});

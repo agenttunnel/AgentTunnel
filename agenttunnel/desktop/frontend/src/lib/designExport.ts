@@ -1,14 +1,20 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown, renderMermaid } from "../components/Markdown";
+import { MERMAID_FENCE } from "./diagrams";
 
-// A ```mermaid fence at the start of a line, through its closing fence.
-const MERMAID_FENCE = /^```mermaid[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm;
-
-/** The plan's title: its first heading, else the thread's title. */
+/** The plan's title: its first heading outside a code fence, else the thread's title. */
 export function designTitle(plan: string, threadTitle: string): string {
-  const heading = /^#\s+(.+?)\s*$/m.exec(plan);
-  return heading?.[1] || threadTitle || "Design";
+  let fenced = false;
+  for (const line of plan.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+    } else if (!fenced) {
+      const heading = /^#\s+(.+?)\s*$/.exec(line);
+      if (heading) return heading[1];
+    }
+  }
+  return threadTitle || "Design";
 }
 
 /** A file name from the plan's title, e.g. "Cache the index" -> "cache-the-index.md". */
@@ -26,15 +32,15 @@ export function designFileName(plan: string, threadTitle: string, ext: "md" | "h
 
 /**
  * The plan as HTML: the app's own markdown renderer for the prose, and each
- * ```mermaid fence drawn to SVG and inlined. The file has no scripts, no external
- * requests, and a small fixed stylesheet on a white page.
+ * ```mermaid fence drawn to SVG and inlined. The file has no scripts, no remote
+ * images, and a small fixed stylesheet on a white page.
  */
 export async function exportDesignHtml(plan: string, title: string): Promise<string> {
   const parts: string[] = [];
   let last = 0;
   for (const match of plan.matchAll(MERMAID_FENCE)) {
     parts.push(markdownHtml(plan.slice(last, match.index)));
-    parts.push(await diagramHtml(match[1]));
+    parts.push(await diagramHtml(match[1].replace(/\n$/, "")));
     last = match.index + match[0].length;
   }
   parts.push(markdownHtml(plan.slice(last)));
@@ -59,11 +65,21 @@ export async function exportDesignHtml(plan: string, title: string): Promise<str
 function markdownHtml(text: string): string {
   if (!text.trim()) return "";
   const html = renderToStaticMarkup(createElement(Markdown, { text }));
-  // The app's controls are not part of a document: drop the copy buttons and
-  // turn the in-app file and heading links into plain text.
+  // The app's controls are not part of a document: drop the copy buttons (and
+  // the code header's other chrome) and turn the in-app file and heading links
+  // into plain text. A remote image would make the file load from the network,
+  // so each image becomes its alt text.
   return html
     .replace(/<button type="button" class="md-code-copy[\s\S]*?<\/button>/g, "")
-    .replace(/<button type="button" class="md-file-link"[^>]*>([\s\S]*?)<\/button>/g, "$1");
+    .replace(/<div class="md-code-head">([\s\S]*?)<\/div>/g, (_, inner: string) => {
+      const lang = /<span class="md-code-lang">[\s\S]*?<\/span>/.exec(inner)?.[0];
+      return lang ? `<div class="md-code-head">${lang}</div>` : "";
+    })
+    .replace(/<button type="button" class="md-file-link"[^>]*>([\s\S]*?)<\/button>/g, "$1")
+    .replace(/<img\b([^>]*)>/g, (_, attrs: string) => {
+      const alt = /\balt="([^"]*)"/.exec(attrs)?.[1];
+      return `<span class="image-alt">${alt || "image"}</span>`;
+    });
 }
 
 async function diagramHtml(source: string): Promise<string> {
@@ -92,6 +108,9 @@ pre code { padding: 0; background: none; }
 table { border-collapse: collapse; }
 th, td { padding: 6px 10px; border: 1px solid #d0d7de; text-align: left; vertical-align: top; }
 blockquote { margin: 0; padding-left: 16px; border-left: 3px solid #d0d7de; color: #57606a; }
+.md-code-head { padding: 4px 10px; border-bottom: 1px solid #d0d7de; }
+.md-code-lang { font: 11px/1.5 ui-monospace, Menlo, monospace; color: #57606a; }
+.image-alt { color: #57606a; font-style: italic; }
 .diagram { margin: 16px 0; overflow-x: auto; }
 .diagram svg { max-width: 100%; height: auto; }
 `;

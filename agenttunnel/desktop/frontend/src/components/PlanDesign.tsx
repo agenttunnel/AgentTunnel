@@ -3,6 +3,7 @@ import type { ThreadState } from "../App";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
 import { useEscapeClose } from "../lib/escape";
 import type { Rpc } from "../lib/rpc";
+import { DesignExport } from "./DesignExport";
 import { Markdown, MermaidDiagram } from "./Markdown";
 
 // Excalidraw is large: the canvas loads when a diagram is first drawn, not with the board.
@@ -35,31 +36,11 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
   const [view, setView] = useState<"board" | "document">("board");
   const [open, setOpen] = useState<Open>(null);
   const [saving, setSaving] = useState(false);
-  const [exporting, setExporting] = useState(false);
   // The diagram being drawn, with the plan it was read from: the save rewrites that plan.
   const [drawing, setDrawing] = useState<{ diagram: Diagram; plan: string } | null>(null);
   const edited = thread.sharedAuthors?.plan === "user";
 
   const persist = (next: string) => rpc.call("plan.save", { threadId: thread.id, plan: next });
-
-  // The export code (the HTML renderer and mermaid) loads on the first export.
-  const exportAs = async (format: "md" | "html") => {
-    setExporting(true);
-    try {
-      const { designFileName, designTitle, exportDesignHtml } = await import("../lib/designExport");
-      const { saveTextFile } = await import("../lib/saveFile");
-      const name = designFileName(plan, thread.title, format);
-      if (format === "md") {
-        await saveTextFile(name, plan, "text/markdown");
-      } else {
-        await saveTextFile(name, await exportDesignHtml(plan, designTitle(plan, thread.title)), "text/html");
-      }
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  };
 
   const save = async (next: string) => {
     setSaving(true);
@@ -118,15 +99,7 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
               </button>
             ))}
           </div>
-          <div className="design-export" role="group" aria-label="Export design">
-            <span>Export</span>
-            <button type="button" className="ghost sm" disabled={exporting} onClick={() => void exportAs("md")}>
-              Markdown
-            </button>
-            <button type="button" className="ghost sm" disabled={exporting} onClick={() => void exportAs("html")}>
-              HTML
-            </button>
-          </div>
+          <DesignExport text={plan} threadTitle={thread.title} onError={onError} />
         </div>
       </header>
       {working && <p className="design-note">The planner is revising the plan. Editing unlocks when it finishes.</p>}
