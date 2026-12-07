@@ -261,7 +261,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <>
             <RuntimePickers
               label="Solo"
-              thread={thread}
+              disabled={!thread}
               runtime={thread?.soloRuntime}
               setRuntime={setup.setSolo}
               refreshModels={setup.refreshModels}
@@ -280,7 +280,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <>
             <RuntimePickers
               label="Designer"
-              thread={thread}
+              disabled={!thread}
               runtime={thread?.designRuntime}
               setRuntime={setup.setDesign}
               refreshModels={setup.refreshModels}
