@@ -71,6 +71,7 @@ import { WorktreesPage } from "./components/WorktreesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
+import { FluidUIContext } from "./components/FluidFrame";
 import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
 import { docPathFromHref } from "./lib/markdownLinks";
 import {
@@ -388,6 +389,8 @@ export type SettingsView = {
   /** Union across harnesses, kept for older readers. Do not send it back. */
   approvedModels: string[] | null;
   experimentalRoles: boolean;
+  /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
+  fluidUI?: boolean;
   roles: RoleConfigView[];
   /** Master orchestrator override; empty fields inherit the Orchestrator role. */
   lead?: LeadRuntimeView;
@@ -4664,6 +4667,7 @@ export default function App() {
 
   return (
     <DocLinkContext.Provider value={openChatDoc}>
+    <FluidUIContext.Provider value={!!settings?.fluidUI}>
     <div
       className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
       ref={shellRef}
@@ -5705,6 +5709,7 @@ export default function App() {
       {tourDialog}
       {helpSheet}
     </div>
+    </FluidUIContext.Provider>
     </DocLinkContext.Provider>
   );
 }

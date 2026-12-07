@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "../lib/clipboard";
+import { FluidFrame, FluidUIContext } from "./FluidFrame";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -88,7 +89,8 @@ export function MermaidDiagram({ source }: { source: string }) {
 
 /** A fenced block: language label and copy button over a scrolling body. The
  * label reads the fence's hint; unlabeled blocks show only the button. A
- * ```mermaid fence draws a diagram in the body instead of its source. */
+ * ```mermaid fence draws a diagram in the body instead of its source, and with
+ * the fluid UI on a ```fluid fence renders as a page (see FluidFrame). */
 function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
   const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
   const cls = code?.properties?.className;
@@ -96,6 +98,7 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
     .map(String)
     .find((c) => c.startsWith("language-"))
     ?.slice("language-".length);
+  const fluid = useContext(FluidUIContext) && lang === "fluid";
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -118,7 +121,13 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
           {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
         </button>
       </div>
-      {lang === "mermaid" ? <MermaidDiagram source={hastText(code).replace(/\n$/, "")} /> : <pre>{children}</pre>}
+      {lang === "mermaid" ? (
+        <MermaidDiagram source={hastText(code).replace(/\n$/, "")} />
+      ) : fluid ? (
+        <FluidFrame source={hastText(code)} />
+      ) : (
+        <pre>{children}</pre>
+      )}
     </div>
   );
 }

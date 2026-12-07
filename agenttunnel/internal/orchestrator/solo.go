@@ -104,6 +104,9 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if state.Interview {
 			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil)
 		}
+		if o.runner.fluidUI() {
+			prompt += "\n\n## Fluid UI\n" + fluidUIHelp
+		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.

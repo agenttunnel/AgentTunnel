@@ -954,6 +954,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
 		Wildcard:          o.runner.experimentalRoles(),
+		FluidUI:           o.runner.fluidUI(),
 		Role:              t.role,
 		UserMessage:       t.message,
 		History:           renderHistory(priorMessages(state, t.message)),

@@ -2506,6 +2506,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.ExperimentalRoles != nil {
 			d.settings.SetExperimentalRoles(*p.ExperimentalRoles)
 		}
+		if p.FluidUI != nil {
+			d.settings.SetFluidUI(*p.FluidUI)
+		}
 		return d.settingsView(), nil
 
 	case "context.inherited.get":
@@ -3277,6 +3280,8 @@ type SettingsView struct {
 	ConfigPath        string              `json:"configPath"`
 	StaleAfterMinutes int                 `json:"staleAfterMinutes"`
 	ExperimentalRoles bool                `json:"experimentalRoles"`
+	// FluidUI lets agents answer with HTML the desktop renders in the thread.
+	FluidUI bool `json:"fluidUI"`
 }
 
 type settingsPatch struct {
@@ -3306,6 +3311,7 @@ type settingsPatch struct {
 		Enabled bool   `json:"enabled"`
 	} `json:"roleEnabled"`
 	ExperimentalRoles *bool `json:"experimentalRoles"`
+	FluidUI           *bool `json:"fluidUI"`
 }
 
 func (d *Dispatcher) settingsView() SettingsView {
@@ -3316,6 +3322,7 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.ConfigPath = d.settings.Path()
 		view.StaleAfterMinutes = d.settings.StaleAfterMinutes()
 		view.ExperimentalRoles = d.settings.ExperimentalRoles()
+		view.FluidUI = d.settings.FluidUI()
 		for m := range d.settings.ApprovedModels() {
 			view.ApprovedModels = append(view.ApprovedModels, m)
 		}

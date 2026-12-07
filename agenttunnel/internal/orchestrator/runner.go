@@ -679,6 +679,9 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
+	if r.fluidUI() {
+		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent
+	}
 
 	env := r.toolEnv(threadID, t.AgentID)
 	env = append(env, "AT_ROLE="+string(t.Role), "AT_TASK="+t.Task)
@@ -1298,6 +1301,11 @@ func (r *Runner) roleUsable(id contracts.RoleID) bool {
 // experimentalRoles reports whether the user opted into experimental roles.
 func (r *Runner) experimentalRoles() bool {
 	return r.settings != nil && r.settings.ExperimentalRoles()
+}
+
+// fluidUI reports whether the user turned on the experimental fluid UI.
+func (r *Runner) fluidUI() bool {
+	return r.settings != nil && r.settings.FluidUI()
 }
 
 // roleChoices splits the registry into the roles the lead may dispatch and the
