@@ -35,7 +35,7 @@ import {
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup } from "./components/ThreadSetup";
+import { ThreadSetup, setupSummary } from "./components/ThreadSetup";
 import { ThreadWizard } from "./components/ThreadWizard";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -1100,7 +1100,9 @@ export default function App() {
   useEffect(() => {
     const el = streamRef.current;
     if (!el) return;
-    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    // A thread with no turns yet shows its setup from the top, not the bottom.
+    const hasTurns = (thread?.messages?.length ?? 0) > 0 || (thread?.questions?.length ?? 0) > 0;
+    if (pinnedRef.current) el.scrollTop = hasTurns ? el.scrollHeight : 0;
     setAtBottom(pinnedRef.current);
   }, [
     activeId,
@@ -3575,6 +3577,10 @@ export default function App() {
   const taRef = useRef<HTMLTextAreaElement>(null);
   // Thread whose pre-run setup the user confirmed; the composer stays hidden until then.
   const [setupReadyId, setSetupReadyId] = useState<string | null>(null);
+  // Start hands the user to the composer; the effect runs once it is unhidden.
+  useEffect(() => {
+    if (setupReadyId) taRef.current?.focus();
+  }, [setupReadyId]);
   // One playful verb per thread's setup view, picked when the thread changes.
   const startVerb = useMemo(() => START_VERBS[Math.floor(Math.random() * START_VERBS.length)], [activeId]);
   const pendingCaret = useRef<number | null>(null);
@@ -3624,6 +3630,8 @@ export default function App() {
     pendingCaret.current = text.length;
     taRef.current?.focus();
   });
+  // The empty chat's "Change setup": back to the setup view for this thread.
+  const changeSetup = useLatestCallback(() => setSetupReadyId(null));
   // The Review tab unmounts when left; each thread keeps its place in it.
   const reviewScroll = useScrollMemory(`review:${activeId ?? ""}`);
   const paletteSearchFiles = useLatestCallback(async (query: string): Promise<PaletteItem[]> => {
@@ -5129,7 +5137,7 @@ export default function App() {
                   never shifts the transcript (it overlays, unlike a plain
                   sticky sibling, which would push content down). */}
               <div className="scroll-top-anchor">
-                {atTop && (
+                {atTop && !setupMode && (
                   <button
                     type="button"
                     className="scroll-top"
@@ -5213,6 +5221,7 @@ export default function App() {
                     schedule={scheduleThread}
                     unschedule={unscheduleThread}
                     onStart={() => {
+                      pinnedRef.current = true;
                       setSetupReadyId(activeId);
                       // A PR interview opens by ingesting the PR, before any question.
                       if (activeId && thread.interview) void sendGroup(activeId, INTERVIEW_OPENER);
@@ -5226,7 +5235,19 @@ export default function App() {
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
                 <EmptyChat
-                  mode={thread.interview ? "interview" : thread.soloRuntime ? "solo" : thread.planRuntimes?.length ? "plan" : "team"}
+                  mode={
+                    thread.interview
+                      ? "interview"
+                      : thread.soloRuntime
+                        ? "solo"
+                        : thread.planRuntimes?.length
+                          ? "plan"
+                          : thread.designRuntime
+                            ? "design"
+                            : "team"
+                  }
+                  summary={setupSummary(thread)}
+                  onChangeSetup={changeSetup}
                   onStarter={pickStarter}
                 />
               )}
@@ -5307,7 +5328,7 @@ export default function App() {
                 </div>
               )}
               {error && <div className="empty-state err-text">Something went wrong: {error}</div>}
-              {!atBottom && (
+              {!atBottom && !setupMode && (
                 <button
                   type="button"
                   className="scroll-bottom"
@@ -5474,6 +5495,16 @@ export default function App() {
                   schedule={scheduleThread}
                   unschedule={unscheduleThread}
                 />
+                <button
+                  type="button"
+                  className="primary aside-back-chat"
+                  onClick={() => {
+                    setTab("chat");
+                    requestAnimationFrame(() => taRef.current?.focus());
+                  }}
+                >
+                  Back to chat
+                </button>
               </div>
             ) : asideActive === "agents" ? (
               <>
