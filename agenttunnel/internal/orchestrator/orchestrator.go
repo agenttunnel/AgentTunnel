@@ -967,6 +967,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
 		Subthreads:        subthreadsOffered(state),
+		PRBase:            stackedBase(state),
 		Projects:          o.runner.projectChoices(),
 		Team:              teamBrief(t.leads, i, peerMailbox),
 		Pass:              pass,
@@ -1090,6 +1091,16 @@ func (o *Orchestrator) leadsHaveMail(t turn) bool {
 // decider would reject, so offering the tool there would only earn an error.
 func subthreadsOffered(state *domain.ThreadState) bool {
 	return state.ParentThreadID == "" && len(state.Subthreads) < contracts.MaxSubthreads && (state.PeerMailbox || state.Solo())
+}
+
+// stackedBase is the branch a subthread's pull request targets: the parent's
+// branch its own worktree was cut from. A thread that is not a subthread, or a
+// subthread sharing its parent's checkout, has none.
+func stackedBase(state *domain.ThreadState) string {
+	if state.ParentThreadID == "" || state.Worktree == nil || state.Worktree.Inherited {
+		return ""
+	}
+	return state.Worktree.Base
 }
 
 // teamBrief tells lead i how its team is organized and what it must agree on

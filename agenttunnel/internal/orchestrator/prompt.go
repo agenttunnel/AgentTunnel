@@ -57,6 +57,25 @@ const planStageHelp = "Before any other work, write the plan as the thread's tas
 	"  \"$AT_TOOL\" tool task-list\n\n" +
 	"Keep the list current: add a task when new work turns up, and end the turn with every task done."
 
+// subthreadRule says what a subthread is for, to the lead and the solo agent
+// alike: decomposable work that ships as its own pull or merge request.
+const subthreadRule = "Decompose the request into parts that could each ship as their own pull or merge request: a change that is reviewed, tested and merged on its own, without waiting on the rest. " +
+	"Start each such part as a subthread instead of doing it in this thread. " +
+	"Keep work in this thread when it must land in the same pull request, or needs another part's results, files or ordering: a subthread's summary comes back as a message, and you cannot --depends-on it. " +
+	"A subthread in this project gets its own worktree, on a branch cut from this thread's branch as committed when it starts, and its pull request targets this thread's branch: commit what it builds on first. "
+
+// prBaseHelp tells a subthread where its pull or merge request lands: on its
+// parent's branch, which its own branch was cut from.
+func prBaseHelp(base string) string {
+	return "This thread is a subthread: its branch was cut from its parent thread's branch " + base +
+		", so open its pull or merge request against " + base + ", not the default branch. " +
+		"gh pr create targets it already; with another tool, name it (glab mr create --target-branch " + base + ")."
+}
+
+// subthreadPlanHelp follows the plan stage on a thread that may start
+// subthreads: the plan is where a part is split out, so it is said there.
+const subthreadPlanHelp = "\n\nWhile planning, ask of each part whether it could ship as its own pull or merge request. If it could, start it as a subthread (see Subthreads) rather than putting it on this list."
+
 // contextCardHelp documents the context tool for leads and subagents. A card is
 // how a finding reaches the user's context graph and every teammate's prompt.
 const contextCardHelp = "Save a small, reusable piece of context as a card in the thread's shared hub. Teammates see it in their prompts, and the user can compose cards into their next turn. One card is one fact, decision or constraint, with a short title and at most 2000 characters; saving a card with the same title replaces it:\n\n" +
@@ -263,6 +282,9 @@ type OrchestratorPrompt struct {
 	Wildcard bool
 	// FluidUI documents ```fluid HTML blocks: the experimental fluid UI is on.
 	FluidUI bool
+	// PRBase is the branch a subthread's pull request targets: its parent's.
+	// Empty renders no section.
+	PRBase string
 	// Final makes this the closing pass: every dispatched task has finished, so
 	// the lead gets no dispatching tools and is asked to verify the results
 	// against the request and write the final report.
@@ -346,6 +368,9 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	}
 	section(&b, "Plan stage")
 	b.WriteString(planStageHelp)
+	if in.Subthreads && !in.Final {
+		b.WriteString(subthreadPlanHelp)
+	}
 	section(&b, "Context cards")
 	b.WriteString(contextCardHelp)
 	section(&b, "Other threads")
@@ -381,16 +406,19 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	}
 	if in.Subthreads && !in.Final {
 		section(&b, "Subthreads")
-		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")
-		b.WriteString("When the work is viable as a separate thread, prefer a subthread so this thread's context stays on the plan. ")
-		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
+		b.WriteString(subthreadRule)
+		b.WriteString("Dispatched tasks are for the parts that share this thread's pull request. ")
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\" [--project <project id>]\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\" [--project <project id>]\n")
 		if strings.TrimSpace(in.Projects) != "" {
 			b.WriteString("\nWork that belongs to another project of this environment runs there with --project: the subthread gets its own worktree in that project. The projects:\n")
 			b.WriteString(in.Projects)
 		}
+	}
+	if in.PRBase != "" {
+		section(&b, "Pull request base")
+		b.WriteString(prBaseHelp(in.PRBase))
 	}
 	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
 		section(&b, "Runtime choices")
@@ -436,6 +464,10 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 	if strings.TrimSpace(in.DependencyThreads) != "" {
 		section(&b, "Threads you were triggered by")
 		b.WriteString(in.DependencyThreads)
+	}
+	if in.PRBase != "" {
+		section(&b, "Pull request base")
+		b.WriteString(prBaseHelp(in.PRBase))
 	}
 	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
 		section(&b, "Available runtimes")
