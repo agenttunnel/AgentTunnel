@@ -37,6 +37,13 @@ const knowledgeHelp = "The environment keeps a knowledge graph shared by every p
 	"  \"$AT_TOOL\" tool kg-link --node <node id> --link <rel>:<node id>\n\n" +
 	"kg-add prints the new node's id. Name links as verbs read from the new node: derived_from, supports, contradicts, answers, relates_to. Keep working notes in the shared notebook; the graph is for durable facts."
 
+// orchestratorDecisionHelp asks the orchestrator to file the architecture
+// decisions a later thread must honor, not only findings. A decision that
+// replaces an earlier one links to it with contradicts.
+const orchestratorDecisionHelp = "Record each architecture decision in the graph as soon as you settle it, when a later thread would need to honor it: one decision per node, titled with the decision itself, and the body holding the reasons and the alternatives you rejected. " +
+	"When a decision replaces an earlier one, link the new node to the old with contradicts. Link it to the findings it rests on with derived_from:\n\n" +
+	"  \"$AT_TOOL\" tool kg-add --kind decision --title \"<the decision>\" --text \"<reasons and rejected alternatives>\" [--link derived_from:<node id>]"
+
 // planStageHelp documents the plan stage for every thread shape. The task list
 // it builds is what the user watches beside the composer, so it is the plan's
 // single record: tasks are created before work starts and moved as it goes.
@@ -366,6 +373,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")
 	b.WriteString(knowledgeHelp)
+	b.WriteString("\n\n")
+	b.WriteString(orchestratorDecisionHelp)
 	if in.FluidUI {
 		section(&b, "Fluid UI")
 		b.WriteString(fluidUIHelp + fluidUILead)
