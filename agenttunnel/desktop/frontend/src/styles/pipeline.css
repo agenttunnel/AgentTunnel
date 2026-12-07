@@ -212,12 +212,6 @@
   min-width: 0;
   overflow: auto;
 }
-/* Mermaid writes an inline max-width at the diagram's natural size; !important lets the figure scale to the card. */
-.dg-figure .md-mermaid svg {
-  width: 100% !important;
-  max-width: 100% !important;
-  height: auto;
-}
 .dg-edit {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
