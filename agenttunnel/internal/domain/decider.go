@@ -859,6 +859,33 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{*st}, nil
 
+	case contracts.CmdReviewFixLink:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		fix := cmd.ReviewFix
+		if fix == nil {
+			return nil, fmt.Errorf("%w: review fix is required", ErrInvalidCommand)
+		}
+		if !s.Interview {
+			return nil, fmt.Errorf("%w: only a review links fixes", ErrInvalidCommand)
+		}
+		if fix.ThreadID == "" || !fix.Kind.Valid() {
+			return nil, fmt.Errorf("%w: a review fix needs a thread and a kind", ErrInvalidCommand)
+		}
+		if len(fix.Findings) == 0 || len(fix.Findings) > maxFixFindings {
+			return nil, fmt.Errorf("%w: a fix covers 1 to %d findings", ErrInvalidCommand, maxFixFindings)
+		}
+		for _, f := range fix.Findings {
+			if strings.TrimSpace(f.Key) == "" {
+				return nil, fmt.Errorf("%w: every finding needs a key", ErrInvalidCommand)
+			}
+		}
+		if len(s.ReviewFixes) >= maxReviewFixes {
+			return nil, fmt.Errorf("%w: a review links at most %d fixes", ErrInvalidCommand, maxReviewFixes)
+		}
+		return []contracts.EventPayload{*fix}, nil
+
 	case contracts.CmdQuestionAsk:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

@@ -143,6 +143,49 @@
 .rv-margin {
   border-left: 1px solid var(--rv-rule);
 }
+/* One column at full width. The other two step aside; reading columns keep a
+   comfortable measure instead of running edge to edge. */
+.rv[data-expanded] .rv-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rv[data-expanded] :is(.rv-rail, .rv-diff, .rv-margin) {
+  display: none;
+  border: 0;
+}
+.rv[data-expanded="rail"] .rv-rail,
+.rv[data-expanded="diff"] .rv-diff,
+.rv[data-expanded="chat"] .rv-margin {
+  display: flex;
+}
+.rv[data-expanded="rail"] .rv-rail-body,
+.rv[data-expanded="chat"] :is(.rv-notes, .rv-asks, .rv-ask) {
+  width: 100%;
+  max-width: 920px;
+  margin-inline: auto;
+}
+.rv .rv-expand {
+  flex: none;
+  margin-left: auto;
+  align-self: center;
+  border-color: transparent;
+  color: var(--rv-muted);
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.rv .rv-expand[aria-pressed="true"] {
+  color: var(--rv-pen);
+  border-color: var(--rv-pen);
+}
+.rv-tabs .rv-expand {
+  margin: 0 6px;
+}
+.rv-margin-head {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  border-bottom: 1px solid var(--rv-rule);
+}
+
 @container rv (max-width: 1099px) {
   .rv-switch {
     display: flex;
@@ -168,6 +211,10 @@
   .rv[data-pane="diff"] .rv-diff,
   .rv[data-pane="chat"] .rv-margin {
     display: flex;
+  }
+  /* One pane is already the whole width. */
+  .rv .rv-expand {
+    display: none;
   }
 }
 
@@ -235,6 +282,46 @@
 .rv-finding.set-aside {
   opacity: 0.55;
 }
+.rv-finding.picked {
+  outline: 1px solid var(--rv-pen);
+}
+.rv-finding-top {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.rv .rv-pick {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  accent-color: var(--rv-pen);
+}
+.rv .rv-trace {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Picking findings to fix together */
+.rv-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  padding: 8px 10px;
+  background: var(--rv-card);
+  border-bottom: 1px solid var(--rv-rule);
+  color: var(--rv-muted);
+  font-size: 12px;
+}
+.rv-group.on {
+  color: var(--rv-ink);
+}
+.rv-group button {
+  font-size: 12px;
+  padding: 2px 7px;
+}
 .rv .rv-finding-head {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -301,20 +388,42 @@
   gap: 6px;
 }
 .rv-fix {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
   padding: 8px 10px;
   background: var(--rv-paper);
   border: 1px solid var(--rv-rule);
   border-radius: 3px;
 }
-.rv-fix > div {
+.rv-fix-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.rv-fix-top > div {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+.rv-fix-findings {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rv .rv-fix-findings button {
+  width: 100%;
+  border: 0;
+  padding: 1px 4px;
+  text-align: left;
+  color: var(--rv-ink);
+  font-size: 12px;
+}
+.rv-fix-findings span {
+  font-size: 12px;
+  color: var(--rv-muted);
 }
 .rv-fix strong {
   font: 600 13px var(--sans);
@@ -503,7 +612,6 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--rv-muted);
-  border-bottom: 1px solid var(--rv-rule);
 }
 .rv-notes {
   flex: 1;

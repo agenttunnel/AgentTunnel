@@ -102,7 +102,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		history := renderHistory(priorMessages(state, userMessage))
 		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state))
 		if state.Interview {
-			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil)
+			rules := ""
+			if o.runner.settings != nil {
+				rules = o.runner.settings.ReviewRules()
+			}
+			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules)
 		}
 		if o.runner.fluidUI() {
 			prompt += "\n\n## Fluid UI\n" + fluidUIHelp
