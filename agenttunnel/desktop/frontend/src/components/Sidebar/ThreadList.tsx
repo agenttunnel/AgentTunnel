@@ -86,8 +86,8 @@ export const ThreadList = memo(function ThreadList({
   onDelete: (t: ThreadSummary) => void;
 }) {
   const { projectThreads, query } = useProjectThreads(threads, projectId);
-  // Threads whose subthreads are hidden in the sidebar. Clicking a thread that
-  // has subthreads toggles this, so a long tree can be folded away.
+  // Threads whose subthreads are hidden in the sidebar. The row's caret toggles
+  // this, so a long tree can be folded away; clicking the row only selects it.
   const [collapsedThreads, setCollapsedThreads] = useState<ReadonlySet<string>>(() => new Set());
   const toggleSubthreads = (id: string) =>
     setCollapsedThreads((prev) => {
@@ -117,10 +117,7 @@ export const ThreadList = memo(function ThreadList({
             key={t.id}
             className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
             style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
-            {...clickable(() => {
-              if (t.subthreads > 0) toggleSubthreads(t.id);
-              onSelect(t.id);
-            })}
+            {...clickable(() => onSelect(t.id))}
             title={rowTitle(t, label)}
             aria-current={t.id === activeId ? "true" : undefined}
             onContextMenu={(e) => onMenu(t, e)}
@@ -142,9 +139,26 @@ export const ThreadList = memo(function ThreadList({
                 </span>
               )}
               {t.subthreads > 0 && (
-                <span className="sub-caret" aria-label={collapsedThreads.has(t.id) ? "Show subthreads" : "Hide subthreads"}>
+                <button
+                  type="button"
+                  className="sub-caret"
+                  aria-expanded={!collapsedThreads.has(t.id)}
+                  aria-label={collapsedThreads.has(t.id) ? "Show subthreads" : "Hide subthreads"}
+                  title={collapsedThreads.has(t.id) ? "Show subthreads" : "Hide subthreads"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleSubthreads(t.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      toggleSubthreads(t.id);
+                    }
+                  }}
+                >
                   {collapsedThreads.has(t.id) ? "▸" : "▾"} {t.subthreads}
-                </span>
+                </button>
               )}
               {t.controlledBy && (
                 <button
