@@ -203,6 +203,10 @@ type ThreadState struct {
 	ReviewComments []ReviewComment `json:"reviewComments"`
 	// ReviewThreads are reviewer comment threads with agent replies, oldest first.
 	ReviewThreads []ReviewThread `json:"reviewThreads"`
+	// ReviewFixes are the fixes a review handed off, oldest first: which
+	// findings went to which thread. A finding handed off again appears again;
+	// the newest entry is its current fix.
+	ReviewFixes []contracts.ReviewFixLinked `json:"reviewFixes,omitempty"`
 
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
@@ -435,6 +439,11 @@ func (s *ThreadState) Clone() *ThreadState {
 	for i, t := range s.ReviewThreads {
 		c.ReviewThreads[i] = t
 		c.ReviewThreads[i].Replies = append([]ReviewReply(nil), t.Replies...)
+	}
+	c.ReviewFixes = make([]contracts.ReviewFixLinked, len(s.ReviewFixes))
+	for i, f := range s.ReviewFixes {
+		c.ReviewFixes[i] = f
+		c.ReviewFixes[i].Findings = append([]contracts.ReviewFinding(nil), f.Findings...)
 	}
 	c.Questions = append([]Question(nil), s.Questions...)
 	c.Subthreads = append([]contracts.ThreadID(nil), s.Subthreads...)

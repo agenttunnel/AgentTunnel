@@ -46,16 +46,30 @@ test("stripping removes the fence, finished or still streaming, and keeps the pr
 
 test("a fix task names the issue, where it is, and what is being reviewed", () => {
   const task = fixTask(
-    { key: "k", severity: "high", file: "a.go", line: 12, title: "Nil deref", detail: "p can be nil" },
+    [{ key: "k", severity: "high", file: "a.go", line: 12, title: "Nil deref", detail: "p can be nil" }],
     { url: "https://github.com/o/r/pull/7", branch: "agenttunnel/review-7", base: "origin/main" },
   );
   for (const want of ["https://github.com/o/r/pull/7", "[high] Nil deref", "a.go:12", "p can be nil", "origin/main"]) {
     expect(task).toContain(want);
   }
   const wholeFile = fixTask(
-    { key: "k", severity: "nit", file: "", line: 0, title: "T", detail: "" },
+    [{ key: "k", severity: "nit", file: "", line: 0, title: "T", detail: "" }],
     { url: "", branch: "feature", base: "origin/main" },
   );
   expect(wholeFile).toContain("branch feature");
   expect(wholeFile).toContain("the change as a whole");
+});
+
+test("a group of findings becomes one numbered brief that names its review", () => {
+  const task = fixTask(
+    [
+      { key: "a", severity: "high", file: "a.go", line: 3, title: "Nil deref", detail: "p can be nil" },
+      { key: "b", severity: "low", file: "b.go", line: 0, title: "Missing test", detail: "" },
+    ],
+    { url: "", branch: "feature", base: "main", title: "Review #7: cache" },
+  );
+  for (const want of ["these 2 issues", '"Review #7: cache"', "1. [high] Nil deref", "a.go:3", "2. [low] Missing test", "Where: b.go\n", "issue by issue"]) {
+    expect(task).toContain(want);
+  }
+  expect(task).not.toContain("\n\n\n");
 });

@@ -459,6 +459,8 @@ export const SettingsSheet = memo(function SettingsSheet({
             </div>
           </section>
 
+          <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} setSettings={setSettings} />
+
           <section className="set-section">
             <h4>
               Fluid UI <span className="badge experimental">Experimental</span>
@@ -610,6 +612,57 @@ function MinimalSection() {
           })}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Review mode's standing rules: what every reviewer pass holds a change to. */
+function ReviewRulesSection({
+  rpc,
+  rules,
+  setSettings,
+}: {
+  rpc: Rpc | null;
+  rules: string;
+  setSettings: SetState<SettingsView | null>;
+}) {
+  const [draft, setDraft] = useState(rules);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setDraft(rules), [rules]);
+  const save = async () => {
+    if (!rpc) return;
+    try {
+      setSettings(await rpc.call<SettingsView>("settings.set", { reviewRules: draft }));
+      setError(null);
+      flashSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <section className="set-section">
+      <h4>Review rules</h4>
+      <p className="hint">
+        Standing rules for review mode. Every reviewer pass holds the change to them and files a
+        finding for each one it breaks. One rule per line works best.
+      </p>
+      <label className="field">
+        <span>Rules</span>
+        <textarea
+          className="review-rules"
+          value={draft}
+          rows={6}
+          maxLength={8000}
+          placeholder={"- Every new endpoint has a test.\n- No TODOs without an issue link.\n- Block on anything that writes to user state."}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+      </label>
+      {error && <p className="hint warn">{error}</p>}
+      <div className="sheet-actions">
+        <button disabled={draft.trim() === rules.trim()} onClick={() => void save()}>
+          Save review rules
+        </button>
+      </div>
     </section>
   );
 }

@@ -8962,3 +8962,8 @@ section.turn {
   font-family: var(--mono);
   font-size: 12px;
 }
+textarea.review-rules {
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ThreadState, ThreadSummary } from "../App";
+import type { ReviewFindingRef, ReviewFixKind, ReviewFixLink, ThreadState, ThreadSummary } from "../App";
+import { useEscapeClose } from "../lib/escape";
 import { getPref, setPref } from "../lib/prefs";
 import { useStreamingLine, type ReplySource } from "../lib/liveLog";
 import { openExternal, type Rpc } from "../lib/rpc";
-import { fixTask, parseFindings, stripFindings, type Finding } from "../lib/reviewFindings";
+import { fixTask, fixTitle, parseFindings, stripFindings, type Finding } from "../lib/reviewFindings";
 import { fileStatus, type DiffFileLike, type DiffLike } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { ReviewDiff } from "./ReviewDiff";
@@ -14,11 +15,18 @@ const MAX_SUBTHREADS = 4;
 type Branch = { branch: string; base: string; url: string; clipped: boolean; diff: DiffLike };
 /** Where a fix runs: a subthread or the pipeline's build share this review's
  * checkout; a new thread has a worktree of its own. */
-type FixLink = { threadId: string; kind: "subthread" | "thread" | "build" };
-/** What became of each finding: handed to a thread, or set aside. */
+type FixLink = { threadId: string; kind: ReviewFixKind };
+/** Findings set aside on this device. Older builds also kept fix links here,
+ * before the daemon recorded them; those are still read. */
 type Fixes = Record<string, FixLink | "dismissed">;
 type Rail = "findings" | "fixes" | "files";
 type Pane = "rail" | "diff" | "chat";
+const FIX_LABEL: Record<ReviewFixKind, string> = {
+  build: "Fix in build",
+  subthread: "Fix in subthread",
+  thread: "Fix in new thread",
+};
+const PANE_LABEL: Record<Pane, string> = { rail: "index", diff: "diff", chat: "reviewer" };
 
 const fixesKey = (threadId: string) => `at.reviewFixes.${threadId}`;
 
@@ -86,11 +94,16 @@ export function ReviewWorkspace({
   const [loadError, setLoadError] = useState("");
   const [rail, setRail] = useState<Rail>("findings");
   const [pane, setPane] = useState<Pane>("diff");
+  // One column read at full width; Escape or its button brings the desk back.
+  const [expanded, setExpanded] = useState<Pane | null>(null);
   const [picked, setPicked] = useState("");
   const [focus, setFocus] = useState<{ line: number; nonce: number } | null>(null);
-  const [fixes, setFixes] = useState<Fixes>(() => loadFixes(thread.id));
+  const [local, setLocal] = useState<Fixes>(() => loadFixes(thread.id));
+  // Findings picked to be fixed together, by key.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [spawning, setSpawning] = useState("");
   const [custom, setCustom] = useState("");
+  useEscapeClose(() => setExpanded(null), expanded !== null);
 
   const load = useCallback(() => {
     let live = true;
@@ -127,8 +140,27 @@ export function ReviewWorkspace({
     [files],
   );
 
-  const saveFixes = (next: Fixes) => {
-    setFixes(next);
+  // Every fix this review handed off, oldest first. The daemon's record is the
+  // source of truth; links an older build kept on this device come first so a
+  // later daemon record for the same finding wins.
+  const fixList = useMemo<ReviewFixLink[]>(() => {
+    const recorded = thread.reviewFixes ?? [];
+    const known = new Set(recorded.flatMap((x) => x.findings.map((f) => f.key)));
+    const legacy = Object.entries(local).flatMap(([key, v]) =>
+      v === "dismissed" || known.has(key) ? [] : [{ ...v, findings: [{ key, title: "" }] }],
+    );
+    return [...legacy, ...recorded];
+  }, [local, thread.reviewFixes]);
+  const linkOf = useMemo(() => {
+    const m = new Map<string, ReviewFixLink>();
+    for (const fix of fixList) for (const f of fix.findings) m.set(f.key, fix);
+    return m;
+  }, [fixList]);
+  const isDismissed = (key: string) => local[key] === "dismissed" && !linkOf.has(key);
+  const isOpen = (f: Finding) => !linkOf.has(f.key) && !isDismissed(f.key);
+
+  const saveLocal = (next: Fixes) => {
+    setLocal(next);
     setPref(fixesKey(thread.id), JSON.stringify(next));
   };
 
@@ -140,15 +172,20 @@ export function ReviewWorkspace({
     : subthreads.length >= MAX_SUBTHREADS
       ? `A review starts at most ${MAX_SUBTHREADS} subthreads.`
       : "Works in this review's checkout and reports back here.";
+  const kindWhy = (kind: ReviewFixKind) =>
+    kind === "build"
+      ? `Send it back to "${build?.title}", the build that made this branch`
+      : kind === "subthread"
+        ? subthreadWhy
+        : "A thread of its own, in a new worktree cut from this branch";
+  const kinds: ReviewFixKind[] = [...(build ? (["build"] as const) : []), "subthread", "thread"];
 
-  const spawn = async (key: string, task: string, title: string, kind: FixLink["kind"]) => {
-    setSpawning(`${key}:${kind}`);
+  /** Hands work to a thread. The daemon records which findings went where, so
+   * the review lists the fix and the fix links back to the review. */
+  const spawn = async (id: string, task: string, title: string, kind: ReviewFixKind, refs: ReviewFindingRef[]) => {
+    setSpawning(`${id}:${kind}`);
     try {
-      const res =
-        kind === "build"
-          ? await rpc.call<{ threadId: string }>("pipeline.return", { threadId: thread.id, text: task })
-          : await rpc.call<{ threadId: string }>("review.fix", { threadId: thread.id, task, title, subthread: kind === "subthread" });
-      saveFixes({ ...fixes, [key]: { threadId: res.threadId, kind } });
+      await rpc.call<{ threadId: string }>("review.fix", { threadId: thread.id, task, title, kind, findings: refs });
       onThreadsChanged();
       return true;
     } catch (e) {
@@ -159,33 +196,62 @@ export function ReviewWorkspace({
     }
   };
 
-  const review = { url: branch?.url ?? thread.reviewUrl ?? "", branch: branch?.branch ?? "", base: branch?.base ?? "" };
-  const fixFinding = (f: Finding, kind: FixLink["kind"]) =>
-    void spawn(f.key, fixTask(f, review), `Fix: ${f.title}`.slice(0, 80), kind);
+  const review = {
+    url: branch?.url ?? thread.reviewUrl ?? "",
+    branch: branch?.branch ?? "",
+    base: branch?.base ?? "",
+    title: thread.title,
+  };
+  const fixGroup = async (id: string, group: Finding[], kind: ReviewFixKind) => {
+    const refs = group.map((f) => ({ key: f.key, title: f.title }));
+    if (await spawn(id, fixTask(group, review), fixTitle(group), kind, refs)) setSelected(new Set());
+  };
 
   /** Asks the reviewer to confirm a finished fix. A fix in this checkout is in
    * the diff already; one on its own branch is compared from here. */
-  const recheck = (title: string, link: FixLink, child: ThreadSummary) => {
+  const recheck = (titles: string[], link: FixLink, child: ThreadSummary) => {
     const where =
       link.kind === "thread" && child.worktree?.branch
         ? ` on its own branch ${child.worktree.branch} (compare with: git diff HEAD...${child.worktree.branch})`
         : " in this checkout";
-    onSend(`Re-check "${title}". The ${link.kind} "${child.title}" says it fixed it${where}. Is it fixed, and did the fix break anything?`);
+    const what = titles.length === 1 ? `"${titles[0]}"` : titles.map((t) => `"${t}"`).join(", ");
+    onSend(
+      `Re-check ${what}. The ${link.kind} "${child.title}" says it fixed ${titles.length === 1 ? "it" : "them"}${where}. Is it fixed, and did the fix break anything?`,
+    );
   };
 
   const show = (f: Finding) => {
     if (f.file && files.some((x) => x.path === f.file)) setPicked(f.file);
     if (f.line) setFocus({ line: f.line, nonce: (focus?.nonce ?? 0) + 1 });
     setPane("diff");
+    if (expanded && expanded !== "diff") setExpanded(null);
   };
 
-  const linked = Object.entries(fixes).filter((e): e is [string, FixLink] => e[1] !== "dismissed");
-  const linkedIds = new Set(linked.map(([, l]) => l.threadId));
+  const linkedIds = new Set(fixList.map((l) => l.threadId));
   const strays = subthreads.filter((t) => !linkedIds.has(t.id));
-  const openFindings = findings.filter((f) => fixes[f.key] === undefined).length;
+  const openList = findings.filter(isOpen);
+  const picks = openList.filter((f) => selected.has(f.key));
+  const toggle = (key: string) => {
+    const next = new Set(selected);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setSelected(next);
+  };
+
+  const expandButton = (p: Pane) => (
+    <button
+      type="button"
+      className="rv-expand"
+      aria-pressed={expanded === p}
+      title={expanded === p ? "Back to three columns (Esc)" : `Read the ${PANE_LABEL[p]} at full width`}
+      onClick={() => setExpanded(expanded === p ? null : p)}
+    >
+      {expanded === p ? "Collapse" : "Expand"}
+    </button>
+  );
 
   return (
-    <div className="rv" data-pane={pane}>
+    <div className="rv" data-pane={pane} data-expanded={expanded ?? undefined}>
       <header className="rv-head">
         {lead}
         <span className="rv-kind">{requestLabel(review.url)}</span>
@@ -218,7 +284,7 @@ export function ReviewWorkspace({
       <nav className="rv-switch" aria-label="Review panes">
         {(["rail", "diff", "chat"] as const).map((p) => (
           <button key={p} type="button" className={pane === p ? "on" : ""} onClick={() => setPane(p)}>
-            {p === "rail" ? `Findings ${openFindings || ""}` : p === "diff" ? "Diff" : "Reviewer"}
+            {p === "rail" ? `Findings ${openList.length || ""}` : p === "diff" ? "Diff" : "Reviewer"}
           </button>
         ))}
       </nav>
@@ -228,8 +294,8 @@ export function ReviewWorkspace({
         <div className="rv-tabs" role="tablist" aria-label="Review index">
           {(
             [
-              ["findings", "Findings", openFindings],
-              ["fixes", "Fixes", linked.length + strays.length],
+              ["findings", "Findings", openList.length],
+              ["fixes", "Fixes", fixList.length + strays.length],
               ["files", "Files", files.length],
             ] as const
           ).map(([id, label, n]) => (
@@ -238,7 +304,39 @@ export function ReviewWorkspace({
               {n > 0 && <span className="rv-count">{n}</span>}
             </button>
           ))}
+          {expandButton("rail")}
         </div>
+
+        {rail === "findings" && openList.length > 1 && (
+          <div className={`rv-group${picks.length > 0 ? " on" : ""}`}>
+            {picks.length === 0 ? (
+              <>
+                <span>Tick findings to fix them together in one thread.</span>
+                <button type="button" className="quiet" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
+                  Select all
+                </button>
+              </>
+            ) : (
+              <>
+                <strong>{picks.length} selected</strong>
+                {kinds.map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    disabled={!!spawning || (kind === "subthread" && !canSubthread)}
+                    title={kindWhy(kind)}
+                    onClick={() => void fixGroup("group", picks, kind)}
+                  >
+                    {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
+                  </button>
+                ))}
+                <button type="button" className="quiet" onClick={() => setSelected(new Set())}>
+                  Clear
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="rv-rail-body">
           {rail === "findings" &&
@@ -252,73 +350,83 @@ export function ReviewWorkspace({
               </p>
             ) : (
               findings.map((f) => {
-                const state = fixes[f.key];
-                const link = state && state !== "dismissed" ? state : null;
+                const link = linkOf.get(f.key);
+                const dismissed = isDismissed(f.key);
                 const child = link ? childOf(link) : undefined;
+                const busy = (child?.runningAgents ?? 0) > 0;
+                const others = link ? link.findings.length - 1 : 0;
                 return (
-                  <article key={f.key} className={`rv-finding sev-${f.severity}${state === "dismissed" ? " set-aside" : ""}`}>
-                    <button type="button" className="rv-finding-head" onClick={() => show(f)}>
-                      <span className="rv-sev">{f.severity}</span>
-                      <strong>{f.title}</strong>
-                      {f.file && (
-                        <code>
-                          {f.file}
-                          {f.line ? `:${f.line}` : ""}
-                        </code>
+                  <article key={f.key} className={`rv-finding sev-${f.severity}${dismissed ? " set-aside" : ""}${selected.has(f.key) && !link && !dismissed ? " picked" : ""}`}>
+                    <div className="rv-finding-top">
+                      {!link && !dismissed && (
+                        <input
+                          type="checkbox"
+                          className="rv-pick"
+                          checked={selected.has(f.key)}
+                          onChange={() => toggle(f.key)}
+                          aria-label={`Select "${f.title}" to fix together`}
+                        />
                       )}
-                    </button>
+                      <button type="button" className="rv-finding-head" onClick={() => show(f)}>
+                        <span className="rv-sev">{f.severity}</span>
+                        <strong>{f.title}</strong>
+                        {f.file && (
+                          <code>
+                            {f.file}
+                            {f.line ? `:${f.line}` : ""}
+                          </code>
+                        )}
+                      </button>
+                    </div>
                     {f.detail && <p>{f.detail}</p>}
                     <div className="rv-finding-foot">
-                      {state === "dismissed" ? (
+                      {dismissed ? (
                         <>
                           <span className="rv-state">Set aside</span>
-                          <button type="button" onClick={() => saveFixes(Object.fromEntries(Object.entries(fixes).filter(([k]) => k !== f.key)))}>
+                          <button type="button" onClick={() => saveLocal(Object.fromEntries(Object.entries(local).filter(([k]) => k !== f.key)))}>
                             Reopen
                           </button>
                         </>
-                      ) : link && child ? (
+                      ) : link ? (
                         <>
-                          <span className={`rv-state ${(child.runningAgents ?? 0) > 0 ? "busy" : "done"}`}>
-                            {(child.runningAgents ?? 0) > 0 ? "Fixing" : "Fix ready"} · {link.kind}
+                          <span className={`rv-state ${!child ? "" : busy ? "busy" : "done"}`}>
+                            {!child ? "Fix thread removed" : busy ? "Fixing" : "Fix ready"} · {link.kind}
+                            {others > 0 && ` · with ${others} more`}
                           </span>
-                          {(child.runningAgents ?? 0) === 0 && (
-                            <button type="button" disabled={working} onClick={() => recheck(f.title, link, child)}>
+                          {child && (
+                            <button
+                              type="button"
+                              className="rv-trace"
+                              title="Open the thread fixing this"
+                              onClick={() => onOpenThread(link.threadId)}
+                            >
+                              → {child.title}
+                            </button>
+                          )}
+                          {child && !busy && (
+                            <button
+                              type="button"
+                              disabled={working}
+                              onClick={() => recheck(titlesOf(link, findings), link, child)}
+                            >
                               Re-check
                             </button>
                           )}
-                          <button type="button" onClick={() => onOpenThread(link.threadId)}>
-                            Open
-                          </button>
                         </>
                       ) : (
                         <>
-                          {build && (
+                          {kinds.map((kind) => (
                             <button
+                              key={kind}
                               type="button"
-                              disabled={!!spawning}
-                              title={`Send it back to "${build.title}", the build that made this branch`}
-                              onClick={() => fixFinding(f, "build")}
+                              disabled={!!spawning || (kind === "subthread" && !canSubthread)}
+                              title={kindWhy(kind)}
+                              onClick={() => void fixGroup(f.key, [f], kind)}
                             >
-                              {spawning === f.key + ":build" ? "Sending…" : "Fix in build"}
+                              {spawning === `${f.key}:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={!canSubthread || !!spawning}
-                            title={subthreadWhy}
-                            onClick={() => fixFinding(f, "subthread")}
-                          >
-                            {spawning === f.key + ":subthread" ? "Starting…" : "Fix in subthread"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!!spawning}
-                            title="A thread of its own, in a new worktree cut from this branch"
-                            onClick={() => fixFinding(f, "thread")}
-                          >
-                            {spawning === f.key + ":thread" ? "Starting…" : "Fix in new thread"}
-                          </button>
-                          <button type="button" className="quiet" onClick={() => saveFixes({ ...fixes, [f.key]: "dismissed" })}>
+                          ))}
+                          <button type="button" className="quiet" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
                             Set aside
                           </button>
                         </>
@@ -342,42 +450,31 @@ export function ReviewWorkspace({
                   rows={3}
                 />
                 <div>
-                  {(
-                    [
-                      ...(build ? [["build", "Build"] as const] : []),
-                      ["subthread", "Subthread"],
-                      ["thread", "New thread"],
-                    ] as const
-                  ).map(([kind, label]) => (
+                  {kinds.map((kind) => (
                     <button
-                      key={label}
+                      key={kind}
                       type="button"
                       disabled={!custom.trim() || !!spawning || (kind === "subthread" && !canSubthread)}
-                      title={
-                        kind === "build"
-                          ? `Send it back to "${build?.title}"`
-                          : kind === "subthread"
-                            ? subthreadWhy
-                            : "A thread of its own, in a new worktree cut from this branch"
-                      }
+                      title={kindWhy(kind)}
                       onClick={async () => {
-                        const key = `custom:${Date.now()}`;
-                        const task = `${custom.trim()}\n\n(From a review of ${review.url || `branch ${review.branch}`}, branch ${review.branch}.)`;
-                        if (await spawn(key, task, custom.trim().split("\n")[0].slice(0, 80), kind)) setCustom("");
+                        const text = custom.trim();
+                        const task = `${text}\n\n(From the review "${thread.title}" of ${review.url || `branch ${review.branch}`}, branch ${review.branch}.)`;
+                        if (await spawn("custom", task, text.split("\n")[0].slice(0, 80), kind, [])) setCustom("");
                       }}
                     >
-                      {label}
+                      {kind === "build" ? "Build" : kind === "subthread" ? "Subthread" : "New thread"}
                     </button>
                   ))}
                 </div>
               </form>
-              {linked.length + strays.length === 0 && <p className="rv-hint">Fixes you start from here are listed with their progress.</p>}
-              {linked.map(([key, link]) => (
+              {fixList.length + strays.length === 0 && <p className="rv-hint">Fixes you start from here are listed with their progress.</p>}
+              {fixList.map((link, i) => (
                 <FixRow
-                  key={key}
-                  title={findings.find((f) => f.key === key)?.title ?? childOf(link)?.title ?? "Fix"}
+                  key={`${link.threadId}:${i}`}
                   link={link}
+                  findings={link.findings.map((ref) => ({ ref, finding: findings.find((f) => f.key === ref.key) }))}
                   child={childOf(link)}
+                  onShow={show}
                   onOpen={onOpenThread}
                   onRecheck={working ? undefined : recheck}
                 />
@@ -385,9 +482,10 @@ export function ReviewWorkspace({
               {strays.map((t) => (
                 <FixRow
                   key={t.id}
-                  title={t.title}
-                  link={{ threadId: t.id, kind: "subthread" }}
+                  link={{ threadId: t.id, kind: "subthread", findings: [] }}
+                  findings={[]}
                   child={t}
+                  onShow={show}
                   onOpen={onOpenThread}
                   onRecheck={working ? undefined : recheck}
                 />
@@ -447,6 +545,7 @@ export function ReviewWorkspace({
               <span className="rv-delta">
                 <b className="add">+{file.additions}</b> <b className="del">−{file.deletions}</b>
               </span>
+              {expandButton("diff")}
             </div>
             {branch.clipped && (
               <p className="rv-clip">This diff is very large, so only its first part is shown here. The reviewer reads the rest from the checkout.</p>
@@ -455,9 +554,12 @@ export function ReviewWorkspace({
               <ReviewDiff
                 key={file.path}
                 file={file}
-                notes={findings.filter((f) => f.file === file.path && fixes[f.key] !== "dismissed")}
+                notes={findings.filter((f) => f.file === file.path && !isDismissed(f.key))}
                 focus={focus}
-                onNote={() => setRail("findings")}
+                onNote={() => {
+                  setRail("findings");
+                  if (expanded === "diff") setExpanded(null);
+                }}
               />
             </div>
           </>
@@ -471,44 +573,71 @@ export function ReviewWorkspace({
         reply={reply}
         onSend={onSend}
         onStop={onStop}
+        expand={expandButton("chat")}
       />
       </div>
     </div>
   );
 }
 
+/** The titles a fix covers, read from the findings when they are still listed. */
+function titlesOf(link: ReviewFixLink, findings: Finding[]): string[] {
+  return link.findings.map((ref) => ref.title || findings.find((f) => f.key === ref.key)?.title || "a finding");
+}
+
 function FixRow({
-  title,
   link,
+  findings,
   child,
+  onShow,
   onOpen,
   onRecheck,
 }: {
-  title: string;
-  link: FixLink;
+  link: ReviewFixLink;
+  /** The findings this fix covers; `finding` is absent once a later pass drops it. */
+  findings: { ref: ReviewFindingRef; finding: Finding | undefined }[];
   child: ThreadSummary | undefined;
+  onShow: (f: Finding) => void;
   onOpen: (id: string) => void;
   /** Absent while the reviewer is busy. */
-  onRecheck?: (title: string, link: FixLink, child: ThreadSummary) => void;
+  onRecheck?: (titles: string[], link: FixLink, child: ThreadSummary) => void;
 }) {
   const busy = (child?.runningAgents ?? 0) > 0;
+  const titles = findings.map(({ ref, finding }) => ref.title || finding?.title || "a finding");
   return (
     <div className="rv-fix">
-      <div>
-        <strong>{title}</strong>
-        <span className={`rv-state ${!child ? "" : busy ? "busy" : "done"}`}>
-          {!child ? "Thread removed" : busy ? "Working" : "Idle"} · {link.kind}
-        </span>
+      <div className="rv-fix-top">
+        <div>
+          <strong title={child?.title}>{child?.title ?? titles[0] ?? "Fix"}</strong>
+          <span className={`rv-state ${!child ? "" : busy ? "busy" : "done"}`}>
+            {!child ? "Thread removed" : busy ? "Working" : "Idle"} · {link.kind}
+          </span>
+        </div>
+        {child && !busy && titles.length > 0 && (
+          <button type="button" disabled={!onRecheck} onClick={() => onRecheck?.(titles, link, child)}>
+            Re-check
+          </button>
+        )}
+        {child && (
+          <button type="button" onClick={() => onOpen(link.threadId)}>
+            Open
+          </button>
+        )}
       </div>
-      {child && !busy && (
-        <button type="button" disabled={!onRecheck} onClick={() => onRecheck?.(title, link, child)}>
-          Re-check
-        </button>
-      )}
-      {child && (
-        <button type="button" onClick={() => onOpen(link.threadId)}>
-          Open
-        </button>
+      {findings.length > 0 && (
+        <ul className="rv-fix-findings" aria-label="Findings this fix covers">
+          {findings.map(({ ref, finding }, i) => (
+            <li key={`${ref.key}:${i}`}>
+              {finding ? (
+                <button type="button" className={`sev-${finding.severity}`} onClick={() => onShow(finding)}>
+                  <span className="rv-sev">{finding.severity}</span> {titles[i]}
+                </button>
+              ) : (
+                <span>{titles[i]}</span>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -535,6 +664,7 @@ function Margin({
   reply,
   onSend,
   onStop,
+  expand,
 }: {
   thread: ThreadState;
   findingCount: number;
@@ -542,6 +672,8 @@ function Margin({
   reply: ReplySource | null;
   onSend: (text: string) => void;
   onStop: () => void;
+  /** The control that widens this column to the whole desk. */
+  expand: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
@@ -567,7 +699,10 @@ function Margin({
 
   return (
     <section className="rv-margin" aria-label="Conversation with the reviewer">
-      <h2>Reviewer</h2>
+      <div className="rv-margin-head">
+        <h2>Reviewer</h2>
+        {expand}
+      </div>
       <div className="rv-notes" ref={scroll}>
         {messages.length === 0 && !working && <p className="rv-hint">Ask about the change once the first read is done.</p>}
         {messages.map((m) => {

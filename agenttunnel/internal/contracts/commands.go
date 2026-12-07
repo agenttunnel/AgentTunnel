@@ -52,6 +52,7 @@ const (
 	CmdReviewThreadOpen     CommandType = "review.thread.open"
 	CmdReviewThreadReply    CommandType = "review.thread.reply"
 	CmdReviewThreadStatus   CommandType = "review.thread.status"
+	CmdReviewFixLink        CommandType = "review.fix.link"
 	CmdQuestionAsk          CommandType = "thread.question.ask"
 	CmdQuestionClose        CommandType = "thread.question.close"
 	CmdPRTrack              CommandType = "thread.pr.track"
@@ -159,6 +160,7 @@ type Command struct {
 	ReviewOpen      *ReviewThreadOpened        `json:"reviewOpen,omitempty"`
 	ReviewReply     *ReviewThreadReplied       `json:"reviewReply,omitempty"`
 	ReviewStatus    *ReviewThreadStatusChanged `json:"reviewStatus,omitempty"`
+	ReviewFix       *ReviewFixLinked           `json:"reviewFix,omitempty"`
 	QuestionAsk     *QuestionAsked             `json:"questionAsk,omitempty"`
 	QuestionClose   *QuestionClosed            `json:"questionClose,omitempty"`
 	PullRequest     *PullRequestRef            `json:"pullRequest,omitempty"`

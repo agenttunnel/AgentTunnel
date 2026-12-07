@@ -247,3 +247,24 @@
   flex-wrap: wrap;
   gap: var(--sp-1);
 }
+
+/* A fix thread's way back to the review that handed it findings. */
+.review-origin {
+  flex-direction: column;
+  align-items: stretch;
+}
+.ro-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.ro-label {
+  color: var(--dim);
+}
+.ro-findings {
+  flex-basis: 100%;
+  margin: 2px 0 2px var(--sp-4);
+  padding: 0;
+  color: var(--dim);
+}

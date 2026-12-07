@@ -148,12 +148,26 @@ func ptr[T any](v T) *T { return &v }
 // An interview offers the subthread tool only while the thread may use it.
 func TestInterviewSubthreadOffer(t *testing.T) {
 	view := gitdiff.BranchView{Branch: "pr", Base: "origin/release", Diff: "+x\n", Stat: "a | 1 +"}
-	with := BuildInterviewPrompt(view, false, "", "q", nil, true)
-	without := BuildInterviewPrompt(view, false, "", "q", nil, false)
+	with := BuildInterviewPrompt(view, false, "", "q", nil, true, "")
+	without := BuildInterviewPrompt(view, false, "", "q", nil, false, "")
 	if !strings.Contains(with, "tool subthread --task") || !strings.Contains(with, "Never start one unasked") {
 		t.Fatalf("subthreads offered, prompt:\n%s", with)
 	}
 	if strings.Contains(without, "subthread") {
 		t.Fatalf("subthreads not offered, prompt:\n%s", without)
+	}
+}
+
+// The user's review rules reach every pass, ingestion and questions alike.
+func TestInterviewCarriesReviewRules(t *testing.T) {
+	view := gitdiff.BranchView{Branch: "pr", Base: "main", Diff: "+x\n", Stat: "a | 1 +"}
+	for _, ingest := range []bool{true, false} {
+		got := BuildInterviewPrompt(view, ingest, "", "q", nil, false, "  - Every exported func has a doc comment.\n")
+		if !strings.Contains(got, "## Review rules") || !strings.Contains(got, "- Every exported func has a doc comment.") {
+			t.Fatalf("ingest=%v: rules missing:\n%s", ingest, got)
+		}
+	}
+	if strings.Contains(BuildInterviewPrompt(view, true, "", "q", nil, false, " "), "Review rules") {
+		t.Fatal("blank rules add no section")
 	}
 }

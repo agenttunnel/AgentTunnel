@@ -35,10 +35,15 @@ Ground rules:
 // BuildInterviewPrompt assembles the prompt of one PR-interview pass. The
 // branch view is the PR as the daemon saw it at the start of the turn; history
 // is the conversation so far. The ingestion turn asks for the PR's summary and
-// diagrams, and later turns answer the human's question.
-func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool) string {
+// diagrams, and later turns answer the human's question. Rules are the
+// user's own review rules from settings, applied to every pass.
+func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules string) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
+	if rules = strings.TrimSpace(rules); rules != "" {
+		b.WriteString("\n\n## Review rules\nThe user's standing rules for every review. Hold the change to them, and file a finding for each one it breaks:\n")
+		b.WriteString(rules)
+	}
 	b.WriteString("\n\n## The pull request\n")
 	fmt.Fprintf(&b, "Branch %s, compared with %s", branch.Branch, branch.Base)
 	if ingest && !branch.Fetched {
