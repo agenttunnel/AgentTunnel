@@ -319,9 +319,10 @@ func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
 func (s *ThreadState) Designing() bool { return s.DesignRuntime != nil }
 
 // sharesWorktree reports whether the thread's checkout belongs to another
-// thread: a subthread's parent, or the build a pipeline review reads.
+// thread: the build a pipeline review reads, or the parent of a subthread
+// started before subthreads owned their worktree.
 func (s *ThreadState) sharesWorktree() bool {
-	return s.ParentThreadID != "" || (s.Worktree != nil && s.Worktree.Inherited)
+	return s.Worktree != nil && s.Worktree.Inherited
 }
 
 // Mode is what the thread is for, read from its runtimes, so a thread that

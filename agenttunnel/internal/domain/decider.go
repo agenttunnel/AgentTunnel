@@ -80,16 +80,16 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if cmd.Worktree == nil || cmd.Worktree.Path == "" {
 			return nil, fmt.Errorf("%w: worktree path is required", ErrInvalidCommand)
 		}
-		// A subthread (or a pipeline review) only ever holds a worktree it shares,
-		// so it may attach (or refresh) an inherited ref and nothing else. A
-		// top-level thread owns at most one worktree, fixed once attached.
+		// A thread that shares a worktree (a pipeline review, or a subthread from
+		// before subthreads owned theirs) may only refresh that inherited ref. A
+		// thread owns at most one worktree, fixed once attached.
 		if s.sharesWorktree() {
 			if !cmd.Worktree.Inherited {
-				return nil, fmt.Errorf("%w: a subthread shares its parent's worktree", ErrInvalidCommand)
+				return nil, fmt.Errorf("%w: thread shares another thread's worktree", ErrInvalidCommand)
 			}
 		} else {
-			if cmd.Worktree.Inherited {
-				return nil, fmt.Errorf("%w: only a subthread inherits a worktree", ErrInvalidCommand)
+			if cmd.Worktree.Inherited && s.ParentThreadID == "" && s.PipelineFrom == "" {
+				return nil, fmt.Errorf("%w: only a subthread or pipeline stage inherits a worktree", ErrInvalidCommand)
 			}
 			if s.Worktree != nil {
 				return nil, fmt.Errorf("%w: thread already has a worktree", ErrInvalidCommand)
@@ -116,8 +116,8 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if s.Worktree == nil {
 			return nil, fmt.Errorf("%w: thread has no worktree to replace", ErrInvalidCommand)
 		}
-		// Same ownership rules as attach: a subthread swaps in an inherited ref,
-		// a top-level thread swaps in one it owns.
+		// Same ownership rules as attach: a shared ref swaps for a shared one, an
+		// owned ref for an owned one.
 		if s.sharesWorktree() != cmd.Worktree.Inherited {
 			return nil, fmt.Errorf("%w: replacement must match the thread's worktree ownership", ErrInvalidCommand)
 		}

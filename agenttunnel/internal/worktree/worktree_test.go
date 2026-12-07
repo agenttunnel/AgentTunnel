@@ -359,3 +359,58 @@ func TestCreateFromStartsAtTheGivenCommit(t *testing.T) {
 		t.Fatalf("worktree HEAD = %s, want %s", got, head)
 	}
 }
+
+// A stacked worktree starts at the parent's committed tip and lands on the
+// parent's branch: gh reads that target from the branch config, and List
+// reports it as the base its ahead count is measured from.
+func TestCreateStackedLandsOnTheParentBranch(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	parent, err := Create(ctx, repo, "parent", "th_parent0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent.Path, "parent.txt"), []byte("p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, parent.Path, "add", "parent.txt")
+	runGit(t, parent.Path, "commit", "-q", "-m", "parent work")
+
+	child, err := CreateStacked(ctx, repo, "child", "th_child00", parent.Branch)
+	if err != nil {
+		t.Fatalf("CreateStacked: %v", err)
+	}
+	if child.Base != parent.Branch || child.Path == parent.Path || child.Branch == parent.Branch {
+		t.Fatalf("child = %+v, want its own branch based on %q", child, parent.Branch)
+	}
+	if _, err := os.Stat(filepath.Join(child.Path, "parent.txt")); err != nil {
+		t.Fatalf("child worktree misses the parent's commit: %v", err)
+	}
+	if got := strings.TrimSpace(runGit(t, repo, "config", "branch."+child.Branch+".gh-merge-base")); got != parent.Branch {
+		t.Fatalf("gh-merge-base = %q, want %q", got, parent.Branch)
+	}
+
+	if err := os.WriteFile(filepath.Join(child.Path, "child.txt"), []byte("c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, child.Path, "add", "child.txt")
+	runGit(t, child.Path, "commit", "-q", "-m", "child work")
+	infos, err := List(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bases := map[string]Info{}
+	for _, info := range infos {
+		bases[info.Branch] = info
+	}
+	if got := bases[child.Branch]; got.Base != parent.Branch || got.Ahead != 1 {
+		t.Fatalf("child listed as %+v, want base %q and 1 ahead", got, parent.Branch)
+	}
+	if got := bases[parent.Branch]; got.Base != "main" || got.Ahead != 1 {
+		t.Fatalf("parent listed as %+v, want base main and 1 ahead", got)
+	}
+
+	if _, err := CreateStacked(ctx, repo, "orphan", "th_orphan0", "agenttunnel/gone"); err == nil {
+		t.Fatal("CreateStacked cut from a branch that does not exist")
+	}
+}
