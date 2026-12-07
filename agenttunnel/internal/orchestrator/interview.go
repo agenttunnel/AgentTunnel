@@ -36,35 +36,19 @@ Ground rules:
 // branch view is the PR as the daemon saw it at the start of the turn; history
 // is the conversation so far. The ingestion turn asks for the PR's summary and
 // diagrams, and later turns answer the human's question. Rules are the
-// user's own review rules from settings, applied to every pass.
-func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules string) string {
+// user's own review rules from settings, applied to every pass. reviews carries
+// the parallel reviewers' notes (see reviewNotes) and is only read on ingestion.
+func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
 	if rules = strings.TrimSpace(rules); rules != "" {
 		b.WriteString("\n\n## Review rules\nThe user's standing rules for every review. Hold the change to them, and file a finding for each one it breaks:\n")
 		b.WriteString(rules)
 	}
-	b.WriteString("\n\n## The pull request\n")
-	fmt.Fprintf(&b, "Branch %s, compared with %s", branch.Branch, branch.Base)
-	if ingest && !branch.Fetched {
-		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
-	}
-	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
-	if len(branch.Commits) > 0 {
-		b.WriteString("\n### Commits\n")
-		b.WriteString(strings.Join(branch.Commits, "\n"))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n### Files changed\n")
-	b.WriteString(strings.TrimSpace(branch.Stat))
-	b.WriteString("\n\n### Diff\n```diff\n")
-	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
-	b.WriteString("\n```\n")
-	if branch.Clipped {
-		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
-	}
+	writePullRequest(&b, branch, ingest)
 
 	if ingest {
+		b.WriteString(reviews)
 		b.WriteString(interviewIngest)
 	} else if strings.TrimSpace(history) != "" {
 		b.WriteString("\n## Conversation so far\n")
@@ -84,6 +68,30 @@ func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userM
 		fmt.Fprintf(&b, interviewSubthreads, contracts.MaxSubthreads)
 	}
 	return b.String()
+}
+
+// writePullRequest writes the PR section every interview and reviewer prompt
+// shares: the branch's commits, its stat and its diff, clipped when large.
+func writePullRequest(b *strings.Builder, branch gitdiff.BranchView, ingest bool) {
+	b.WriteString("\n\n## The pull request\n")
+	fmt.Fprintf(b, "Branch %s, compared with %s", branch.Branch, branch.Base)
+	if ingest && !branch.Fetched {
+		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
+	}
+	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
+	if len(branch.Commits) > 0 {
+		b.WriteString("\n### Commits\n")
+		b.WriteString(strings.Join(branch.Commits, "\n"))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n### Files changed\n")
+	b.WriteString(strings.TrimSpace(branch.Stat))
+	b.WriteString("\n\n### Diff\n```diff\n")
+	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
+	b.WriteString("\n```\n")
+	if branch.Clipped {
+		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
+	}
 }
 
 const interviewIngest = `

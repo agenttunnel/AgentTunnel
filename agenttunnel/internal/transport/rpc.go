@@ -416,6 +416,10 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// ReviewURL and ReviewBatch are the request a review opened on and the batch
+	// it belongs to; empty for a thread that is not a review or a single one.
+	ReviewURL   string `json:"reviewUrl,omitempty"`
+	ReviewBatch string `json:"reviewBatch,omitempty"`
 	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
@@ -570,6 +574,9 @@ type (
 	setInterviewParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Enabled  bool               `json:"enabled"`
+		// Agents is how many reviewers read the request in parallel; nil keeps
+		// the thread's current count.
+		Agents *int `json:"agents,omitempty"`
 	}
 	setRoleRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
@@ -1320,6 +1327,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
+					ReviewURL: st.ReviewURL, ReviewBatch: st.ReviewBatch,
 					DesignRuntime: st.DesignRuntime,
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -2008,6 +2016,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: p.ThreadID, Interview: &p.Enabled,
+			ReviewAgents: p.Agents,
 		}); err != nil {
 			return nil, err
 		}
@@ -2255,6 +2264,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.reviewOpen(ctx, p.ThreadID, p.URL)
+
+	case "review.openMany":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			URLs     []string           `json:"urls"`
+			Prompt   string             `json:"prompt"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs, p.Prompt)
 
 	case "review.branch":
 		var p struct {

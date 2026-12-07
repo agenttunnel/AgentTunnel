@@ -42,14 +42,7 @@ func (d *Dispatcher) reviewThread(ctx context.Context, id contracts.ThreadID) (*
 // records the link. The project's own checkout is never switched. A thread
 // opens one request, before its first message.
 func (d *Dispatcher) reviewOpen(ctx context.Context, id contracts.ThreadID, link string) (any, error) {
-	st, err := d.reviewThread(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if st.Worktree != nil || len(st.Messages) > 0 {
-		return nil, fmt.Errorf("%w: a review opens its pull request before the first message", domain.ErrInvalidCommand)
-	}
-	repo, err := d.projectPath(st.ProjectID)
+	st, repo, err := d.reviewPrecheck(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -57,27 +50,181 @@ func (d *Dispatcher) reviewOpen(ctx context.Context, id contracts.ThreadID, link
 	if err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("review %d %s", head.Number, head.Title)
-	ref, err := worktree.CreateFrom(ctx, repo, name, string(id), head.Commit, head.Base)
+	ref, err := d.attachReview(ctx, id, repo, head, link, "")
 	if err != nil {
 		return nil, err
 	}
+	d.nameReview(ctx, st, head)
+	return map[string]any{"worktree": ref}, nil
+}
+
+// reviewOpenMany opens several requests at once: one review thread each, every
+// one linked to the others by a batch id, the first thread's id. The thread the
+// call names takes the first link and the others become new threads cut from
+// their own request heads. Every head is fetched before anything is created, so
+// one bad link fails the whole call. A non-empty prompt starts the first turn
+// on the new threads only; the caller starts the first thread itself.
+func (d *Dispatcher) reviewOpenMany(ctx context.Context, id contracts.ThreadID, links []string, prompt string) (any, error) {
+	st, repo, err := d.reviewPrecheck(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	links, err = reviewLinks(links)
+	if err != nil {
+		return nil, err
+	}
+	heads := make([]scm.RequestHead, len(links))
+	for i, link := range links {
+		if heads[i], err = d.forgeClient().FetchRequest(ctx, repo, link); err != nil {
+			return nil, err
+		}
+	}
+	if len(links) == 1 {
+		if _, err := d.attachReview(ctx, id, repo, heads[0], links[0], ""); err != nil {
+			return nil, err
+		}
+		d.nameReview(ctx, st, heads[0])
+		return map[string]any{"threadIds": []contracts.ThreadID{id}}, nil
+	}
+
+	batch := string(id)
+	ids := []contracts.ThreadID{id}
+	for range links[1:] {
+		ids = append(ids, d.newThreadID())
+	}
+	if _, err := d.attachReview(ctx, id, repo, heads[0], links[0], batch); err != nil {
+		return nil, err
+	}
+	d.nameReview(ctx, st, heads[0])
+	for i := 1; i < len(links); i++ {
+		if err := d.openSiblingReview(ctx, st, repo, ids[i], heads[i], links[i], batch); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(prompt) != "" {
+		for _, child := range ids[1:] {
+			turn := contracts.Command{ID: d.nextID(), Type: contracts.CmdTurnStart, ThreadID: child, Text: prompt}
+			if _, err := d.startDetachedTurn(ctx, child, prompt, turn); err != nil {
+				// A sibling that cannot start is recorded, not an error: the
+				// review is open and its owner can start it by hand.
+				d.auditLog("review.batch.start.failed", map[string]any{"threadId": string(child), "error": err.Error()})
+			}
+		}
+	}
+	return map[string]any{"threadIds": ids}, nil
+}
+
+// reviewPrecheck loads the review thread a link opens on and checks that it is
+// still free to open one: no checkout and no message. It returns the project
+// repository the request is fetched from.
+func (d *Dispatcher) reviewPrecheck(ctx context.Context, id contracts.ThreadID) (*domain.ThreadState, string, error) {
+	st, err := d.reviewThread(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if st.Worktree != nil || len(st.Messages) > 0 {
+		return nil, "", fmt.Errorf("%w: a review opens its pull request before the first message", domain.ErrInvalidCommand)
+	}
+	repo, err := d.projectPath(st.ProjectID)
+	if err != nil {
+		return nil, "", err
+	}
+	return st, repo, nil
+}
+
+// reviewLinks trims and checks the links of a batch: one to MaxReviewBatch,
+// none empty, none repeated.
+func reviewLinks(links []string) ([]string, error) {
+	out := make([]string, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	for _, raw := range links {
+		link := strings.TrimSpace(raw)
+		if link == "" {
+			return nil, errors.New("link is required")
+		}
+		if seen[link] {
+			return nil, fmt.Errorf("%w: %s is listed twice", domain.ErrInvalidCommand, link)
+		}
+		seen[link] = true
+		out = append(out, link)
+	}
+	if len(out) == 0 || len(out) > contracts.MaxReviewBatch {
+		return nil, fmt.Errorf("%w: a review batch takes 1 to %d requests", domain.ErrInvalidCommand, contracts.MaxReviewBatch)
+	}
+	return out, nil
+}
+
+// attachReview gives the existing review thread id a checkout of head and
+// records the link (and batch, when it is one of several). The worktree is
+// removed again if it cannot be attached.
+func (d *Dispatcher) attachReview(ctx context.Context, id contracts.ThreadID, repo string, head scm.RequestHead, link, batch string) (contracts.WorktreeRef, error) {
+	ref, err := reviewCheckout(ctx, repo, id, head)
+	if err != nil {
+		return ref, err
+	}
 	if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeAttach, ThreadID: id, Worktree: &ref}); err != nil {
 		_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
-		return nil, err
+		return ref, err
 	}
 	on := true
 	if err := d.dispatchWorktree(ctx, contracts.Command{
-		Type: contracts.CmdInterviewSet, ThreadID: id, Interview: &on, ReviewURL: strings.TrimSpace(link),
+		Type: contracts.CmdInterviewSet, ThreadID: id, Interview: &on,
+		ReviewURL: strings.TrimSpace(link), ReviewBatch: batch,
 	}); err != nil {
-		return nil, err
+		return ref, err
 	}
-	if head.Title != "" && (strings.TrimSpace(st.Title) == "" || st.Title == contracts.DefaultThreadTitle) {
+	return ref, nil
+}
+
+// openSiblingReview creates a review thread for one more request of a batch. It
+// takes the first thread's solo runtime and reviewer count, and its own checkout.
+func (d *Dispatcher) openSiblingReview(ctx context.Context, st *domain.ThreadState, repo string, child contracts.ThreadID, head scm.RequestHead, link, batch string) error {
+	ref, err := reviewCheckout(ctx, repo, child, head)
+	if err != nil {
+		return err
+	}
+	cmds := []contracts.Command{
+		{ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child, Title: reviewTitle(head), ProjectID: st.ProjectID, Worktree: &ref, Owner: contracts.ThreadOwnerUser},
+		{ID: d.nextID(), Type: contracts.CmdSoloRuntimeSet, ThreadID: child, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: *st.SoloRuntime}},
+	}
+	on := true
+	agents := st.ReviewAgents
+	cmds = append(cmds, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: child, Interview: &on,
+		ReviewURL: strings.TrimSpace(link), ReviewBatch: batch, ReviewAgents: &agents,
+	})
+	for _, cmd := range cmds {
+		if err := d.engine.Dispatch(ctx, cmd); err != nil {
+			_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
+			return err
+		}
+	}
+	return nil
+}
+
+// reviewCheckout cuts the worktree a request's head is checked out in: a
+// branch on the request's commit, landing on the branch the request targets.
+func reviewCheckout(ctx context.Context, repo string, id contracts.ThreadID, head scm.RequestHead) (contracts.WorktreeRef, error) {
+	name := fmt.Sprintf("review %d %s", head.Number, head.Title)
+	return worktree.CreateFrom(ctx, repo, name, string(id), head.Commit, head.Base)
+}
+
+// reviewTitle names a review after its request: "Review #N: title", or
+// "Review #N" when the request has none.
+func reviewTitle(head scm.RequestHead) string {
+	if head.Title == "" {
+		return fmt.Sprintf("Review #%d", head.Number)
+	}
+	return fmt.Sprintf("Review #%d: %s", head.Number, head.Title)
+}
+
+// nameReview titles a review thread that still carries its placeholder name.
+func (d *Dispatcher) nameReview(ctx context.Context, st *domain.ThreadState, head scm.RequestHead) {
+	if strings.TrimSpace(st.Title) == "" || st.Title == contracts.DefaultThreadTitle {
 		_ = d.dispatchWorktree(ctx, contracts.Command{
-			Type: contracts.CmdThreadRename, ThreadID: id, Title: fmt.Sprintf("Review #%d: %s", head.Number, head.Title),
+			Type: contracts.CmdThreadRename, ThreadID: st.ID, Title: reviewTitle(head),
 		})
 	}
-	return map[string]any{"worktree": ref}, nil
 }
 
 // reviewBranch is what the review view shows: the branch the thread reviews
