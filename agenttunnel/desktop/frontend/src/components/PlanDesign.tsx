@@ -35,11 +35,31 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
   const [view, setView] = useState<"board" | "document">("board");
   const [open, setOpen] = useState<Open>(null);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   // The diagram being drawn, with the plan it was read from: the save rewrites that plan.
   const [drawing, setDrawing] = useState<{ diagram: Diagram; plan: string } | null>(null);
   const edited = thread.sharedAuthors?.plan === "user";
 
   const persist = (next: string) => rpc.call("plan.save", { threadId: thread.id, plan: next });
+
+  // The export code (the HTML renderer and mermaid) loads on the first export.
+  const exportAs = async (format: "md" | "html") => {
+    setExporting(true);
+    try {
+      const { designFileName, designTitle, exportDesignHtml } = await import("../lib/designExport");
+      const { saveTextFile } = await import("../lib/saveFile");
+      const name = designFileName(plan, thread.title, format);
+      if (format === "md") {
+        await saveTextFile(name, plan, "text/markdown");
+      } else {
+        await saveTextFile(name, await exportDesignHtml(plan, designTitle(plan, thread.title)), "text/html");
+      }
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const save = async (next: string) => {
     setSaving(true);
@@ -83,19 +103,30 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
             {edited && " · edited by you, the planner revises from your version"}
           </p>
         </div>
-        <div className="design-views" role="tablist" aria-label="Design view">
-          {(["board", "document"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="tab"
-              aria-selected={view === v}
-              className={`sm${view === v ? " on" : ""}`}
-              onClick={() => setView(v)}
-            >
-              {v === "board" ? "Diagrams" : "Document"}
+        <div className="design-tools">
+          <div className="design-views" role="tablist" aria-label="Design view">
+            {(["board", "document"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                className={`sm${view === v ? " on" : ""}`}
+                onClick={() => setView(v)}
+              >
+                {v === "board" ? "Diagrams" : "Document"}
+              </button>
+            ))}
+          </div>
+          <div className="design-export" role="group" aria-label="Export design">
+            <span>Export</span>
+            <button type="button" className="ghost sm" disabled={exporting} onClick={() => void exportAs("md")}>
+              Markdown
             </button>
-          ))}
+            <button type="button" className="ghost sm" disabled={exporting} onClick={() => void exportAs("html")}>
+              HTML
+            </button>
+          </div>
         </div>
       </header>
       {working && <p className="design-note">The planner is revising the plan. Editing unlocks when it finishes.</p>}

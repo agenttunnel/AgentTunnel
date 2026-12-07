@@ -128,6 +128,19 @@
   display: flex;
   gap: var(--sp-1);
 }
+.design-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.design-export {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--faint);
+  font-size: var(--fs-sm);
+}
 .design button.on {
   border-color: var(--accent-line);
   background: var(--accent-soft);
