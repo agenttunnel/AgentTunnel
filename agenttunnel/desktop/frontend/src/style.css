@@ -4898,10 +4898,20 @@ table.grid tr.rowlink:active td {
 }
 .sub-caret {
   margin-left: 6px;
+  padding: 0 4px;
   color: var(--faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
   font-size: 10.5px;
   font-weight: 500;
+  line-height: 17px;
   white-space: nowrap;
+}
+.sub-caret:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-3);
+  border-color: transparent;
 }
 .tb-bar {
   display: flex;
