@@ -32,6 +32,17 @@ Ground rules:
 - Stay honest. The code, the diff and the commit messages are your memory. Where they do not say why something was done, say that, and offer your best reading as a reading.
 - Cite what you rely on as file:line.`
 
+// reviewRulesSection renders the user's standing review rules for any agent that
+// reviews a change: the solo pass and every parallel reviewer share it. Blank
+// rules render nothing.
+func reviewRulesSection(rules string) string {
+	rules = strings.TrimSpace(rules)
+	if rules == "" {
+		return ""
+	}
+	return "\n\n## Review rules\nThe user's standing rules for every review. Hold the change to them, and file a finding for each one it breaks:\n" + rules
+}
+
 // BuildInterviewPrompt assembles the prompt of one PR-interview pass. The
 // branch view is the PR as the daemon saw it at the start of the turn; history
 // is the conversation so far. The ingestion turn asks for the PR's summary and
@@ -41,10 +52,7 @@ Ground rules:
 func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
-	if rules = strings.TrimSpace(rules); rules != "" {
-		b.WriteString("\n\n## Review rules\nThe user's standing rules for every review. Hold the change to them, and file a finding for each one it breaks:\n")
-		b.WriteString(rules)
-	}
+	b.WriteString(reviewRulesSection(rules))
 	writePullRequest(&b, branch, ingest)
 
 	if ingest {

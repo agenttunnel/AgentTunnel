@@ -195,7 +195,7 @@ func TestReviewerPromptsFrameEachFocus(t *testing.T) {
 	view := gitdiff.BranchView{Branch: "pr", Base: "origin/main", Diff: "+x\n", Stat: "a | 1 +"}
 	seen := map[string]bool{}
 	for _, lens := range reviewLenses {
-		p := buildReviewerPrompt(view, lens)
+		p := buildReviewerPrompt(view, lens, "")
 		if !strings.Contains(p, "## Your focus\n"+lens) || !strings.Contains(p, "## The pull request") || !strings.Contains(p, "Read only.") {
 			t.Fatalf("reviewer prompt for %q:\n%s", lens, p)
 		}
@@ -203,6 +203,25 @@ func TestReviewerPromptsFrameEachFocus(t *testing.T) {
 			t.Fatalf("two focuses produced one prompt")
 		}
 		seen[p] = true
+	}
+}
+
+// Every parallel reviewer carries the user's review rules, rendered by the same
+// helper as the solo pass; blank rules add no section.
+func TestReviewerPromptsCarryReviewRules(t *testing.T) {
+	view := gitdiff.BranchView{Branch: "pr", Base: "origin/main", Diff: "+x\n", Stat: "a | 1 +"}
+	const rules = "  - Every exported func has a doc comment.\n"
+	for _, lens := range reviewLenses {
+		p := buildReviewerPrompt(view, lens, rules)
+		if !strings.Contains(p, "## Review rules") || !strings.Contains(p, "- Every exported func has a doc comment.") {
+			t.Fatalf("reviewer prompt for %q lacks the review rules:\n%s", lens, p)
+		}
+		if !strings.Contains(p, reviewRulesSection(rules)) {
+			t.Fatalf("reviewer prompt does not use reviewRulesSection:\n%s", p)
+		}
+		if strings.Contains(buildReviewerPrompt(view, lens, " \n"), "Review rules") {
+			t.Fatalf("blank rules rendered a section for %q", lens)
+		}
 	}
 }
 

@@ -72,6 +72,10 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// fetches, so the base does not move under the questions that follow.
 	var branch gitdiff.BranchView
 	var reviews string
+	var rules string
+	if o.runner.settings != nil {
+		rules = o.runner.settings.ReviewRules()
+	}
 	ingest := state.Interview && ingesting(state)
 	if state.Interview {
 		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), state.ReviewBase(), interviewDiffBudget, ingest)
@@ -81,7 +85,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		// Several reviewers read the request before the solo agent does, once,
 		// on ingestion. The solo agent merges their notes into its own review.
 		if ingest && state.ReviewAgents >= 2 {
-			reviews, err = o.runInterviewReviewers(ctx, threadID, id, rt, branch, state.ReviewAgents)
+			reviews, err = o.runInterviewReviewers(ctx, threadID, id, rt, branch, state.ReviewAgents, rules)
 			if err != nil {
 				return err
 			}
@@ -111,10 +115,6 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		history := renderHistory(priorMessages(state, userMessage))
 		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state), stackedBase(state))
 		if state.Interview {
-			rules := ""
-			if o.runner.settings != nil {
-				rules = o.runner.settings.ReviewRules()
-			}
 			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews)
 		}
 		if o.runner.fluidUI() {
