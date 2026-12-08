@@ -1779,6 +1779,7 @@ export default function App() {
   const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
     history.record({
       label,
+      threadIds: [threadId],
       undo: () => callDaemon(method, { threadId, ...before }),
       redo: () => callDaemon(method, { threadId, ...after }),
     });
@@ -1799,7 +1800,7 @@ export default function App() {
     const renamed = renameTarget;
     const from = renamed.title;
     const renameTo = (name: string) => () => callDaemon("thread.rename", { threadId: renamed.id, title: name });
-    history.record({ label: "rename", undo: renameTo(from), redo: renameTo(title) });
+    history.record({ label: "rename", threadIds: [renamed.id], undo: renameTo(from), redo: renameTo(title) });
     setRenameTarget(null);
     await reloadThreads();
     if (activeId === renamed.id) refresh(activeId).catch(() => undefined);
@@ -1830,6 +1831,7 @@ export default function App() {
       const n = changed.length === 1 ? "thread" : `${changed.length} threads`;
       history.record({
         label: `${archived ? "archive" : "restore"} ${n}`,
+        threadIds: changed,
         undo: async () => {
           for (const threadId of changed) {
             await callDaemon("thread.setArchived", { threadId, enabled: wasArchived.get(threadId) ?? false });
@@ -1852,6 +1854,7 @@ export default function App() {
       for (const threadId of ids) {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
+        history.forget(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1873,6 +1876,7 @@ export default function App() {
       return;
     }
     const deleted = deleteTarget;
+    history.forget(deleted.id);
     setDeleteTarget(null);
     await reloadThreads();
     // Deleting the open thread closes back to the thread list.
@@ -1908,6 +1912,7 @@ export default function App() {
       try {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
+        history.forget(threadId);
       } catch (e) {
         failures++;
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
@@ -2589,12 +2594,15 @@ export default function App() {
   // Description saves still in flight, by thread: a start waits for them so the
   // first prompt is built from the saved text.
   const describePending = useRef(new Map<string, Promise<unknown>>());
+  // The last description the daemon holds for each draft, so a save can record what it replaced.
+  const draftDescriptions = useRef(new Map<string, string>());
   const openDraftEditor = useCallback(
     async (id: string) => {
       const rpc = rpcRef.current;
       if (!rpc) return;
       try {
         const st = await rpc.call<{ description?: string }>("thread.get", { threadId: id });
+        draftDescriptions.current.set(id, st.description ?? "");
         setDraftEdit({ id, description: st.description ?? "" });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), null);
@@ -2637,6 +2645,18 @@ export default function App() {
     if (!rpc) return;
     const saved = rpc
       .call("thread.describe", { threadId: id, description })
+      .then(() => {
+        const prev = draftDescriptions.current.get(id) ?? "";
+        draftDescriptions.current.set(id, description);
+        if (prev !== description) {
+          history.record({
+            label: "description",
+            threadIds: [id],
+            undo: () => callDaemon("thread.describe", { threadId: id, description: prev }),
+            redo: () => callDaemon("thread.describe", { threadId: id, description }),
+          });
+        }
+      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
     describePending.current.set(id, saved);
     saved.finally(() => {
@@ -2653,6 +2673,7 @@ export default function App() {
         if (from && from !== title) {
           history.record({
             label: "rename",
+            threadIds: [id],
             undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
             redo: () => callDaemon("thread.rename", { threadId: id, title }),
           });
@@ -3053,6 +3074,7 @@ export default function App() {
     const name = field === "autoMode" ? "auto mode" : "peer messages";
     history.record({
       label: `${name} ${value ? "on" : "off"}`,
+      threadIds: [threadId],
       undo: () => callDaemon(method, { threadId, enabled: !value }),
       redo: () => callDaemon(method, { threadId, enabled: value }),
     });
@@ -3098,6 +3120,7 @@ export default function App() {
     await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
     history.record({
       label: "schedule",
+      threadIds: [threadId],
       undo: () => callDaemon("thread.unschedule", { threadId }),
       redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
     });
@@ -3114,6 +3137,7 @@ export default function App() {
     if (waiting) {
       history.record({
         label: "cancel schedule",
+        threadIds: [threadId],
         undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
         redo: () => callDaemon("thread.unschedule", { threadId }),
       });
@@ -3205,8 +3229,18 @@ export default function App() {
   const setInterview = async (enabled: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const threadId = activeId;
+    const before = thread?.id === threadId ? !!thread.interview : null;
     try {
-      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+      await rpc.call("thread.setInterview", { threadId, enabled });
+      if (before !== null) {
+        history.record({
+          label: enabled ? "interview on" : "interview off",
+          threadIds: [threadId],
+          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
+          redo: () => callDaemon("thread.setInterview", { threadId, enabled }),
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3218,15 +3252,22 @@ export default function App() {
   const setPlan = async (rts: LeadRuntimeView[] | null) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const threadId = activeId;
+    const planParams = (list: LeadRuntimeView[] | null) => ({
+      threadId,
+      runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
+    });
+    const before = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
     try {
-      await rpc.call("thread.setPlan", {
-        threadId: activeId,
-        runtimes: (rts ?? []).map((rt) => ({
-          harness: rt.harness ?? "",
-          model: rt.model ?? "",
-          variant: rt.variant ?? "",
-        })),
-      });
+      await rpc.call("thread.setPlan", planParams(rts));
+      if (before !== null) {
+        history.record({
+          label: rts ? "plan mode" : "plan mode off",
+          threadIds: [threadId],
+          undo: () => callDaemon("thread.setPlan", planParams(before)),
+          redo: () => callDaemon("thread.setPlan", planParams(rts)),
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
