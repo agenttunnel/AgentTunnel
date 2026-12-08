@@ -253,10 +253,43 @@ Agents coordinate beyond the turn loop:
   review pass. `pipeline.return` sends text back a stage, such as a review
   finding to the build that made the branch.
 
+## Autopilot (experimental)
+
+Off by default; turn it on under Settings → Autopilot (`settings.set` with
+`autopilot` for a headless daemon). A decision model picks, from your rules,
+quota and the request:
+
+- solo, team or plan-first on a thread's first turn, and the model to use;
+- the model of each task a lead dispatches;
+- whether to resume, switch harness or model, or stop when a run fails or is
+  rate limited (at most two retries per run).
+
+After a turn that changes sensitive paths, 8 or more files or 300 or more lines,
+it recommends a review. That one is a rule, not the model, and it starts nothing.
+
+Each decision is a note in the thread. *Shadow* records them and changes
+nothing; *On* applies them. A model you change on a thread afterwards is kept.
+
+The daemon runs no model itself. Point it at any server that answers
+`POST /v1/systemone`. That server receives your request text and a failed run's
+error output, so keep it local unless you trust it:
+
+```bash
+# vLLM >= 0.32 (needs more than 8 GB of RAM for this model)
+vllm serve LiquidAI/d1-3B
+# or llama.cpp >= b11960, which runs the 2B model on a laptop;
+# set the server to http://127.0.0.1:8080 and the model to LiquidAI/d1-2B
+llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192 --port 8080
+```
+
+d1 is under Liquid's LFM Open License, which does not cover commercial use by
+companies with $10M or more in annual revenue.
+
 ## Where features live
 
 | Feature                                                       | Where                                                                      |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Autopilot (experimental): flow, model and recovery decisions  | `internal/autopilot/`, `orchestrator/autopilot.go`                         |
 | Roles: orchestrator, planner, executor, tester, reviewer, facilitator, plus experimental context manager and wildcard | `contracts/role.go` — a **registry**, so custom roles can be added |
 | Run any agent                                                 | `providers/` — 5 built-in drivers behind one interface                     |
 | Auto mode (orchestrator picks each task's model)              | `orchestrator/runner.go` `resolveModel`                                    |

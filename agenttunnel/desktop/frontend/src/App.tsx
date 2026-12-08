@@ -407,7 +407,18 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
+export type AutopilotModelView = { harness: string; model?: string; note?: string };
+/** The experimental Autopilot's setup. */
+export type AutopilotView = {
+  mode: "off" | "shadow" | "on";
+  endpoint: string;
+  decisionModel: string;
+  rules: string;
+  models: AutopilotModelView[];
+};
 export type SettingsView = {
+  /** Absent on a daemon that predates Autopilot. */
+  autopilot?: AutopilotView;
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */
@@ -4687,7 +4698,8 @@ export default function App() {
   const composerHidden = setupMode;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
-  const lastMsg = lastTurn?.[lastTurn.length - 1];
+  // Autopilot's notes are about the turn, so they are not how it ended.
+  const lastMsg = lastTurn?.filter((m) => m.author !== "autopilot").pop();
   const showNextStep =
     !!activeSummary?.worktree &&
     running.length === 0 &&

@@ -159,7 +159,12 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		actions.Log("knowledge.persist", map[string]any{"error": err.Error()})
 	})
 
+	// One quota reader, shared by the usage panel and Autopilot, so they share
+	// its cache.
+	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits())
+
 	runner := orchestrator.NewRunner(orchestrator.Deps{
+		Limits:    limits,
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,
@@ -260,7 +265,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Updater:        updater,
 		Version:        opts.Version,
 		HarnessUpdates: harnessUpdates,
-		Limits:         providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits()),
+		Limits:         limits,
 		Relay:          relay,
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,

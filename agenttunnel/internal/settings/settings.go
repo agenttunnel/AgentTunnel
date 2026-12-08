@@ -55,6 +55,7 @@ type Store struct {
 	// reviewRules are the user's standing rules for review mode, placed in
 	// every reviewer prompt.
 	reviewRules string
+	autopilot   contracts.AutopilotConfig
 }
 
 // Relay is the outbound relay configuration. The zero value is off: the daemon
@@ -89,6 +90,8 @@ type fileConfig struct {
 	MasterRuntime     *fileMasterRuntimeConfig  `json:"masterRuntime,omitempty"`
 	MasterReporter    bool                      `json:"masterReporter,omitempty"`
 	ReviewRules       string                    `json:"reviewRules,omitempty"`
+
+	Autopilot *contracts.AutopilotConfig `json:"autopilot,omitempty"`
 }
 
 type fileRoleConfig struct {
@@ -204,6 +207,9 @@ func (s *Store) apply(fc fileConfig) {
 	}
 	s.masterReporter = fc.MasterReporter
 	s.reviewRules = fc.ReviewRules
+	if fc.Autopilot != nil {
+		s.autopilot = *fc.Autopilot
+	}
 }
 
 // --- reads ---
@@ -581,6 +587,62 @@ func (s *Store) SetReviewRules(rules string) {
 	s.persistLocked()
 }
 
+// --- autopilot (experimental) ---
+
+// The decision server Autopilot talks to when none is configured: vLLM's
+// default address, serving Liquid's d1.
+const (
+	DefaultAutopilotEndpoint = "http://127.0.0.1:8000"
+	DefaultAutopilotModel    = "LiquidAI/d1-3B"
+)
+
+// Autopilot returns the Autopilot setup with its defaults filled in: off,
+// the default decision server, and Claude's three sizes as the models to pick
+// from.
+func (s *Store) Autopilot() contracts.AutopilotConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.autopilot
+	if c.Mode == "" {
+		c.Mode = contracts.AutopilotOff
+	}
+	if c.Endpoint == "" {
+		c.Endpoint = DefaultAutopilotEndpoint
+	}
+	if c.DecisionModel == "" {
+		c.DecisionModel = DefaultAutopilotModel
+	}
+	c.Models = slices.Clone(c.Models)
+	if len(c.Models) == 0 {
+		c.Models = []contracts.AutopilotModel{
+			{Harness: contracts.HarnessClaude, Model: "haiku", Note: "small and fast: questions, typos, one-line or mechanical changes"},
+			{Harness: contracts.HarnessClaude, Model: "sonnet", Note: "everyday features and bug fixes"},
+			{Harness: contracts.HarnessClaude, Model: "opus", Note: "largest: hard debugging, design, changes across many files"},
+		}
+	}
+	return c
+}
+
+// SetAutopilot replaces the Autopilot setup. Entries without a known harness
+// are dropped.
+func (s *Store) SetAutopilot(c contracts.AutopilotConfig) {
+	c.Endpoint = strings.TrimRight(strings.TrimSpace(c.Endpoint), "/")
+	c.DecisionModel = strings.TrimSpace(c.DecisionModel)
+	c.Rules = strings.TrimSpace(c.Rules)
+	models := make([]contracts.AutopilotModel, 0, len(c.Models))
+	for _, m := range c.Models {
+		m.Model, m.Note = strings.TrimSpace(m.Model), strings.TrimSpace(m.Note)
+		if m.Harness.Valid() {
+			models = append(models, m)
+		}
+	}
+	c.Models = models
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autopilot = c
+	s.persistLocked()
+}
+
 // --- persistence ---
 
 func (s *Store) snapshotLocked() fileConfig {
@@ -627,6 +689,9 @@ func (s *Store) snapshotLocked() fileConfig {
 	}
 	fc.MasterReporter = s.masterReporter
 	fc.ReviewRules = s.reviewRules
+	if c := s.autopilot; c.Mode != "" || len(c.Models) > 0 || c.Rules != "" || c.Endpoint != "" {
+		fc.Autopilot = &c
+	}
 	return fc
 }
 
