@@ -986,9 +986,10 @@ export default function App() {
     candidates: WorktreeRow[];
     dirtyCount: number;
   } | null>(null);
-  const [pruneBusy, setPruneBusy] = useState(false);
-  const [pruneError, setPruneError] = useState<string | null>(null);
   const scanningWorktrees = useRef(false);
+  // Checkouts a background prune is removing now, so a second click does not
+  // aim at paths already on their way out.
+  const pruningPaths = useRef(new Set<string>());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
@@ -1624,25 +1625,34 @@ export default function App() {
     if (failure) setWorktreesError(failure);
   };
 
-  /** Removes every merged, clean checkout in one pass, then reloads each
-   * affected project once. Dirty worktrees never reach here: they need the
-   * per-card discard confirmation, and the daemon refuses them unforced. */
-  const pruneMergedWorktrees = async (targets: { projectId: string; path: string }[]) => {
+  /** Removes merged, clean checkouts in the background. The caller does not
+   * wait: removals run one at a time, then each affected project reloads once.
+   * A failure (usually a running turn in that checkout) lands on the worktrees
+   * error line. Dirty worktrees never reach here: they need the per-card discard
+   * confirmation, and the daemon refuses them unforced. */
+  const pruneMergedWorktrees = (targets: { projectId: string; path: string }[]) => {
     const rpc = rpcRef.current;
-    if (!rpc || targets.length === 0) return { failure: null, failed: [] as string[] };
-    let failure: string | null = null;
-    const failed: string[] = [];
-    for (const target of targets) {
+    const fresh = targets.filter((t) => !pruningPaths.current.has(t.path));
+    if (!rpc || fresh.length === 0) return;
+    for (const t of fresh) pruningPaths.current.add(t.path);
+    void (async () => {
+      let failure: string | null = null;
       try {
-        await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
-      } catch (e) {
-        failed.push(target.path);
-        if (!failure) failure = e instanceof Error ? e.message : String(e);
+        for (const target of fresh) {
+          try {
+            await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
+          } catch (e) {
+            if (!failure) failure = e instanceof Error ? e.message : String(e);
+          } finally {
+            pruningPaths.current.delete(target.path);
+          }
+        }
+        await loadWorktrees([...new Set(fresh.map((t) => t.projectId))]);
+        if (failure) setWorktreesError(failure);
+      } catch {
+        // loadWorktrees reports its own failures; the next refresh shows the state.
       }
-    }
-    await loadWorktrees([...new Set(targets.map((t) => t.projectId))]);
-    if (failure) setWorktreesError(failure);
-    return { failure, failed };
+    })();
   };
 
   /** The once-a-day background pass behind the prune prompt. It reads every
@@ -1687,7 +1697,6 @@ export default function App() {
       const dirtyCount = rows.filter((r) => r.tone === "merged-dirty").length;
       saveWorktreeScanAt(Date.now());
       if (candidates.length > 0) {
-        setPruneError(null);
         setPrunePrompt({ candidates, dirtyCount });
       }
     } catch {
@@ -1698,31 +1707,15 @@ export default function App() {
     }
   }, [projects, loadWorktrees]);
 
-  const pruneFromPrompt = async () => {
+  const pruneFromPrompt = () => {
     if (!prunePrompt) return;
-    setPruneBusy(true);
-    setPruneError(null);
-    try {
-      const { failure, failed } = await pruneMergedWorktrees(
-        prunePrompt.candidates.map(({ project, worktree }) => ({
-          projectId: project.id,
-          path: worktree.path,
-        })),
-      );
-      if (failure) {
-        // Keep the ones that survived so a retry does not aim at paths already
-        // gone. The message is usually a running turn in that checkout.
-        const kept = new Set(failed);
-        setPrunePrompt((prev) =>
-          prev ? { ...prev, candidates: prev.candidates.filter((c) => kept.has(c.worktree.path)) } : prev,
-        );
-        setPruneError(failure);
-      } else {
-        setPrunePrompt(null);
-      }
-    } finally {
-      setPruneBusy(false);
-    }
+    pruneMergedWorktrees(
+      prunePrompt.candidates.map(({ project, worktree }) => ({
+        projectId: project.id,
+        path: worktree.path,
+      })),
+    );
+    setPrunePrompt(null);
   };
 
   const openWorktreeThread = (projectId: string, threadId: string) => {
@@ -4304,18 +4297,12 @@ export default function App() {
     <PrunePrompt
       candidates={prunePrompt.candidates}
       dirtyCount={prunePrompt.dirtyCount}
-      busy={pruneBusy}
-      error={pruneError}
-      onPrune={() => pruneFromPrompt().catch(() => undefined)}
+      onPrune={pruneFromPrompt}
       onReview={() => {
         setPrunePrompt(null);
-        setPruneError(null);
         showHome("worktrees");
       }}
-      onDismiss={() => {
-        setPrunePrompt(null);
-        setPruneError(null);
-      }}
+      onDismiss={() => setPrunePrompt(null)}
     />
   );
 
