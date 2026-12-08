@@ -19,6 +19,10 @@ var reviewLenses = []string{
 	"Fit: check the change against the codebase's existing patterns, and whether it is the smallest change that solves the problem.",
 }
 
+// reviewerIDPrefix marks a PR interview's reviewers. They work for a solo agent,
+// so they are not a team.
+const reviewerIDPrefix = "agent-review-"
+
 // reviewerResult is one reviewer's notes, or why it has none.
 type reviewerResult struct {
 	Name    string
@@ -40,7 +44,7 @@ func (o *Orchestrator) runInterviewReviewers(ctx context.Context, threadID contr
 		name := fmt.Sprintf("reviewer-%d", i+1)
 		results[i] = reviewerResult{Name: name, Focus: reviewLenses[i%len(reviewLenses)]}
 		tasks[i] = contracts.DispatchTask{
-			AgentID:       contracts.AgentID(fmt.Sprintf("agent-review-%d", i+1)),
+			AgentID:       contracts.AgentID(fmt.Sprintf(reviewerIDPrefix+"%d", i+1)),
 			ParentAgentID: anchor,
 			Name:          name,
 			Role:          contracts.RoleReviewer,
