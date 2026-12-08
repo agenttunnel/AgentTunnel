@@ -271,6 +271,10 @@ export type ThreadState = {
   reviewUrl?: string;
   /** The fixes a review handed off, oldest first: which findings went to which thread. */
   reviewFixes?: ReviewFixLink[] | null;
+  /** The first review of a multi-request batch; absent for a single review. */
+  reviewBatch?: string;
+  /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
+  reviewAgents?: number;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   messages: Message[] | null;
@@ -334,6 +338,10 @@ export type ThreadSummary = {
   pendingQuestions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
+  /** The pull or merge request a review opened on. */
+  reviewUrl?: string;
+  /** The first review of a multi-request batch; the strip lists its members. */
+  reviewBatch?: string;
   /** A draft has not had its first turn yet. */
   draft?: boolean;
   /** The GitLab issue the thread was started from, if any. */
@@ -2872,13 +2880,17 @@ export default function App() {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at a pull or merge request link: the daemon fetches
-   * its head into a worktree of its own. Throws the daemon's reason on failure. */
-  const openReviewLink = async (url: string) => {
+  /** Points a review thread at one or more pull or merge request links: the
+   * daemon fetches each head into a worktree of its own. A batch starts its
+   * sibling reviews on the opener; this thread's own opener is sent by the
+   * wizard. Throws the daemon's reason on failure. */
+  const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("review.open", { threadId: activeId, url });
+    if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
+    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
     refresh(activeId).catch(() => undefined);
+    refreshThreadList();
   };
 
   // Stable handles for the memoized thread lists.
@@ -3213,13 +3225,14 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
-  /** Turns the PR interview on or off. It needs solo mode, and ending solo
-   * mode ends it. */
-  const setInterview = async (enabled: boolean) => {
+  /** Turns the PR interview on or off, and sets how many reviewers read the
+   * change first (omitted keeps the current count). It needs solo mode, and
+   * ending solo mode ends it. */
+  const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     try {
-      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+      await rpc.call("thread.setInterview", { threadId: activeId, enabled, ...(agents === undefined ? {} : { agents }) });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -5112,7 +5125,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
-                    openReview={openReviewLink}
+                    openReview={openReviewLinks}
                   />
                 </div>
               )}

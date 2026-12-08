@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
+import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
 import {
   PlanPickers,
   RuntimePickers,
@@ -15,11 +16,11 @@ export type ThreadWizardProps = ThreadSetupProps & {
   onStart: () => void;
   /** Label for the start button. */
   startLabel: string;
-  /** Turns the PR interview on or off; it needs solo mode on to turn on. */
-  setInterview: (on: boolean) => Promise<void>;
-  /** Fetches a pull or merge request link into the review's own worktree.
-   * Rejects with the reason when the link cannot be opened. */
-  openReview: (url: string) => Promise<void>;
+  /** Turns the PR interview on or off, and sets its reviewer count; it needs solo mode on to turn on. */
+  setInterview: (on: boolean, agents?: number) => Promise<void>;
+  /** Fetches one or more pull or merge request links, each into a review's own
+   * worktree. Rejects with the reason when a link cannot be opened. */
+  openReview: (urls: string[]) => Promise<void>;
 };
 
 type WizardStep = 1 | 2 | 3;
@@ -62,10 +63,15 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   const [step, setStep] = useState<WizardStep>(() => initialWizardStep(thread, summary));
   const planOn = !!thread?.planRuntimes?.length;
   const designOn = !!thread?.designRuntime;
-  const [reviewUrl, setReviewUrl] = useState("");
+  const [reviewText, setReviewText] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const interviewOn = !!thread?.interview;
+  const reviewLinks = parseReviewLinks(reviewText);
+  const reviewTooMany = reviewLinks.length > MAX_REVIEW_BATCH;
+  const reviewers = thread?.reviewAgents && thread.reviewAgents > 1 ? thread.reviewAgents : 1;
+  // A linked review's requests are already opened; the button starts its read.
+  const reviewPending = interviewOn && reviewLinks.length > 0 && !thread?.reviewUrl;
   const solo = !!thread?.soloRuntime;
   // Implement is the default: no other mode is on. Its Team/Solo choice is the
   // solo runtime, and PR review is solo too, so it is not a separate choice here.
@@ -90,13 +96,14 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   }, [thread?.id]);
 
   const start = async () => {
+    if (reviewTooMany) return;
     // A review opened on a link must have the request's head checked out before
     // the first pass reads it; a link that cannot be opened keeps the wizard here.
-    if (interviewOn && reviewUrl.trim() && !thread?.reviewUrl) {
+    if (reviewPending) {
       setOpening(true);
       setOpenError("");
       try {
-        await openReview(reviewUrl.trim());
+        await openReview(reviewLinks);
       } catch (e) {
         setOpenError(e instanceof Error ? e.message : String(e));
         setStep(1);
@@ -229,31 +236,66 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           </div>
         )}
         {step === 1 && interviewOn && (
-          <label className="wizard-link">
-            <span>Pull request or merge request link</span>
-            <input
-              type="url"
-              value={thread?.reviewUrl ?? reviewUrl}
-              disabled={opening || !!thread?.reviewUrl}
-              placeholder="https://github.com/owner/repo/pull/123"
-              spellCheck={false}
-              onChange={(e) => {
-                setReviewUrl(e.target.value);
-                setOpenError("");
-              }}
-              onKeyDown={(e) => e.key === "Enter" && void start()}
-            />
-            {openError ? (
-              <span className="hint err-text" role="alert">
-                {openError}
-              </span>
-            ) : (
-              <span className="hint">
-                The branch is fetched from origin into a worktree of its own. Leave it empty to review the branch this
-                project is on.
-              </span>
-            )}
-          </label>
+          <>
+            <label className="wizard-link">
+              <span>Pull or merge request links</span>
+              <textarea
+                value={thread?.reviewUrl ?? reviewText}
+                disabled={opening || !!thread?.reviewUrl}
+                rows={Math.min(Math.max(reviewLinks.length, 1), 4)}
+                placeholder={"https://github.com/owner/repo/pull/123\nOne link per line, up to 8"}
+                spellCheck={false}
+                onChange={(e) => {
+                  setReviewText(e.target.value);
+                  setOpenError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void start();
+                  }
+                }}
+              />
+              {reviewTooMany ? (
+                <span className="hint err-text" role="alert">
+                  A batch reviews at most {MAX_REVIEW_BATCH} requests. Remove {reviewLinks.length - MAX_REVIEW_BATCH}.
+                </span>
+              ) : openError ? (
+                <span className="hint err-text" role="alert">
+                  {openError}
+                </span>
+              ) : (
+                <span className="hint">
+                  {reviewLinks.length > 1
+                    ? "Each request gets its own review and worktree, fetched from origin. The first one opens here."
+                    : "The branch is fetched from origin into a worktree of its own. Leave it empty to review the branch this project is on."}{" "}
+                  Press ⌘ Enter to start.
+                </span>
+              )}
+            </label>
+            <div className="wizard-reviewers">
+              <span className="wizard-reviewers-label">Reviewers</span>
+              <div className="view-toggle" role="group" aria-label="Reviewers">
+                {[1, 2, 3, 4].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={reviewers === n ? "primary" : undefined}
+                    aria-pressed={reviewers === n}
+                    disabled={opening}
+                    onClick={() => reviewers !== n && void setInterview(true, n)}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <p className="hint">
+                {reviewers > 1
+                  ? `${reviewers} reviewers read the change in parallel, then the reviewer merges their notes into one set of findings.`
+                  : "One reviewer reads the change. Set more to have several read it in parallel first."}
+              </p>
+            </div>
+          </>
         )}
 
         {step === 2 && !settings && <p className="hint">Loading roles…</p>}
@@ -353,8 +395,14 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
             Next: {STEPS[step].label}
           </button>
         )}
-        <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
-          {opening ? "Fetching the request..." : startLabel}
+        <button type="button" className="primary wizard-start" disabled={opening || reviewTooMany} onClick={() => void start()}>
+          {opening
+            ? reviewLinks.length > 1
+              ? "Fetching the requests..."
+              : "Fetching the request..."
+            : reviewPending && reviewLinks.length > 1
+              ? `Review ${reviewLinks.length} requests...`
+              : startLabel}
         </button>
       </div>
     </div>

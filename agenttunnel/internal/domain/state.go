@@ -148,6 +148,12 @@ type ThreadState struct {
 	// ReviewURL is the pull or merge request an interview was opened on; its
 	// head is checked out in the thread's worktree. Empty for the project's branch.
 	ReviewURL string `json:"reviewUrl,omitempty"`
+	// ReviewBatch is the first thread's id when this review was opened with
+	// others in a multi-MR batch; empty for a single review.
+	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// ReviewAgents is how many reviewers read the request in parallel before the
+	// solo agent merges their notes. 0 and 1 both mean one reviewer.
+	ReviewAgents int `json:"reviewAgents,omitempty"`
 	// RoleRuntimes holds thread-scoped runtime overrides keyed by role id. They
 	// win over the daemon-wide settings.RoleConfig for this thread only, so two
 	// concurrent turns can run different runtimes. Read through RoleRuntimeFor.

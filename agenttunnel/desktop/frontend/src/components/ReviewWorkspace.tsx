@@ -4,6 +4,7 @@ import { useEscapeClose } from "../lib/escape";
 import { getPref, setPref } from "../lib/prefs";
 import { useStreamingLine, type ReplySource } from "../lib/liveLog";
 import { openExternal, type Rpc } from "../lib/rpc";
+import { batchOf, requestLabel } from "../lib/reviewBatch";
 import { fixTask, fixTitle, parseFindings, stripFindings, type Finding } from "../lib/reviewFindings";
 import { fileStatus, type DiffFileLike, type DiffLike } from "./DiffView";
 import { Markdown } from "./Markdown";
@@ -37,14 +38,6 @@ function loadFixes(threadId: string): Fixes {
   } catch {
     return {};
   }
-}
-
-/** "PR #7" or "MR !7" from the request link; the plain branch has no number. */
-function requestLabel(url: string): string {
-  const pr = /\/pull\/(\d+)/.exec(url);
-  if (pr) return `PR #${pr[1]}`;
-  const mr = /\/merge_requests\/(\d+)/.exec(url);
-  return mr ? `MR !${mr[1]}` : "Branch";
 }
 
 export type ReviewWorkspaceProps = {
@@ -127,6 +120,8 @@ export function ReviewWorkspace({
     working ||
     threads.some((t) => (t.id === thread.pipelineFrom || t.parentThreadId === thread.id) && (t.runningAgents ?? 0) > 0);
   useEffect(() => (editing ? undefined : load()), [editing, load]);
+
+  const batch = useMemo(() => batchOf(threads, thread), [threads, thread.reviewBatch]);
 
   const messages = thread.messages ?? [];
   const findings = useMemo(
@@ -280,6 +275,28 @@ export function ReviewWorkspace({
       </header>
 
       {pipeline}
+
+      {batch.length > 0 && (
+        <nav className="rv-batch" aria-label="Reviews in this batch">
+          {batch.map((t) => {
+            const running = (t.runningAgents ?? 0) > 0;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={t.id === thread.id ? "on" : undefined}
+                aria-current={t.id === thread.id ? "page" : undefined}
+                title={t.reviewUrl}
+                onClick={() => t.id !== thread.id && onOpenThread(t.id)}
+              >
+                <span className="rv-kind">{requestLabel(t.reviewUrl ?? "")}</span>
+                <span className="rv-batch-title">{t.title}</span>
+                <span className={`rv-state ${running ? "busy" : ""}`}>{running ? "Running" : t.waiting ? "Waiting" : "Idle"}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       <nav className="rv-switch" aria-label="Review panes">
         {(["rail", "diff", "chat"] as const).map((p) => (

@@ -166,6 +166,8 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.SoloRuntime = nil
 			s.Interview = false
 			s.ReviewURL = ""
+			s.ReviewBatch = ""
+			s.ReviewAgents = 0
 		} else {
 			rt := p.Runtime
 			s.SoloRuntime = &rt
@@ -184,8 +186,12 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.InterviewSet:
 		s.Interview = p.Enabled
 		s.ReviewURL = ""
+		s.ReviewBatch = ""
+		s.ReviewAgents = 0
 		if p.Enabled {
 			s.ReviewURL = p.URL
+			s.ReviewBatch = p.Batch
+			s.ReviewAgents = p.Agents
 		}
 
 	case contracts.RoleRuntimeSet:
