@@ -13,6 +13,29 @@ import (
 // change is clipped and the agent reads the rest from the checkout with git.
 const interviewDiffBudget = 120_000
 
+// promptArgLimit keeps an interview prompt under Linux's limit on one argument
+// (MAX_ARG_STRLEN, 128 KiB): every driver passes the prompt as an argument. The
+// margin covers the Fluid UI and image notes solo.go appends after the build.
+const promptArgLimit = 120_000
+
+// clipSlack is the room left for the "diff was clipped" note when the diff is
+// shortened to fit promptArgLimit.
+const clipSlack = 512
+
+// clipLines cuts text to at most max bytes, at a line boundary when it can.
+func clipLines(text string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(text) <= max {
+		return text
+	}
+	if cut := strings.LastIndexByte(text[:max], '\n'); cut >= 0 {
+		return text[:cut+1]
+	}
+	return text[:max]
+}
+
 // ingesting reports whether the next interview turn is the ingestion turn: the
 // thread has no reply from the agent yet. A failed ingestion leaves none, so
 // the next turn ingests again.
@@ -50,6 +73,20 @@ func reviewRulesSection(rules string) string {
 // user's own review rules from settings, applied to every pass. reviews carries
 // the parallel reviewers' notes (see reviewNotes) and is only read on ingestion.
 func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
+	prompt := buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+	over := len(prompt) - promptArgLimit
+	if over <= 0 || branch.Diff == "" {
+		return prompt
+	}
+	// The prompt is too long to pass as one argument. The diff gives way, since
+	// the agent can read the rest from the checkout; the notes and rules stay.
+	branch.Diff = clipLines(branch.Diff, len(branch.Diff)-over-clipSlack)
+	branch.Clipped = true
+	return buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+}
+
+// buildInterviewPrompt is BuildInterviewPrompt before the length check.
+func buildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
 	b.WriteString(reviewRulesSection(rules))

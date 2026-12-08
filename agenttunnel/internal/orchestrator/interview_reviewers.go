@@ -108,8 +108,16 @@ func reviewNotes(results []reviewerResult) string {
 			fmt.Fprintf(&b, "No notes: %s.\n", r.Failure)
 			continue
 		}
-		b.WriteString(strings.TrimSpace(r.Notes))
+		notes := strings.TrimSpace(r.Notes)
+		if len(notes) > maxReviewerNotes {
+			notes = clipLines(notes, maxReviewerNotes) + "\n(the rest of these notes was cut to fit the prompt)"
+		}
+		b.WriteString(notes)
 		b.WriteString("\n")
 	}
 	return b.String()
 }
+
+// maxReviewerNotes caps one reviewer's notes in the ingestion prompt, so that
+// four reviewers cannot take the room the diff needs under promptArgLimit.
+const maxReviewerNotes = 24_000
