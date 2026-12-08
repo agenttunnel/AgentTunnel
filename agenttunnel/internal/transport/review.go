@@ -87,29 +87,41 @@ func (d *Dispatcher) reviewOpenMany(ctx context.Context, id contracts.ThreadID, 
 		return map[string]any{"threadIds": []contracts.ThreadID{id}}, nil
 	}
 
+	// From here the batch is created on a context the client cannot cancel: a
+	// dropped socket must not leave some threads created and others not.
+	bg := context.WithoutCancel(ctx)
 	batch := string(id)
 	ids := []contracts.ThreadID{id}
 	for range links[1:] {
 		ids = append(ids, d.newThreadID())
 	}
-	if _, err := d.attachReview(ctx, id, repo, heads[0], links[0], batch); err != nil {
+	if _, err := d.attachReview(bg, id, repo, heads[0], links[0], batch); err != nil {
 		return nil, err
 	}
-	d.nameReview(ctx, st, heads[0])
+	d.nameReview(bg, st, heads[0])
+	// Creation stops at the first sibling that fails. The ones already made stay
+	// open and are started below, and the error names the link that failed.
+	created := ids[:1]
+	var createErr error
 	for i := 1; i < len(links); i++ {
-		if err := d.openSiblingReview(ctx, st, repo, ids[i], heads[i], links[i], batch); err != nil {
-			return nil, err
+		if err := d.openSiblingReview(bg, st, repo, ids[i], heads[i], links[i], batch); err != nil {
+			createErr = fmt.Errorf("open %s: %w", links[i], err)
+			break
 		}
+		created = append(created, ids[i])
 	}
 	if strings.TrimSpace(prompt) != "" {
-		for _, child := range ids[1:] {
+		for _, child := range created[1:] {
 			turn := contracts.Command{ID: d.nextID(), Type: contracts.CmdTurnStart, ThreadID: child, Text: prompt}
-			if _, err := d.startDetachedTurn(ctx, child, prompt, turn); err != nil {
+			if _, err := d.startDetachedTurn(bg, child, prompt, turn); err != nil {
 				// A sibling that cannot start is recorded, not an error: the
 				// review is open and its owner can start it by hand.
 				d.auditLog("review.batch.start.failed", map[string]any{"threadId": string(child), "error": err.Error()})
 			}
 		}
+	}
+	if createErr != nil {
+		return nil, createErr
 	}
 	return map[string]any{"threadIds": ids}, nil
 }
