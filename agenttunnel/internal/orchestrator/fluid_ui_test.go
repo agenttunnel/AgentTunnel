@@ -84,8 +84,51 @@ func TestFluidUIInLeadStaticHalf(t *testing.T) {
 	if !strings.Contains(on.Static, fluidUIHelp+fluidUILead) {
 		t.Fatalf("lead static half misses fluid UI:\n%s", on.Static)
 	}
+	final := SplitOrchestratorPrompt(OrchestratorPrompt{FluidUI: true, Final: true, UserMessage: "go"})
+	if !strings.Contains(final.Static, fluidUIFinal) {
+		t.Fatalf("closing report prompt misses the fluid block requirement:\n%s", final.Static)
+	}
 	off := SplitOrchestratorPrompt(OrchestratorPrompt{UserMessage: "go"})
 	if strings.Contains(off.String(), "## Fluid UI") {
 		t.Fatalf("fluid UI is off but the lead prompt documents it:\n%s", off.String())
+	}
+}
+
+// A closing report that has no ```fluid block gets one when fluid UI is on:
+// the lead is asked for it once and the block joins the report. With fluid UI
+// off the report stands as the lead wrote it.
+func TestFluidReportGetsBlockWhenOn(t *testing.T) {
+	script := strings.ReplaceAll(`case "$1" in
+  *"Reply with that block only"*) printf '{"type":"text","text":"@@fluid\\n<p>green</p>\\n@@"}\n' ;;
+  *) printf '{"type":"text","text":"The build is green."}\n' ;;
+esac`, "@@", "```")
+	for _, on := range []bool{false, true} {
+		r, eng, ctx := newPromptHarness(t, script)
+		r.settings.SetFluidUI(on)
+		if err := New(r).RunTurn(ctx, "t1", "report the build"); err != nil {
+			t.Fatalf("run turn (fluid on=%v): %v", on, err)
+		}
+		state, _ := eng.State(ctx, "t1")
+		report := orchestratorReport(state)
+		if !on {
+			if report != "The build is green." {
+				t.Fatalf("fluid UI is off but the report changed: %q", report)
+			}
+			continue
+		}
+		if !strings.Contains(report, "The build is green.") || !hasFluidBlock(report) {
+			t.Fatalf("fluid UI is on but the report has no fluid block: %q", report)
+		}
+	}
+}
+
+func TestHasFluidBlock(t *testing.T) {
+	if !hasFluidBlock("intro\n```fluid\n<p>x</p>\n```") {
+		t.Fatal("a ```fluid fence was not found")
+	}
+	for _, text := range []string{"```html\n<p>x</p>\n```", "```fluids\n", "plain prose"} {
+		if hasFluidBlock(text) {
+			t.Fatalf("hasFluidBlock(%q) = true, want false", text)
+		}
 	}
 }
