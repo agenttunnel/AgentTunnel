@@ -64,6 +64,9 @@ let mermaidQueue: Promise<unknown> = Promise.resolve();
  */
 export function renderMermaid(source: string, theme?: "default" | "dark"): Promise<string> {
   const run = mermaidQueue.then(async () => {
+    // mermaid's sanitizer binds to the DOM when it loads; loaded without one, it stays
+    // broken for the whole process. Fail here instead, and the caller keeps the source.
+    if (typeof document === "undefined") throw new Error("mermaid needs a DOM");
     const mermaid = await loadMermaid();
     // solarized-light is the only light theme; every other one is dark.
     const light = document.documentElement.dataset.theme === "solarized-light";
