@@ -133,7 +133,9 @@ func (d *Dispatcher) reviewPrecheck(ctx context.Context, id contracts.ThreadID) 
 }
 
 // reviewLinks trims and checks the links of a batch: one to MaxReviewBatch,
-// none empty, none repeated.
+// none empty, none repeated. Two links that resolve to the same request count
+// as repeated even when they are spelled differently, since the trailing slash
+// and the host's case are not part of a request's identity.
 func reviewLinks(links []string) ([]string, error) {
 	out := make([]string, 0, len(links))
 	seen := make(map[string]bool, len(links))
@@ -142,10 +144,14 @@ func reviewLinks(links []string) ([]string, error) {
 		if link == "" {
 			return nil, errors.New("link is required")
 		}
-		if seen[link] {
+		key := link
+		if req, err := scm.ParseRequestURL(link); err == nil {
+			key = fmt.Sprintf("%s/%s/%s#%d", req.Provider, req.Host, req.Repo, req.Number)
+		}
+		if seen[key] {
 			return nil, fmt.Errorf("%w: %s is listed twice", domain.ErrInvalidCommand, link)
 		}
-		seen[link] = true
+		seen[key] = true
 		out = append(out, link)
 	}
 	if len(out) == 0 || len(out) > contracts.MaxReviewBatch {

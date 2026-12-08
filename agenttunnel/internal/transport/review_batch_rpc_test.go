@@ -149,10 +149,24 @@ func TestReviewLinksAndTitles(t *testing.T) {
 		"repeated": {"a", " a "},
 		"blank":    {"a", " "},
 		"too many": tooManyLinks(),
+		// The same request spelled two ways is still one request: the trailing
+		// slash and the host's case are not part of its identity.
+		"repeated request": {
+			"https://github.com/o/r/pull/1",
+			"https://GitHub.com/o/r/pull/1/",
+		},
 	} {
 		if _, err := reviewLinks(urls); err == nil {
 			t.Fatalf("%s batch was accepted", name)
 		}
+	}
+	// Distinct requests in one repository are two review threads, so the
+	// identity check must not collapse a batch down to its repository.
+	if got, err := reviewLinks([]string{
+		"https://github.com/o/r/pull/1",
+		"https://github.com/o/r/pull/2",
+	}); err != nil || len(got) != 2 {
+		t.Fatalf("two distinct requests = %q, %v", got, err)
 	}
 	if title := reviewTitle(scm.RequestHead{RequestURL: scm.RequestURL{Number: 8}}); title != "Review #8" {
 		t.Fatalf("untitled request = %q", title)
