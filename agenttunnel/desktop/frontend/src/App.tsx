@@ -51,6 +51,7 @@ import { PeerChat } from "./components/PeerChat";
 import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
+import { groupBoard } from "./lib/board";
 import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
@@ -2487,6 +2488,11 @@ export default function App() {
   );
   const pendingComments = useMemo(() => comments.filter((c) => !c.submitted), [comments]);
   const running = useMemo(() => agents.filter((a) => a.status === "running"), [agents]);
+  const boardColumns = useMemo(() => groupBoard(agents, thread?.tasks), [agents, thread?.tasks]);
+  const boardCount = useMemo(
+    () => Object.values(boardColumns).reduce((sum, cards) => sum + cards.length, 0),
+    [boardColumns],
+  );
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
@@ -4831,9 +4837,7 @@ export default function App() {
               title="This thread's tasks and agents"
             >
               Tasks
-              {agents.some((a) => a.role !== "orchestrator") && (
-                <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
-              )}
+              {boardCount > 0 && <span className="pill">{boardCount}</span>}
             </div>
             )}
             {docs.open.length > 0 && (
@@ -5314,7 +5318,13 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <div className="board-view">
-            <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
+            <KanbanBoard
+              agents={agents}
+              columns={boardColumns}
+              roleNames={rolesById}
+              questions={thread?.questions}
+              onOpenAgent={openAgent}
+            />
           </div>
         ) : tab === "doc" ? (
           docs.open.length === 0 ? null : (
