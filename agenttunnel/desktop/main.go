@@ -6,11 +6,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -28,6 +30,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 	clientprefs "github.com/agenttunnel/agenttunnel-go/internal/prefs"
 	"github.com/agenttunnel/agenttunnel-go/internal/toolcli"
@@ -308,7 +311,7 @@ func clientAssets(daemonURL, token string, saved webui.PrefsFunc) http.Handler {
 	// `all:frontend/dist` guarantees the directory exists, so fs.Sub cannot fail.
 	spa, _ := fs.Sub(assets, "frontend/dist")
 	seeded := webui.HandlerFor(spa, saved)
-	daemon := daemonProxy(daemonURL, token)
+	daemon := bufferUploads(daemonProxy(daemonURL, token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/attachments", "/prefs":
@@ -318,6 +321,28 @@ func clientAssets(daemonURL, token string, saved webui.PrefsFunc) http.Handler {
 		default:
 			files.ServeHTTP(w, r)
 		}
+	})
+}
+
+// bufferUploads reads a request body the webview streamed without a
+// Content-Length. Wails reports such a request as ContentLength 0, and the
+// reverse proxy treats 0 as "no body", so an image upload would reach the
+// daemon empty. Bodies are capped at one image plus a byte, so an oversized
+// upload still fails in the daemon with its normal too-large answer.
+func bufferUploads(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody || r.ContentLength > 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, contracts.MaxImageBytes+1))
+		if err != nil {
+			http.Error(w, "image exceeds the size limit", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		next.ServeHTTP(w, r)
 	})
 }
 
