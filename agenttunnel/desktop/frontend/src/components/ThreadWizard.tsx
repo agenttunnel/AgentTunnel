@@ -282,6 +282,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
                     type="button"
                     className={reviewers === n ? "primary" : undefined}
                     aria-pressed={reviewers === n}
+                    disabled={opening}
                     onClick={() => reviewers !== n && void setInterview(true, n)}
                   >
                     {n}
