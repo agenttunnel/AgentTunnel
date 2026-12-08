@@ -7087,6 +7087,9 @@ button.danger-text {
   cursor: pointer;
   font: inherit;
 }
+.board-card.plan-only {
+  cursor: default;
+}
 .board-card:hover {
   border-color: var(--border-strong);
 }
