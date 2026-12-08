@@ -45,3 +45,31 @@ func TestClientAssetsProxiesDaemonRoutesWithBearer(t *testing.T) {
 		t.Fatalf("daemon saw path %q", got)
 	}
 }
+
+// unknownLength hides the reader's type, so net/http cannot measure it. The
+// window's asset handler builds upload requests this way: WebKit streams the
+// body and sends no Content-Length, leaving ContentLength at 0.
+type unknownLength struct{ io.Reader }
+
+func (unknownLength) Close() error { return nil }
+
+// A WebKit upload with no Content-Length must reach the daemon with its bytes.
+// httputil.ReverseProxy drops any body whose ContentLength is 0, so an image
+// arrived as zero bytes and the daemon rejected it as text/plain.
+func TestClientAssetsKeepsUploadBodyWithUnknownLength(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(body)
+	}))
+	defer daemon.Close()
+
+	h := clientAssets(daemon.URL, "tok", func() map[string]string { return nil })
+	req := httptest.NewRequest("POST", "/attachments?threadId=th_x&name=a.png", nil)
+	req.Body = unknownLength{strings.NewReader("image bytes")}
+	req.ContentLength = 0
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if got := rec.Body.String(); got != "image bytes" {
+		t.Fatalf("daemon received %q, want the uploaded bytes", got)
+	}
+}

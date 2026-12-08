@@ -339,7 +339,15 @@ func daemonProxy(base, token string) http.Handler {
 		r.Host = target.Host
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
-	return proxy
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The window's asset handler gives an upload body of unknown length
+		// ContentLength 0, and ReverseProxy drops any body it sees as 0 bytes.
+		// -1 means "unknown" and keeps the body, sent chunked.
+		if r.ContentLength == 0 && r.Body != nil && r.Body != http.NoBody {
+			r.ContentLength = -1
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 // newApp creates the window and wires the shell's capability events. A nil
