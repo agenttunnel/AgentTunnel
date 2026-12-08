@@ -104,10 +104,11 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--sp-4) var(--sp-5) var(--sp-8);
+  padding: var(--sp-4) var(--content-gutter) var(--sp-8);
 }
 .design-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--sp-3);
@@ -126,6 +127,19 @@
 .design-views {
   display: flex;
   gap: var(--sp-1);
+}
+.design-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.design-export {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--faint);
+  font-size: var(--fs-sm);
 }
 .design button.on {
   border-color: var(--accent-line);
@@ -148,13 +162,13 @@
   color: var(--dim);
 }
 .design-doc {
-  max-width: 900px;
+  max-width: var(--content-max);
 }
+/* Cards reflow from one column on a narrow pane to as many as fit; auto-fit stretches a short row to the full width. */
 .design-board {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   gap: var(--sp-3);
-  align-items: start;
 }
 .dg-card {
   display: flex;
@@ -171,11 +185,14 @@
 }
 .dg-card header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
 }
 .dg-card h3 {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: var(--fs-md);
   overflow: hidden;
@@ -194,10 +211,6 @@
 .dg-figure {
   min-width: 0;
   overflow: auto;
-}
-.dg-figure .md-mermaid svg {
-  max-width: 100%;
-  height: auto;
 }
 .dg-edit {
   display: grid;

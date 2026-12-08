@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { ThreadState } from "../App";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
 import type { Rpc } from "../lib/rpc";
+import { DesignExport } from "./DesignExport";
 import { Markdown } from "./Markdown";
 import { type CardOpen, DiagramCard, DrawSheet } from "./PlanDesign";
 
@@ -83,22 +84,25 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
             {edited && " · edited by you, the designer revises from your version"}
           </p>
         </div>
-        <div className="design-views" role="tablist" aria-label="Design view">
-          {(["board", "document"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="tab"
-              aria-selected={view === v}
-              className={`sm${view === v ? " on" : ""}`}
-              onClick={() => {
-                setView(v);
-                setDocDraft(null);
-              }}
-            >
-              {v === "board" ? "Diagrams" : "Document"}
-            </button>
-          ))}
+        <div className="design-tools">
+          <div className="design-views" role="tablist" aria-label="Design view">
+            {(["board", "document"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                className={`sm${view === v ? " on" : ""}`}
+                onClick={() => {
+                  setView(v);
+                  setDocDraft(null);
+                }}
+              >
+                {v === "board" ? "Diagrams" : "Document"}
+              </button>
+            ))}
+          </div>
+          <DesignExport text={design} threadTitle={thread.title} onError={onError} />
         </div>
       </header>
       {working && <p className="design-note">The designer is revising the design. Editing unlocks when it finishes.</p>}

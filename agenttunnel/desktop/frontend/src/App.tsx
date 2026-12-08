@@ -51,6 +51,7 @@ import { PeerChat } from "./components/PeerChat";
 import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
+import { groupBoard } from "./lib/board";
 import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
@@ -190,6 +191,7 @@ import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
 import { appendLive, dropSnapshotOverlap, resetLive, type ReplySource } from "./lib/liveLog";
 import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } from "./lib/threadFold";
+import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
 import { useDialogFocus } from "./lib/dialogFocus";
 
@@ -271,6 +273,10 @@ export type ThreadState = {
   reviewUrl?: string;
   /** The fixes a review handed off, oldest first: which findings went to which thread. */
   reviewFixes?: ReviewFixLink[] | null;
+  /** The first review of a multi-request batch; absent for a single review. */
+  reviewBatch?: string;
+  /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
+  reviewAgents?: number;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   messages: Message[] | null;
@@ -338,6 +344,10 @@ export type ThreadSummary = {
   pendingQuestions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
+  /** The pull or merge request a review opened on. */
+  reviewUrl?: string;
+  /** The first review of a multi-request batch; the strip lists its members. */
+  reviewBatch?: string;
   /** A draft has not had its first turn yet. */
   draft?: boolean;
   /** The GitLab issue the thread was started from, if any. */
@@ -579,10 +589,6 @@ const WORKTREE_SCAN_KEY = "at.worktreeScan";
  * any agent existed). */
 const DETACHED_START_GRACE_MS = 60_000;
 /** Playful verbs for the setup view's Start button. */
-/** The first message of a PR interview: the daemon reads the branch, and the
- * agent ingests it and writes the summary and diagrams. */
-const INTERVIEW_OPENER = "Take in this PR, then walk me through it.";
-
 const START_VERBS = [
   "Brewing",
   "Noodling",
@@ -985,9 +991,10 @@ export default function App() {
     candidates: WorktreeRow[];
     dirtyCount: number;
   } | null>(null);
-  const [pruneBusy, setPruneBusy] = useState(false);
-  const [pruneError, setPruneError] = useState<string | null>(null);
   const scanningWorktrees = useRef(false);
+  // Checkouts a background prune is removing now, so a second click does not
+  // aim at paths already on their way out.
+  const pruningPaths = useRef(new Set<string>());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
@@ -1623,25 +1630,34 @@ export default function App() {
     if (failure) setWorktreesError(failure);
   };
 
-  /** Removes every merged, clean checkout in one pass, then reloads each
-   * affected project once. Dirty worktrees never reach here: they need the
-   * per-card discard confirmation, and the daemon refuses them unforced. */
-  const pruneMergedWorktrees = async (targets: { projectId: string; path: string }[]) => {
+  /** Removes merged, clean checkouts in the background. The caller does not
+   * wait: removals run one at a time, then each affected project reloads once.
+   * A failure (usually a running turn in that checkout) lands on the worktrees
+   * error line. Dirty worktrees never reach here: they need the per-card discard
+   * confirmation, and the daemon refuses them unforced. */
+  const pruneMergedWorktrees = (targets: { projectId: string; path: string }[]) => {
     const rpc = rpcRef.current;
-    if (!rpc || targets.length === 0) return { failure: null, failed: [] as string[] };
-    let failure: string | null = null;
-    const failed: string[] = [];
-    for (const target of targets) {
+    const fresh = targets.filter((t) => !pruningPaths.current.has(t.path));
+    if (!rpc || fresh.length === 0) return;
+    for (const t of fresh) pruningPaths.current.add(t.path);
+    void (async () => {
+      let failure: string | null = null;
       try {
-        await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
-      } catch (e) {
-        failed.push(target.path);
-        if (!failure) failure = e instanceof Error ? e.message : String(e);
+        for (const target of fresh) {
+          try {
+            await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
+          } catch (e) {
+            if (!failure) failure = e instanceof Error ? e.message : String(e);
+          } finally {
+            pruningPaths.current.delete(target.path);
+          }
+        }
+        await loadWorktrees([...new Set(fresh.map((t) => t.projectId))]);
+        if (failure) setWorktreesError(failure);
+      } catch {
+        // loadWorktrees reports its own failures; the next refresh shows the state.
       }
-    }
-    await loadWorktrees([...new Set(targets.map((t) => t.projectId))]);
-    if (failure) setWorktreesError(failure);
-    return { failure, failed };
+    })();
   };
 
   /** The once-a-day background pass behind the prune prompt. It reads every
@@ -1686,7 +1702,6 @@ export default function App() {
       const dirtyCount = rows.filter((r) => r.tone === "merged-dirty").length;
       saveWorktreeScanAt(Date.now());
       if (candidates.length > 0) {
-        setPruneError(null);
         setPrunePrompt({ candidates, dirtyCount });
       }
     } catch {
@@ -1697,31 +1712,15 @@ export default function App() {
     }
   }, [projects, loadWorktrees]);
 
-  const pruneFromPrompt = async () => {
+  const pruneFromPrompt = () => {
     if (!prunePrompt) return;
-    setPruneBusy(true);
-    setPruneError(null);
-    try {
-      const { failure, failed } = await pruneMergedWorktrees(
-        prunePrompt.candidates.map(({ project, worktree }) => ({
-          projectId: project.id,
-          path: worktree.path,
-        })),
-      );
-      if (failure) {
-        // Keep the ones that survived so a retry does not aim at paths already
-        // gone. The message is usually a running turn in that checkout.
-        const kept = new Set(failed);
-        setPrunePrompt((prev) =>
-          prev ? { ...prev, candidates: prev.candidates.filter((c) => kept.has(c.worktree.path)) } : prev,
-        );
-        setPruneError(failure);
-      } else {
-        setPrunePrompt(null);
-      }
-    } finally {
-      setPruneBusy(false);
-    }
+    pruneMergedWorktrees(
+      prunePrompt.candidates.map(({ project, worktree }) => ({
+        projectId: project.id,
+        path: worktree.path,
+      })),
+    );
+    setPrunePrompt(null);
   };
 
   const openWorktreeThread = (projectId: string, threadId: string) => {
@@ -2486,6 +2485,11 @@ export default function App() {
   );
   const pendingComments = useMemo(() => comments.filter((c) => !c.submitted), [comments]);
   const running = useMemo(() => agents.filter((a) => a.status === "running"), [agents]);
+  const boardColumns = useMemo(() => groupBoard(agents, thread?.tasks), [agents, thread?.tasks]);
+  const boardCount = useMemo(
+    () => Object.values(boardColumns).reduce((sum, cards) => sum + cards.length, 0),
+    [boardColumns],
+  );
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
@@ -2900,13 +2904,17 @@ export default function App() {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at a pull or merge request link: the daemon fetches
-   * its head into a worktree of its own. Throws the daemon's reason on failure. */
-  const openReviewLink = async (url: string) => {
+  /** Points a review thread at one or more pull or merge request links: the
+   * daemon fetches each head into a worktree of its own. A batch starts its
+   * sibling reviews on the opener; this thread's own opener is sent by the
+   * wizard. Throws the daemon's reason on failure. */
+  const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("review.open", { threadId: activeId, url });
+    if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
+    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
     refresh(activeId).catch(() => undefined);
+    refreshThreadList();
   };
 
   // Stable handles for the memoized thread lists.
@@ -3241,13 +3249,14 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
-  /** Turns the PR interview on or off. It needs solo mode, and ending solo
-   * mode ends it. */
-  const setInterview = async (enabled: boolean) => {
+  /** Turns the PR interview on or off, and sets how many reviewers read the
+   * change first (omitted keeps the current count). It needs solo mode, and
+   * ending solo mode ends it. */
+  const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     try {
-      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+      await rpc.call("thread.setInterview", { threadId: activeId, enabled, ...(agents === undefined ? {} : { agents }) });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -4314,18 +4323,12 @@ export default function App() {
     <PrunePrompt
       candidates={prunePrompt.candidates}
       dirtyCount={prunePrompt.dirtyCount}
-      busy={pruneBusy}
-      error={pruneError}
-      onPrune={() => pruneFromPrompt().catch(() => undefined)}
+      onPrune={pruneFromPrompt}
       onReview={() => {
         setPrunePrompt(null);
-        setPruneError(null);
         showHome("worktrees");
       }}
-      onDismiss={() => {
-        setPrunePrompt(null);
-        setPruneError(null);
-      }}
+      onDismiss={() => setPrunePrompt(null)}
     />
   );
 
@@ -4870,9 +4873,7 @@ export default function App() {
               title="This thread's tasks and agents"
             >
               Tasks
-              {agents.some((a) => a.role !== "orchestrator") && (
-                <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
-              )}
+              {boardCount > 0 && <span className="pill">{boardCount}</span>}
             </div>
             )}
             {docs.open.length > 0 && (
@@ -5164,7 +5165,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
-                    openReview={openReviewLink}
+                    openReview={openReviewLinks}
                   />
                 </div>
               )}
@@ -5353,7 +5354,13 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <div className="board-view">
-            <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
+            <KanbanBoard
+              agents={agents}
+              columns={boardColumns}
+              roleNames={rolesById}
+              questions={thread?.questions}
+              onOpenAgent={openAgent}
+            />
           </div>
         ) : tab === "doc" ? (
           docs.open.length === 0 ? null : (

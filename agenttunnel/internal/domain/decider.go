@@ -512,7 +512,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if *cmd.Interview && !s.Solo() {
 			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
 		}
-		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
+		if !*cmd.Interview {
+			return []contracts.EventPayload{contracts.InterviewSet{Enabled: false}}, nil
+		}
+		// Omitted fields keep what the thread already has: a setInterview that
+		// only flips reviewer count must not forget the request it reviews.
+		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Batch: s.ReviewBatch, Agents: s.ReviewAgents}
+		if cmd.ReviewURL != "" {
+			set.URL = cmd.ReviewURL
+		}
+		if cmd.ReviewBatch != "" {
+			set.Batch = cmd.ReviewBatch
+		}
+		if cmd.ReviewAgents != nil {
+			if *cmd.ReviewAgents < 0 || *cmd.ReviewAgents > contracts.MaxReviewAgents {
+				return nil, fmt.Errorf("%w: a review takes 0 to %d reviewers", ErrInvalidCommand, contracts.MaxReviewAgents)
+			}
+			set.Agents = *cmd.ReviewAgents
+		}
+		return []contracts.EventPayload{set}, nil
 
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {

@@ -680,3 +680,21 @@
   align-items: stretch;
   gap: 6px;
 }
+.wizard-link textarea {
+  min-height: 2.6em;
+  resize: vertical;
+  font-family: inherit;
+}
+.wizard-reviewers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.wizard-reviewers .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
