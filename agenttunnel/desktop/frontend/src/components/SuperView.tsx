@@ -43,6 +43,19 @@ export function groupSuperThreads(
   return out;
 }
 
+/**
+ * defaultNewThreadProject picks the project the all-threads view starts a new
+ * thread in: the one the user is working in when it still exists, else the
+ * first project, else null (no projects yet). Pure, so it is testable.
+ */
+export function defaultNewThreadProject(
+  projects: Project[],
+  preferred?: string | null,
+): string | null {
+  if (preferred && projects.some((p) => p.id === preferred)) return preferred;
+  return projects[0]?.id ?? null;
+}
+
 function fmtDate(at?: string): string {
   if (!at) return "";
   const date = new Date(at);
@@ -110,22 +123,33 @@ export function SuperView({
   threads,
   projects,
   initialThreadId,
+  currentProjectId,
   onOpen,
+  onNewThread,
   onClose,
 }: {
   threads: ThreadSummary[];
   projects: Project[];
   /** The row to highlight first, when a thread was open behind the overlay. */
   initialThreadId?: string | null;
+  /** The project the user is working in; the new-thread picker starts on it. */
+  currentProjectId?: string | null;
   onOpen: (t: ThreadSummary) => void;
+  /** Starts a thread in the picked project; the caller opens it. */
+  onNewThread: (projectId: string) => void;
   onClose: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string | null>(initialThreadId ?? null);
+  const [pickedProject, setPickedProject] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const boxRef = useDialogFocus<HTMLDivElement>();
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const query = search.trim();
+  // A picked project that was removed falls back to the default.
+  const newProjectId = pickedProject && names.has(pickedProject)
+    ? pickedProject
+    : defaultNewThreadProject(projects, currentProjectId);
 
   const matches = useMemo(() => {
     if (!query) return threads;
@@ -222,6 +246,28 @@ export function SuperView({
             <kbd>{ALL_THREADS_MODIFIER}</kbd>+<kbd>Tab</kbd> cycles
           </span>
         </div>
+        <form
+          className="super-new"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (newProjectId) onNewThread(newProjectId);
+          }}
+        >
+          <label className="super-new-label">
+            New thread in
+            <select
+              aria-label="Project for the new thread"
+              value={newProjectId ?? ""}
+              disabled={projects.length === 0}
+              onChange={(e) => setPickedProject(e.target.value)}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" disabled={!newProjectId}>New thread</button>
+        </form>
         <div className="super-body">
           {query !== "" && matches.length === 0 && (
             <p className="super-empty super-no-match">No threads match that search.</p>
