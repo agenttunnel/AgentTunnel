@@ -295,6 +295,10 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	disp.SetRemoteNotifier(func(st transport.RemoteStatus) {
 		srv.NotifyAll("remote.status.changed", st)
 	})
+	// Settings are shared by every client, so a change in one reaches the rest.
+	disp.SetSettingsNotifier(func(v transport.SettingsView) {
+		srv.NotifyAll("settings.changed", v)
+	})
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
 	srv.FollowThreadChanges(ctx)

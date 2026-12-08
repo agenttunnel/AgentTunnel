@@ -100,7 +100,7 @@ import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
 import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
-import { loadVimKeys, saveVimKeys, useVimKeys } from "./lib/vimKeys";
+import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
@@ -115,9 +115,9 @@ import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { getPref, setPref } from "./lib/prefs";
+import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
-import { applyTheme, loadTheme } from "./lib/themes";
+import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
   ASIDE_META,
   buildCommands,
@@ -182,6 +182,7 @@ import {
   fillSettingsForm,
   flashSaved,
   setModelsNotice,
+  settingsFieldFocused,
 } from "./components/SettingsSheet";
 import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
@@ -970,8 +971,11 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
-  // store; the settings sheet changes it.
-  useEffect(() => applyTheme(loadTheme()), []);
+  // store; the settings sheet changes it, and another client's change repaints here.
+  useEffect(() => {
+    paintTheme(loadTheme());
+  }, []);
+  useEffect(() => onRemoteTheme(paintTheme), []);
   // A short tour opens on its own only until it has been seen once; /help
   // opens the full how-to sheet.
   const [tourOpen, setTourOpen] = useState(showCheatSheetOnLaunch);
@@ -979,6 +983,7 @@ export default function App() {
   const helpOpen = cheatSheetOpen || tourOpen;
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
+  useEffect(() => onVimKeysChanged(setVimKeys), []);
   useVimKeys(vimKeys);
   const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -2030,6 +2035,18 @@ export default function App() {
       });
       // Any thread's durable event may change its list row; this replaces polling.
       rpc.onNotification(({ method, params }) => {
+        // Settings are shared by every client of this daemon: a change made in
+        // another window (desktop or web) lands here.
+        if (method === "settings.changed") {
+          const s = params as SettingsView;
+          setSettings(s);
+          if (!settingsFieldFocused()) fillSettingsForm(s);
+          return;
+        }
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
         if (method !== "thread.changed") return;
         const type = (params as { type?: string } | null)?.type ?? "";
         if (changesThreadList(type)) scheduleBoardReloadRef.current();

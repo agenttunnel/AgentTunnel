@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
 import { Rpc, discover, rediscover, inDesktopShell, openExternal } from "../lib/rpc";
-import { applyTheme, loadTheme } from "../lib/themes";
+import { applyRemotePrefs } from "../lib/prefs";
+import { loadTheme, paintTheme, onRemoteTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
 import { STATUS_LABEL, threadStatus } from "../lib/threadStatus";
 import {
@@ -130,7 +131,7 @@ export default function Overlay() {
 
   // Connect once; refetch on pushes only while the launcher is on screen.
   useEffect(() => {
-    applyTheme(loadTheme());
+    paintTheme(loadTheme());
     let live = true;
     let timer: number | undefined;
     const touched = new Set<string>();
@@ -154,6 +155,10 @@ export default function Overlay() {
           if (shown.current) loadList().catch(() => undefined);
         });
         rpc.onNotification(({ method, params }) => {
+          if (method === "prefs.changed") {
+            applyRemotePrefs(params as Record<string, string | null>);
+            return;
+          }
           if (method !== "thread.changed" || !shown.current) return;
           const p = (params ?? {}) as { threadId?: string; type?: string };
           if (changesThreadList(p.type ?? "")) listChanged = true;
@@ -184,12 +189,15 @@ export default function Overlay() {
     };
   }, [loadList, loadDetail]);
 
+  // Another window saved a theme: repaint this panel to match.
+  useEffect(() => onRemoteTheme(paintTheme), []);
+
   // Each summons starts fresh at the search box. Losing focus hides the panel
   // (the shell does it), so blur is when it stops listening.
   useEffect(() => {
     const off = Events.On("at:overlay-shown", () => {
       shown.current = true;
-      applyTheme(loadTheme());
+      paintTheme(loadTheme());
       setOpenId(null);
       setDetail(null);
       setPreviewId(null);

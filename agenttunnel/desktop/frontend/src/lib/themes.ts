@@ -3,7 +3,7 @@
 // choice. The choice is saved through the prefs store, so the desktop app and
 // every web UI of one daemon show the same theme.
 
-import { getPref, setPref } from "./prefs";
+import { getPref, onPrefsChanged, setPref } from "./prefs";
 
 export type ThemeId =
   | "warp"
@@ -112,11 +112,25 @@ export function loadTheme(): ThemeId {
   return findTheme(getPref(STORAGE_KEY))?.id ?? DEFAULT_THEME;
 }
 
-/** Apply a theme to the document and remember it. Safe to call on every render. */
-export function applyTheme(id: ThemeId): void {
+/** Paints a theme on the document without saving it. Used for the saved theme
+ * at startup and for one another client saved. */
+export function paintTheme(id: ThemeId): Theme {
   const theme = findTheme(id) ?? findTheme(DEFAULT_THEME)!;
   document.documentElement.dataset.theme = theme.id;
   const meta = document.querySelector('meta[name="theme-color"]');
   meta?.setAttribute("content", theme.chrome);
-  setPref(STORAGE_KEY, theme.id);
+  return theme;
+}
+
+/** Apply a theme to the document and save it, so every client of the daemon
+ * shows it. */
+export function applyTheme(id: ThemeId): void {
+  setPref(STORAGE_KEY, paintTheme(id).id);
+}
+
+/** onRemoteTheme calls back when another client saves a theme. */
+export function onRemoteTheme(fn: (id: ThemeId) => void): () => void {
+  return onPrefsChanged((keys) => {
+    if (keys.includes(STORAGE_KEY)) fn(loadTheme());
+  });
 }
