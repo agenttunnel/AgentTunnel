@@ -1028,6 +1028,18 @@ select {
 .app.compact .chat-head {
   display: none;
 }
+/* Compact drops the 900px reading width: the thread's blocks fill the window too. */
+.app.compact .msg,
+.app.compact .turn,
+.app.compact .activity,
+.app.compact .schedule-banner,
+.app.compact .controlled-link,
+.app.compact .stream > .section,
+.app.compact .question-card,
+.app.compact .setup-view,
+.app.compact .aside-models {
+  max-width: none;
+}
 .titlebar {
   grid-column: 1 / -1;
   --wails-draggable: drag;
@@ -2129,44 +2141,6 @@ body.is-resizing * {
   background: var(--panel-2);
   border-color: var(--border);
 }
-.model-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  min-width: 0;
-  margin-left: auto;
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 10.5px;
-}
-.model-summary b {
-  color: var(--muted);
-  font-weight: 600;
-}
-.ms-auto {
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 9.5px;
-  font-weight: 700;
-  border-radius: 999px;
-  padding: 1px 7px;
-  font-family: inherit;
-}
-/* Models live in the detail panel; the summary sits above the role rows. */
-.aside-models {
-  padding: 12px 14px;
-}
-.aside-models .model-summary {
-  margin: 0 0 12px;
-  flex-direction: column;
-  gap: 4px;
-}
-.aside-models .hint {
-  margin: 0 0 10px;
-}
-.aside-models .toggle {
-  margin-bottom: 8px;
-}
 
 /* Pre-run setup: the same settings, full width above the composer. Rows keep
  * the aside's grid so the two surfaces read the same. */
@@ -2208,45 +2182,6 @@ body.is-resizing * {
   padding-top: 6px;
   border-top: 1px solid var(--border-soft);
 }
-.setup-continue {
-  display: block;
-  margin: 12px 0 0 auto;
-  padding: 5px 14px;
-  font-size: 12px;
-}
-/* New-thread wizard: step indicator, mode cards and the Back/Next/Start
- * footer. Each step's body reuses the setup-view rules above. */
-.setup-steps {
-  display: flex;
-  gap: 14px;
-  margin: 0 0 10px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--faint);
-}
-.setup-steps .on {
-  color: var(--accent);
-}
-.setup-mode-cards {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0 0 8px;
-}
-.setup-mode-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-  text-align: left;
-}
-.setup-mode-title {
-  font-weight: 600;
-}
-.setup-mode-sub {
-  font-size: 11.5px;
-  color: var(--dim);
-}
 .setup-mode-card.on {
   border-color: var(--accent-line);
   background: var(--accent-soft);
@@ -2257,17 +2192,122 @@ body.is-resizing * {
   border-color: var(--accent-line);
   background: var(--accent-soft);
 }
-.setup-wizard-footer {
+/* Setup and the models panel share one layout: mode cards, the selected
+ * mode's rows, then status and schedule. Rows use one grid on both surfaces. */
+.aside-models {
+  padding: 12px 14px;
+  max-width: min(900px, 100%);
+  margin: 0 auto;
+}
+.aside-models .hint {
+  margin: 0 0 10px;
+}
+/* Leaves the models panel for the composer, under the setup it follows. */
+.aside-back-chat {
+  width: 100%;
+  margin-top: 16px;
+}
+.aside-models .toggle {
+  margin-bottom: 8px;
+}
+.setup-view .toggle {
+  margin-bottom: 6px;
+}
+.setup-view .hint {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+}
+/* Auto mode: a full-width row with its one-line rule under the name. */
+.toggle.setup-auto {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
+  width: 100%;
+  padding: 8px 12px 8px 10px;
+  border-radius: var(--r-md);
+  margin-bottom: 8px;
 }
-.setup-wizard-footer .setup-back {
-  margin-right: auto;
+.setup-auto-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
-.setup-wizard-footer .setup-continue {
+.setup-auto-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.setup-auto-sub {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.setup-mode-cards {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 0 0 8px;
+}
+.aside-models .setup-mode-cards {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.setup-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  text-align: left;
+  padding: 14px 16px;
+}
+.setup-mode-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.setup-mode-sub {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+/* Rows share one grid on the setup view and the models panel. The switch column
+ * is a fixed width so the header labels sit over the controls they name. */
+:is(.setup-view, .aside-models) {
+  --role-switch-col: 48px;
+}
+:is(.setup-view, .aside-models) .role-edit {
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+}
+:is(.setup-view, .aside-models) .role-edit.has-switch {
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) var(--role-switch-col);
+}
+:is(.setup-view, .aside-models) .role-edit .role-switch {
   margin: 0;
+}
+:is(.setup-view, .aside-models) .role-edit .lead-add {
+  width: auto;
+  margin: 0;
+}
+/* The role table's column labels. Its own class: the Agents tab has .role-head. */
+.setup-role-head {
+  padding: 2px 0;
+  font-size: 11px;
+  color: var(--faint);
+}
+.setup-view .lead-block {
+  margin-top: 8px;
+  padding-top: 6px;
+}
+.setup-view .lead-add {
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  :is(.setup-view, .aside-models) .role-edit,
+  :is(.setup-view, .aside-models) .role-edit.has-switch {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  :is(.setup-view, .aside-models) .role-edit .rn {
+    grid-column: 1 / -1;
+  }
+  :is(.setup-view, .aside-models) .setup-role-head {
+    display: none;
+  }
 }
 .toggle[aria-disabled="true"] {
   opacity: 0.6;
@@ -2462,12 +2502,6 @@ body.is-resizing * {
 .role-edit.parked,
 .role-edit.off {
   opacity: 0.45;
-}
-.aside-models .role-edit.has-switch {
-  grid-template-columns: 1fr 150px 1fr 110px auto;
-}
-.aside-models .role-edit .role-switch {
-  margin: 0;
 }
 .role-switch.disabled {
   cursor: default;
