@@ -8,7 +8,7 @@ import { soloHue } from "../../lib/soloIdentity";
 import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
-import { arrangeThreads, threadSearchScore, visibleThreadRows } from "../../lib/threads";
+import { arrangeThreads, placeOf, threadSearchScore, visibleThreadRows } from "../../lib/threads";
 import { ThreadAge, fmtUpdated } from "../ThreadClock";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../../lib/threadStatus";
 
@@ -43,7 +43,7 @@ export function ThreadSearch() {
 export function useProjectThreads(threads: ThreadSummary[], projectId: string | null) {
   const query = useStoreField(threadSearch, "query").trim();
   const projectThreads = useMemo(() => {
-    const scoped = threads.filter((t) => t.projectId === projectId);
+    const scoped = threads.filter((t) => placeOf(t) === projectId);
     if (query === "") return arrangeThreads(scoped);
     const ranked: { thread: ThreadSummary; score: number }[] = [];
     for (const thread of scoped) {

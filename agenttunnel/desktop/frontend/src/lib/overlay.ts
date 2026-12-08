@@ -6,7 +6,7 @@
 // looked, then what is still running.
 
 import { ASIDE_META, buildCommands, matchCommands, type AsideTabId, type SlashCommand } from "./commands";
-import { threadSearchScore } from "./threads";
+import { GENERAL_PROJECT, threadSearchScore } from "./threads";
 import { threadStatus, type ThreadStatus } from "./threadStatus";
 
 /** The thread.list fields the launcher reads. */
@@ -14,6 +14,7 @@ export type OverlayThread = {
   id: string;
   title: string;
   projectId?: string;
+  general?: boolean;
   firstPrompt?: string;
   archived?: boolean;
   messages: number;
@@ -90,7 +91,7 @@ export function overlaySections(
     kind: "thread",
     key: `thread:${t.id}`,
     thread: t,
-    project: t.projectId ? byId.get(t.projectId) : undefined,
+    project: t.general ? GENERAL_PROJECT : t.projectId ? byId.get(t.projectId) : undefined,
     status: threadStatus(t),
   });
   const live = threads.filter((t) => !t.archived);

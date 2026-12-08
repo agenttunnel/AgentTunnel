@@ -66,6 +66,8 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
   const interviewOn = !!thread?.interview;
+  // PR review needs a project's branch; a General thread has none.
+  const general = !!(thread?.general || summary?.general);
   const solo = !!thread?.soloRuntime;
   // Implement is the default: no other mode is on. Its Team/Solo choice is the
   // solo runtime, and PR review is solo too, so it is not a separate choice here.
@@ -181,22 +183,24 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
               <span className="setup-mode-title">Implement</span>
               <span className="setup-mode-sub">An orchestrator plans the work and dispatches a team.</span>
             </button>
-            <button
-              type="button"
-              className={`setup-mode-card${interviewOn ? " on" : ""}`}
-              aria-pressed={interviewOn}
-              disabled={!firstSoloHarness}
-              title={firstSoloHarness ? undefined : "No harness available yet"}
-              onClick={() => {
-                if (interviewOn || !firstSoloHarness) return;
-                void (solo ? Promise.resolve() : setup.setSolo({ harness: firstSoloHarness })).then(() => setInterview(true));
-              }}
-            >
-              <span className="setup-mode-title">PR review</span>
-              <span className="setup-mode-sub">
-                Review a pull request on its own screen: the diff, the findings, and fixes you can hand to threads.
-              </span>
-            </button>
+            {!general && (
+              <button
+                type="button"
+                className={`setup-mode-card${interviewOn ? " on" : ""}`}
+                aria-pressed={interviewOn}
+                disabled={!firstSoloHarness}
+                title={firstSoloHarness ? undefined : "No harness available yet"}
+                onClick={() => {
+                  if (interviewOn || !firstSoloHarness) return;
+                  void (solo ? Promise.resolve() : setup.setSolo({ harness: firstSoloHarness })).then(() => setInterview(true));
+                }}
+              >
+                <span className="setup-mode-title">PR review</span>
+                <span className="setup-mode-sub">
+                  Review a pull request on its own screen: the diff, the findings, and fixes you can hand to threads.
+                </span>
+              </button>
+            )}
           </div>
         )}
         {step === 1 && implementOn && (
