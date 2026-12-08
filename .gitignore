@@ -17,3 +17,6 @@ agenttunnel/internal/webui/dist/*
 .DS_Store
 *.log
 .idea/
+
+# Agent deliverables: per-turn markdown written into each thread's checkout
+.deliverables/

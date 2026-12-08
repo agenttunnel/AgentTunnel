@@ -2667,6 +2667,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 	case "project.list":
 		return d.projectList(ctx), nil
 
+	case "deliverable.list":
+		return d.deliverableList(ctx)
+
 	case "worktree.list":
 		var p struct {
 			ProjectID string `json:"projectId"`

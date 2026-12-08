@@ -73,6 +73,7 @@ name as its label. Close it with `×`.
 | Project screen | A project's threads in **List** or **Board** view, with search, `New draft`, `New thread`, and **Clean up**. |
 | Orchestrator | The master chat: work across projects in one conversation. |
 | Worktrees | Every project's checkouts, with filters and pruning. See [Worktrees](worktrees.html). |
+| Deliverables | Each thread's per-turn markdown output, grouped by the thread that issued it, newest first. Select one to read it; **Open thread** returns you to the thread. |
 | Stats | Harness usage, model leaderboard, time per task, and team effectiveness. |
 | All threads | An overlay of every thread, grouped by **Needs you**, **Running**, **Finished, not seen yet**, and **Quiet**. `Alt+Tab` opens it and cycles rows. |
 

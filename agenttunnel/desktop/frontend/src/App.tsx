@@ -68,6 +68,7 @@ import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
+import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -344,12 +345,13 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge";
+type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
   projects: "Projects",
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
 };
@@ -450,6 +452,17 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <circle cx="18" cy="6" r="3" />
         <circle cx="6" cy="18" r="3" />
         <path d="M18 9a9 9 0 0 1-9 9" />
+      </>
+    ),
+  },
+  {
+    page: "deliverables",
+    label: "Deliverables",
+    title: "Each thread's turn output as markdown, with a link back to the thread",
+    icon: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M8 13h8M8 17h5" />
       </>
     ),
   },
@@ -4359,6 +4372,29 @@ export default function App() {
             </div>
           </div>
           <InheritedPage rpc={rpcRef.current} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // Deliverables are their own page: every thread's turn output, across projects.
+  if (!projectId && homePage === "deliverables") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Deliverables</h2>
+              <p className="screen-sub">
+                Each thread's turn output as markdown. Open a thread from its group to pick up where it left off.
+              </p>
+            </div>
+          </div>
+          <DeliverablesPage rpc={rpcRef.current} threads={threads} onOpenThread={openWorktreeThread} />
         </div>
         {overlays}
       </div>
