@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,6 +70,9 @@ type Deps struct {
 	// LaunchThreadTurn runs turns the Runner starts on other threads. Nil
 	// falls back to the Runner's own orchestrator.
 	LaunchThreadTurn LaunchThreadTurnFunc
+	// Limits reports subscription quota, which Autopilot weighs. Nil means no
+	// quota is known.
+	Limits *providers.LimitsProvider
 }
 
 // Runner executes dispatched tasks with dependency-aware, bounded concurrency,
@@ -135,6 +139,10 @@ type Runner struct {
 	// the Runner's lifetime, keeps its dispatch sequence growing like any
 	// other orchestrator.
 	background *Orchestrator
+
+	limits *providers.LimitsProvider
+	// pilot is Autopilot's memory between decisions.
+	pilot autopilotState
 }
 
 // NewRunner wires a runner from its dependencies.
@@ -143,6 +151,7 @@ func NewRunner(d Deps) *Runner {
 		d.Clock = time.Now
 	}
 	r := &Runner{
+		limits:        d.Limits,
 		engine:        d.Engine,
 		registry:      d.Registry,
 		roles:         d.Roles,
@@ -529,6 +538,7 @@ func (r *Runner) runAgent(ctx context.Context, threadID contracts.ThreadID, t co
 	}
 
 	var text replyText
+	var tail failureTail
 	produced := false
 	var session string
 stream:
@@ -552,6 +562,7 @@ stream:
 			}
 			ev = e
 		}
+		tail.add(ev)
 		r.captureSession(ctx, threadID, t.AgentID, spec, ev, "", &session)
 		if stdoutOutput(ev) {
 			produced = true
@@ -596,8 +607,9 @@ stream:
 		msg := noOutputMsg
 		_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: t.AgentID, Kind: contracts.LogError, Text: msg, At: r.clock()})
 		r.publishOutput(threadID, t.AgentID, contracts.LogError, msg)
-		return runOutcome{}, errors.New(msg)
+		return runOutcome{}, tail.wrap(ctx, errors.New(msg))
 	}
+	werr = tail.wrap(ctx, werr)
 
 	// Some harnesses print the `$AT_TOOL tool …` command instead of executing
 	// it with their shell. Route the action kinds through the tool inbox,
@@ -701,17 +713,24 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	if prior := t.Resume; prior != nil && prior.ID != "" && t.ResumePrompt != "" && prior.Harness == harness && prior.Model == model {
 		spec.SessionID, spec.Resume, spec.Prompt = prior.ID, true, t.ResumePrompt
 	}
-	out, err := r.runAgent(ctx, threadID, t, spec)
-	if (err != nil || out.werr != nil) && !out.produced && ctx.Err() == nil {
-		// A run that fails before doing anything — a stale resumed session, a
-		// harness that would not start, a transient auth or quota blip — is
-		// retried once fresh, with the full task. Nothing it did is repeated.
-		reason := err
-		if reason == nil {
-			reason = out.werr
+	var out runOutcome
+	var err error
+	run := func(rt contracts.LeadRuntime, note string) error {
+		if note == "" {
+			out, err = r.runSubagent(ctx, threadID, t, spec, fresh)
+		} else {
+			again := fresh
+			again.Harness, again.Model, again.Variant = rt.Harness, rt.Model, rt.Variant
+			again.Prompt += note
+			out, err = r.runAgent(ctx, threadID, t, again)
 		}
-		r.auditLog("session.fallback", map[string]any{"agentId": string(t.AgentID), "resume": spec.Resume, "error": errString(reason)})
-		out, err = r.runAgent(ctx, threadID, t, fresh)
+		return cmp.Or(err, out.werr)
+	}
+	// A curator run is housekeeping; it is not worth a retry.
+	if curate {
+		_ = run(contracts.LeadRuntime{}, "")
+	} else {
+		_, _ = r.recovering(ctx, threadID, t.AgentID, t.Task, contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}, run)
 	}
 	if err != nil {
 		// A failed rerun must replace an earlier run's result under this name,
@@ -746,6 +765,24 @@ func (r *Runner) storeResult(ctx context.Context, threadID contracts.ThreadID, t
 	key := resultKeyPrefix + t.Name
 	r.notebookFor(threadID).Set(key, stored, string(t.AgentID))
 	r.setSharedContext(ctx, threadID, key, stored, t.AgentID)
+}
+
+// runSubagent runs spec, retrying once from fresh when it fails before doing
+// anything.
+func (r *Runner) runSubagent(ctx context.Context, threadID contracts.ThreadID, t contracts.DispatchTask, spec, fresh providers.SessionSpec) (runOutcome, error) {
+	out, err := r.runAgent(ctx, threadID, t, spec)
+	if (err != nil || out.werr != nil) && !out.produced && ctx.Err() == nil {
+		// A run that fails before doing anything — a stale resumed session, a
+		// harness that would not start, a transient auth or quota blip — is
+		// retried once fresh, with the full task. Nothing it did is repeated.
+		reason := err
+		if reason == nil {
+			reason = out.werr
+		}
+		r.auditLog("session.fallback", map[string]any{"agentId": string(t.AgentID), "resume": spec.Resume, "error": errString(reason)})
+		out, err = r.runAgent(ctx, threadID, t, fresh)
+	}
+	return out, err
 }
 
 // postAgentCall queues one tool call pulled out of an agent's stream — a
@@ -784,6 +821,9 @@ func routedPrintedKind(k toolbox.Kind) bool {
 // role's runtime, with the thread's per-lead override on top. Overriding the
 // harness drops the role's model, which belongs to the role's harness.
 func (r *Runner) leadRuntime(ctx context.Context, threadID contracts.ThreadID, lead int, role contracts.Role) (contracts.Harness, string, string) {
+	if rt, ok := r.movedLead(threadID, leadAgentID(lead)); ok {
+		return rt.Harness, rt.Model, rt.Variant
+	}
 	harness, model, variant := r.roleRuntimeFor(ctx, threadID, role)
 	if r.engine == nil {
 		return harness, model, variant
@@ -814,6 +854,25 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 	defer r.untrackCancel(agentID, tc)
 
 	harness, model, variant := r.leadRuntime(ctx, threadID, lead, role)
+	var text string
+	var calls []ToolCall
+	_, err := r.recovering(ctx, threadID, agentID, r.userRequestFor(ctx, threadID), contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant},
+		func(rt contracts.LeadRuntime, note string) (err error) {
+			attempt := prompt
+			if note != "" {
+				// The move lasts the turn, so later passes stay off the failed model.
+				r.moveLead(threadID, agentID, rt)
+				attempt.Dynamic += note + " Anything you already dispatched is queued; do not dispatch it again."
+			}
+			text, calls, err = r.orchestratorAttempt(ctx, threadID, lead, agentID, role, attempt, pass, images)
+			return err
+		})
+	return text, calls, err
+}
+
+// orchestratorAttempt is one try at a lead's pass on its current runtime.
+func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.ThreadID, lead int, agentID contracts.AgentID, role contracts.Role, prompt SplitPrompt, pass int, images []providers.ImageInput) (string, []ToolCall, error) {
+	harness, model, variant := r.leadRuntime(ctx, threadID, lead, role)
 	if !r.harnessAllowed(harness) {
 		return "", nil, fmt.Errorf("harness %q is disabled", harness)
 	}
@@ -840,7 +899,7 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 		r.auditLog("session.fallback", map[string]any{"agentId": string(agentID), "pass": pass, "resume": spec.Resume, "error": err.Error()})
 		text, calls, produced, err = r.orchestratorRun(ctx, threadID, agentID, pass, passSpec(base, nil, prompt), fp)
 	}
-	if err != nil && produced && ctx.Err() == nil {
+	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(err, calls) {
 		// A pass that spoke or dispatched before its harness exited badly
 		// keeps what it did: failing the turn would throw away the lead's
 		// dispatches and the work behind them. The lead sees the error in its
@@ -876,9 +935,11 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 
 	var text replyText
 	var calls []ToolCall
+	var tail failureTail
 	produced := false
 	var session string
 	for ev := range events {
+		tail.add(ev)
 		r.captureSession(ctx, threadID, agentID, spec, ev, fp, &session)
 		if stdoutOutput(ev) {
 			produced = true
@@ -918,6 +979,7 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 		"agentId": string(agentID), "role": "orchestrator", "pass": pass,
 		"status": statusWord(werr), "error": errString(werr),
 	})
+	werr = tail.wrap(ctx, werr)
 
 	// Some harnesses print the `$AT_TOOL tool …` command instead of executing it
 	// with their shell tool. Treat those lines as real calls so dispatch still
@@ -1013,10 +1075,12 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 	}
 
 	var text replyText
+	var tail failureTail
 	emitted := false
 	var session string
 	for ev := range events {
 		emitted = true
+		tail.add(ev)
 		r.captureSession(ctx, threadID, agentID, spec, ev, "", &session)
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
@@ -1037,10 +1101,10 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 		msg := "harness exited without any output (check its auth or quota)"
 		_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: agentID, Kind: contracts.LogError, Text: msg, At: r.clock()})
 		r.publishOutput(threadID, agentID, contracts.LogError, msg)
-		return "", errors.New(msg)
+		return "", tail.wrap(ctx, errors.New(msg))
 	}
 
-	return strings.TrimSpace(text.String()), werr
+	return strings.TrimSpace(text.String()), tail.wrap(ctx, werr)
 }
 
 // replyText collects an agent's prose. Text deltas are arbitrary chunks of one

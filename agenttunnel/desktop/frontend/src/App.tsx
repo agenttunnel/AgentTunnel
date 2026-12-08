@@ -392,7 +392,18 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
+export type AutopilotModelView = { harness: string; model?: string; note?: string };
+/** The experimental Autopilot's setup. */
+export type AutopilotView = {
+  mode: "off" | "shadow" | "on";
+  endpoint: string;
+  decisionModel: string;
+  rules: string;
+  models: AutopilotModelView[];
+};
 export type SettingsView = {
+  /** Absent on a daemon that predates Autopilot. */
+  autopilot?: AutopilotView;
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */
@@ -4643,6 +4654,7 @@ export default function App() {
     !!lastMsg &&
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
+    lastMsg.author !== "autopilot" &&
     pendingQuestions === 0;
   // A thread in review mode has its own screen in place of the chat and tabs,
   // from the moment its setup is done.

@@ -337,6 +337,8 @@ type MessageSent struct {
 	Author    string     `json:"author"` // "user" | "orchestrator" | agent id
 	Text      string     `json:"text"`
 	Images    []ImageRef `json:"images,omitempty"`
+	// Autopilot is set on an Autopilot note: the decision the text describes.
+	Autopilot *AutopilotDecision `json:"autopilot,omitempty"`
 }
 
 func (MessageSent) eventType() EventType { return EvtMessageSent }

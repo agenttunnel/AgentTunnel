@@ -2440,6 +2440,13 @@ body.is-resizing * {
   outline-offset: 2px;
 }
 
+.autopilot-model {
+  display: grid;
+  grid-template-columns: 130px 170px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
 .role-edit {
   display: grid;
   grid-template-columns: 1fr 150px 1fr 110px;

@@ -231,7 +231,10 @@ func (o *Orchestrator) planRound(ctx context.Context, threadID contracts.ThreadI
 // empty plan.
 func (o *Orchestrator) runPlanAgent(ctx context.Context, threadID contracts.ThreadID, task contracts.DispatchTask, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput) (text, failure string) {
 	o.runner.setStatus(ctx, threadID, task.AgentID, contracts.AgentRunning, "")
-	text, err := o.runner.runSession(ctx, threadID, task.AgentID, contracts.RolePlanner, "planner", rt, prompt, images, 0)
+	_, err := o.runner.recovering(ctx, threadID, task.AgentID, task.Task, rt, func(rt contracts.LeadRuntime, note string) (err error) {
+		text, err = o.runner.runSession(ctx, threadID, task.AgentID, contracts.RolePlanner, "planner", rt, prompt+note, images, 0)
+		return err
+	})
 	finishCtx := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):

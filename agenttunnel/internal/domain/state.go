@@ -158,6 +158,10 @@ type ThreadState struct {
 	// PipelineFrom is the previous stage of a plan → build → review pipeline:
 	// the thread whose output this one carries on. Fixed at creation.
 	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
+	// AutopilotPick is the runtime Autopilot last applied to this thread's
+	// turns. While the thread still runs on it, Autopilot may pick again; once
+	// the user changes it, their choice stands.
+	AutopilotPick *contracts.LeadRuntime `json:"autopilotPick,omitempty"`
 	// Owner records who started the thread: the user or an orchestrator. It
 	// is fixed at creation. Empty means the user — logs recorded before
 	// owners existed carry no value.
@@ -456,6 +460,10 @@ func (s *ThreadState) Clone() *ThreadState {
 	c.TriggeredFrom = append([]contracts.ThreadID(nil), s.TriggeredFrom...)
 	c.PullRequests = append([]contracts.PullRequestRef(nil), s.PullRequests...)
 	c.LeadRuntimes = append([]contracts.LeadRuntime(nil), s.LeadRuntimes...)
+	if s.AutopilotPick != nil {
+		rt := *s.AutopilotPick
+		c.AutopilotPick = &rt
+	}
 	if s.SoloRuntime != nil {
 		rt := *s.SoloRuntime
 		c.SoloRuntime = &rt

@@ -17,6 +17,7 @@ import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
+import { AutopilotSection } from "./AutopilotSection";
 import { BrowserNotifyToggle } from "./BrowserNotifyToggle";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { ThinkingPicker } from "./ThinkingPicker";
@@ -337,6 +338,17 @@ export const SettingsSheet = memo(function SettingsSheet({
               </button>
             </div>
           </section>
+          {settings.autopilot && (
+            <AutopilotSection
+              rpc={rpc}
+              saved={settings.autopilot}
+              setSettings={setSettings}
+              onSaved={flashSaved}
+              harnessOptionsFor={harnessOptionsFor}
+              modelOptions={modelOptions}
+              refreshModels={refreshModels}
+            />
+          )}
 
           <section className="set-section">
             <h4>Harnesses</h4>

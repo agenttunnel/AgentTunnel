@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -2493,6 +2494,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.Lead != nil && p.Lead.Harness != "" && !contracts.Harness(p.Lead.Harness).Valid() {
 			return nil, fmt.Errorf("unknown harness %q", p.Lead.Harness)
 		}
+		if p.Autopilot != nil {
+			switch p.Autopilot.Mode {
+			case contracts.AutopilotOff, contracts.AutopilotShadow, contracts.AutopilotOn:
+			default:
+				return nil, fmt.Errorf("unknown autopilot mode %q", p.Autopilot.Mode)
+			}
+			if u, err := url.Parse(strings.TrimSpace(p.Autopilot.Endpoint)); p.Autopilot.Endpoint != "" && (err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "") {
+				return nil, fmt.Errorf("autopilot server %q must be an http or https URL", p.Autopilot.Endpoint)
+			}
+			d.settings.SetAutopilot(*p.Autopilot)
+		}
 		if p.Workdir != nil {
 			d.settings.SetWorkdir(*p.Workdir)
 		}
@@ -3316,6 +3328,8 @@ type SettingsView struct {
 	FluidUI bool `json:"fluidUI"`
 	// ReviewRules are the user's standing rules for every review-mode pass.
 	ReviewRules string `json:"reviewRules"`
+	// Autopilot is the experimental decision-model setup.
+	Autopilot contracts.AutopilotConfig `json:"autopilot"`
 }
 
 type settingsPatch struct {
@@ -3347,6 +3361,8 @@ type settingsPatch struct {
 	ExperimentalRoles *bool   `json:"experimentalRoles"`
 	FluidUI           *bool   `json:"fluidUI"`
 	ReviewRules       *string `json:"reviewRules"`
+	// Autopilot replaces the whole setup.
+	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
 }
 
 func (d *Dispatcher) settingsView() SettingsView {
@@ -3359,6 +3375,7 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.ExperimentalRoles = d.settings.ExperimentalRoles()
 		view.FluidUI = d.settings.FluidUI()
 		view.ReviewRules = d.settings.ReviewRules()
+		view.Autopilot = d.settings.Autopilot()
 		for m := range d.settings.ApprovedModels() {
 			view.ApprovedModels = append(view.ApprovedModels, m)
 		}

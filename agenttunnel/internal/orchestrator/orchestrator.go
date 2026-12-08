@@ -488,6 +488,17 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		return err
 	}
 
+	// Autopilot, when on, picks this turn's flow and model by setting the
+	// thread's runtimes, so the turn shapes below need not know about it.
+	o.runner.routeTurn(ctx, threadID, userMessage)
+	defer o.runner.forgetMoves(threadID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if state, err = o.runner.engine.State(ctx, threadID); err != nil {
+		return err
+	}
+
 	// A design thread draws a design and changes nothing; see runDesignTurn.
 	if state.Designing() {
 		return o.runDesignTurn(ctx, threadID, userMessage, images, *state.DesignRuntime)
@@ -1064,6 +1075,7 @@ func (o *Orchestrator) settlePass(ctx context.Context, t turn, orchID contracts.
 	if len(tasks) == 0 {
 		return nil, nil
 	}
+	o.runner.routeTasks(ctx, t.threadID, tasks)
 	if err := o.runner.Dispatch(ctx, t.threadID, tasks); err != nil {
 		return nil, err
 	}

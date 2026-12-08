@@ -118,7 +118,13 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if o.runner.registry != nil && o.runner.registry.ImageSupport(rt.Harness) != providers.ImagesSupported {
 			prompt += imagesNote(passImages)
 		}
-		text, err := o.runner.runSoloPass(ctx, threadID, id, rt, prompt, passImages, pass)
+		// Autopilot may move the agent after a failure; rt keeps the move, so it
+		// lasts the turn.
+		var text string
+		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, note string) (err error) {
+			text, err = o.runner.runSoloPass(ctx, threadID, id, rt, prompt+note, passImages, pass)
+			return err
+		})
 		if err != nil {
 			return err
 		}

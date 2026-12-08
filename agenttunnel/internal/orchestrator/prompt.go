@@ -538,6 +538,10 @@ func renderHistory(messages []domain.Message) string {
 	total := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
+		// Autopilot's notes are about the run, not part of the conversation.
+		if m.Author == contracts.AuthorAutopilot {
+			continue
+		}
 		// A posted plan or design is the one message a later turn needs whole.
 		keep := historyMessageClip
 		switch m.Author {
