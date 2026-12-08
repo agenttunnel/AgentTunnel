@@ -2202,6 +2202,11 @@ body.is-resizing * {
 .aside-models .hint {
   margin: 0 0 10px;
 }
+/* Leaves the models panel for the composer, under the setup it follows. */
+.aside-back-chat {
+  width: 100%;
+  margin-top: 16px;
+}
 .aside-models .toggle {
   margin-bottom: 8px;
 }
@@ -2261,12 +2266,16 @@ body.is-resizing * {
   font-size: 11.5px;
   color: var(--dim);
 }
-/* Rows share one grid on the setup view and the models panel. */
+/* Rows share one grid on the setup view and the models panel. The switch column
+ * is a fixed width so the header labels sit over the controls they name. */
+:is(.setup-view, .aside-models) {
+  --role-switch-col: 48px;
+}
 :is(.setup-view, .aside-models) .role-edit {
   grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
 }
 :is(.setup-view, .aside-models) .role-edit.has-switch {
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) var(--role-switch-col);
 }
 :is(.setup-view, .aside-models) .role-edit .role-switch {
   margin: 0;
@@ -2275,7 +2284,8 @@ body.is-resizing * {
   width: auto;
   margin: 0;
 }
-.role-head {
+/* The role table's column labels. Its own class: the Agents tab has .role-head. */
+.setup-role-head {
   padding: 2px 0;
   font-size: 11px;
   color: var(--faint);
@@ -2295,7 +2305,7 @@ body.is-resizing * {
   :is(.setup-view, .aside-models) .role-edit .rn {
     grid-column: 1 / -1;
   }
-  :is(.setup-view, .aside-models) .role-head {
+  :is(.setup-view, .aside-models) .setup-role-head {
     display: none;
   }
 }

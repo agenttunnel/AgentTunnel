@@ -484,6 +484,18 @@
 .wizard-when > summary {
   cursor: pointer;
 }
+/* A static chevron marks the optional section as a disclosure. */
+.wizard-when > summary::after {
+  content: "›";
+  margin-left: 2px;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1;
+  transform: rotate(90deg);
+}
+.wizard-when:not([open]) > summary::after {
+  transform: none;
+}
 .wizard-optional {
   font-weight: 400;
   color: var(--faint);
@@ -532,6 +544,23 @@
 }
 
 /* --- empty chat: starters and the first keys ----------------------------- */
+/* How the thread is set up, with the way back to the setup on the same line. */
+.empty-setup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+.empty-setup button {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border-soft);
+}
 .empty-chat .starters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));

@@ -3,6 +3,7 @@ import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
 import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
 import {
+  firstHarness,
   ModeCards,
   PlanPickers,
   RuntimePickers,
@@ -10,12 +11,13 @@ import {
   setupSummary,
   StatusReportsSection,
   TeamSettings,
+  threadModeHarness,
   type ModeCard,
   type ThreadSetupProps,
 } from "./ThreadSetup";
 
 export type ThreadWizardProps = ThreadSetupProps & {
-  /** Pressed on any step: leaves the wizard and shows the chat. */
+  /** Pressed in the footer: leaves the wizard and shows the chat. */
   onStart: () => void;
   /** Label for the start button. */
   startLabel: string;
@@ -63,6 +65,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   const [reviewText, setReviewText] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
+  // The optional section starts closed. A waiting schedule opens it, and
+  // cancelling that schedule leaves it open where the user was.
+  const [whenOpen, setWhenOpen] = useState(!!summary?.waiting);
   const linkRef = useRef<HTMLTextAreaElement>(null);
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
@@ -74,11 +79,14 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   // Implement is the default: no other mode is on. Its Team/Solo choice is the
   // solo runtime, and PR review is solo too, so it is not a separate choice here.
   const implementOn = !designOn && !planOn && !interviewOn;
-  // Mirrors ThreadSetup's mode cards: the thread's current harness, else the
-  // Orchestrator role's, else the first found.
-  const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
-  const firstSoloHarness =
-    (thread?.soloRuntime?.harness ?? "") || orchHarness || setup.harnessOptionsFor("")[0]?.value || "";
+  // The harness a newly picked mode starts on: the thread's current runtime,
+  // else the Orchestrator role's, else the first enabled one. Shared with the
+  // mode cards in ThreadSetup, so switching Plan to Design keeps the pick.
+  const defaultHarness = firstHarness(threadModeHarness(thread), settings, setup.harnessOptionsFor);
+
+  useEffect(() => {
+    if (summary?.waiting) setWhenOpen(true);
+  }, [summary?.waiting]);
 
   // Remember the last choice: a fresh thread opens in the mode the previous one
   // started with. Applied once per thread, through the same RPC a click would use.
@@ -123,33 +131,33 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
     {
       id: "design",
       title: "Design",
-      sub: firstSoloHarness
+      sub: defaultHarness
         ? "A designer draws the system as diagrams you can edit on a canvas. Nothing is changed."
         : "Needs a provider CLI — none detected yet.",
-      disabled: !firstSoloHarness,
+      disabled: !defaultHarness,
     },
     {
       id: "plan",
       title: "Plan",
-      sub: firstSoloHarness
+      sub: defaultHarness
         ? "Planners read the repo and draft a plan. Nothing is changed."
         : "Needs a provider CLI — none detected yet.",
-      disabled: !firstSoloHarness,
+      disabled: !defaultHarness,
     },
     { id: "implement", title: "Implement", sub: "An orchestrator plans the work and dispatches a team." },
     {
       id: "review",
       title: "PR review",
       sub: "Review a pull request on its own screen: the diff, the findings, and fixes you can hand to threads.",
-      disabled: !firstSoloHarness,
+      disabled: !defaultHarness,
     },
   ];
   const cards = general ? modeCards.filter((c) => c.id !== "review") : modeCards;
   const pickMode = (id: string) => {
-    if (id === "design") void setup.setDesign({ harness: firstSoloHarness });
-    else if (id === "plan") void setup.setPlan([{ harness: firstSoloHarness }]);
+    if (id === "design") void setup.setDesign({ harness: defaultHarness });
+    else if (id === "plan") void setup.setPlan([{ harness: defaultHarness }]);
     else if (id === "review") {
-      void (solo ? Promise.resolve() : setup.setSolo({ harness: firstSoloHarness })).then(() => setInterview(true));
+      void (solo ? Promise.resolve() : setup.setSolo({ harness: defaultHarness })).then(() => setInterview(true));
     } else {
       if (designOn) void setup.setDesign(null);
       if (planOn) void setup.setPlan(null);
@@ -262,12 +270,12 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
                   id: "solo",
                   title: "Solo",
                   sub: "One agent runs the whole turn.",
-                  disabled: !firstSoloHarness,
+                  disabled: !defaultHarness,
                 },
               ]}
               value={solo ? "solo" : "team"}
               onPick={(id) => {
-                if (id === "solo") void setup.setSolo({ harness: firstSoloHarness });
+                if (id === "solo") void setup.setSolo({ harness: defaultHarness });
                 else void setup.setSolo(null);
               }}
             />
@@ -308,7 +316,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
         {settings && interviewOn && runtimePickers("Solo", thread?.soloRuntime, setup.setSolo)}
       </section>
 
-      <details className="wizard-section wizard-when" open={!!summary?.waiting}>
+      <details
+        className="wizard-section wizard-when"
+        open={whenOpen}
+        onToggle={(e) => setWhenOpen(e.currentTarget.open)}
+      >
         <summary className="wizard-section-head">
           <span className="wizard-step-n">3</span>When <span className="wizard-optional">optional</span>
         </summary>

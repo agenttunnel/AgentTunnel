@@ -268,14 +268,25 @@ export function RuntimePickers({ setRuntime, ...rest }: RuntimePickersProps) {
 export const MAX_PLANNERS = 4;
 
 /** The first harness a mode can pin: the thread's current one, else the
- * Orchestrator role's, else the first enabled one. */
-function firstHarness(
+ * Orchestrator role's, else the first enabled one. Shared with the wizard so a
+ * mode switch keeps the harness the user already picked. */
+export function firstHarness(
   current: string,
   settings: SettingsView | null,
   harnessOptionsFor: ThreadSetupProps["harnessOptionsFor"],
 ): string {
   const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
   return current || orchHarness || harnessOptionsFor("")[0]?.value || "";
+}
+
+/** The harness a thread's solo, plan or design runtime already pinned, if any. */
+export function threadModeHarness(thread: ThreadState | null): string {
+  return (
+    thread?.soloRuntime?.harness ||
+    thread?.designRuntime?.harness ||
+    thread?.planRuntimes?.[0]?.harness ||
+    ""
+  );
 }
 
 /** The plan panel: one row per planner. A single planner is a solo plan; more
@@ -396,7 +407,7 @@ function RoleTable({
 > & { settings: SettingsView }) {
   return (
     <>
-      <div className="role-edit role-head has-switch" aria-hidden="true">
+      <div className="role-edit setup-role-head has-switch" aria-hidden="true">
         <span>Role</span>
         <span>Harness</span>
         <span>Model</span>
@@ -616,8 +627,7 @@ export function ThreadSetup({
   unschedule,
 }: ThreadSetupProps) {
   const mode = runMode(thread);
-  const currentHarness =
-    thread?.soloRuntime?.harness || thread?.designRuntime?.harness || thread?.planRuntimes?.[0]?.harness || "";
+  const currentHarness = threadModeHarness(thread);
   const harness = firstHarness(currentHarness, settings, harnessOptionsFor);
 
   const pick = (id: string) => {

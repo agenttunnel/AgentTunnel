@@ -35,7 +35,7 @@ import {
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup, setupSummary } from "./components/ThreadSetup";
+import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
 import { ThreadWizard } from "./components/ThreadWizard";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -5235,17 +5235,7 @@ export default function App() {
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
                 <EmptyChat
-                  mode={
-                    thread.interview
-                      ? "interview"
-                      : thread.soloRuntime
-                        ? "solo"
-                        : thread.planRuntimes?.length
-                          ? "plan"
-                          : thread.designRuntime
-                            ? "design"
-                            : "team"
-                  }
+                  mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
                   onStarter={pickStarter}
