@@ -13,6 +13,7 @@ import {
   overlayProgress,
   overlaySections,
   preferredProject,
+  projectSections,
   type LauncherActions,
   type OverlayItem,
   type OverlayProject,
@@ -74,6 +75,8 @@ export default function Overlay() {
   const [projects, setProjects] = useState<OverlayProject[]>([]);
   const [threads, setThreads] = useState<OverlayThread[]>([]);
   const [query, setQuery] = useState("");
+  /** The prompt waiting for a project: set once "Start a thread" is chosen. */
+  const [startPrompt, setStartPrompt] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -195,6 +198,7 @@ export default function Overlay() {
       setPreviewId(null);
       setPreview(null);
       setQuery("");
+      setStartPrompt(null);
       setReply("");
       setSelected(0);
       setError(null);
@@ -241,8 +245,12 @@ export default function Overlay() {
   const targetTitle = targetId ? threads.find((t) => t.id === targetId)?.title : undefined;
   const sections = useMemo(
     () =>
-      slashMode ? commandSections(query, commands, targetTitle) : overlaySections(query, projects, threads),
-    [slashMode, query, commands, targetTitle, projects, threads],
+      startPrompt !== null
+        ? projectSections(query, startPrompt, projects, threads)
+        : slashMode
+          ? commandSections(query, commands, targetTitle)
+          : overlaySections(query, projects, threads),
+    [startPrompt, slashMode, query, commands, targetTitle, projects, threads],
   );
   const items = useMemo(() => overlayItems(sections), [sections]);
   /** Key → flat position, so each row renders in O(1). */
@@ -500,7 +508,14 @@ export default function Overlay() {
     if (!item) return;
     if (item.kind === "command") runCommand(item.command, item.arg, setQuery);
     else if (item.kind === "master") void askMaster(item.prompt);
-    else if (item.kind === "new") void startThread(item.project.id, item.prompt);
+    else if (item.kind === "new") {
+      setStartPrompt(item.prompt);
+      setQuery("");
+      setSelected(0);
+    } else if (item.kind === "project") {
+      setStartPrompt(null);
+      void startThread(item.project.id, item.prompt);
+    }
     else if (inApp && shell) void openInApp(item.thread.id);
     else if (inApp && webUrl) openInWeb(item.thread.id);
     else openThread(item.thread.id);
@@ -537,7 +552,12 @@ export default function Overlay() {
       setQuery(`/${currentItem.command.name}${currentItem.command.args ? " " : ""}`);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      if (query) {
+      if (startPrompt !== null) {
+        // Back to the prompt, so it can still be searched or re-chosen.
+        setQuery(startPrompt);
+        setStartPrompt(null);
+        setSelected(0);
+      } else if (query) {
         setQuery("");
         setSelected(0);
       } else hide();
@@ -735,7 +755,13 @@ export default function Overlay() {
               ref={inputRef}
               autoFocus
               spellCheck={false}
-              placeholder={online ? "Ask an agent, find a thread, or / for commands…" : "Connecting to the daemon…"}
+              placeholder={
+                startPrompt !== null
+                  ? "Pick a project…"
+                  : online
+                    ? "Ask an agent, find a thread, or / for commands…"
+                    : "Connecting to the daemon…"
+              }
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -775,11 +801,13 @@ export default function Overlay() {
                 <p className="ql-empty">
                   {projects.length === 0
                     ? "Add a project in AgentTunnel first."
-                    : slashMode
-                      ? "No such command."
-                      : query.trim()
-                        ? "No matching threads. Press Enter to start one."
-                        : "No threads yet. Type to start one."}
+                    : startPrompt !== null
+                      ? "No project matches."
+                      : slashMode
+                        ? "No such command."
+                        : query.trim()
+                          ? "No matching threads. Press Enter to start one."
+                          : "No threads yet. Type to start one."}
                 </p>
               )}
             </div>
@@ -876,7 +904,8 @@ export default function Overlay() {
 /** What Enter does on the highlighted row, for the footer. */
 const ENTER_LABEL: Record<OverlayItem["kind"], string> = {
   thread: "open",
-  new: "start",
+  new: "choose",
+  project: "start",
   master: "ask",
   command: "run",
 };
@@ -950,9 +979,27 @@ function LauncherRow({
       >
         <span className="ql-row-main">
           <span className="ql-row-title">
-            Start <em>“{item.prompt}”</em>
+            Start a thread <em>“{item.prompt}”</em>
           </span>
-          <span className="ql-row-sub">{item.project.name}</span>
+          <span className="ql-row-sub">Choose a project next</span>
+        </span>
+        <span className="ql-new-label">↵ choose</span>
+      </div>
+    );
+  }
+  if (item.kind === "project") {
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row new${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">{item.project.name}</span>
+          <span className="ql-row-sub">{item.project.path ?? ""}</span>
         </span>
         <span className="ql-new-label">↵ start</span>
       </div>
