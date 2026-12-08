@@ -104,6 +104,7 @@ export function ApprovedModelsPicker({
     return (
       <label key={`${entry.harness}/${entry.model}`} className={`amp-row${on ? " on" : ""}`}>
         <input type="checkbox" checked={on} onChange={() => toggle(entry.harness, entry.model)} />
+        <span className="amp-switch" aria-hidden="true" />
         <span className="amp-model">{entry.model}</span>
         {entry.saved && <span className="amp-harness">saved — not in model list</span>}
         {!grouped && !entry.saved && <span className="amp-harness">{entry.harness}</span>}
