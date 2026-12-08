@@ -50,6 +50,9 @@ const (
 	DecisionTask = "task"
 	// DecisionRecovery says what to do about a failed run.
 	DecisionRecovery = "recovery"
+	// DecisionReview advises a review of what a turn changed. It is advice in
+	// every mode; Autopilot never starts a review itself.
+	DecisionReview = "review"
 )
 
 // Autopilot recovery actions.

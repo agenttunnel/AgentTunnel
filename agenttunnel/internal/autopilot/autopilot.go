@@ -268,3 +268,29 @@ func clip(s string, n int) string {
 	}
 	return strings.ToValidUTF8(s[:n], "") + "…"
 }
+
+// A change this big is worth a second look whatever it touches.
+const (
+	reviewFiles = 8
+	reviewLines = 300
+)
+
+// risky matches paths where a small mistake is expensive.
+var risky = regexp.MustCompile(`(?i)auth|secur|secret|credential|password|token|crypt|payment|billing|migrat|permission`)
+
+// ReviewReason says why a turn's changes deserve a review, or "" when they do
+// not. It reads the diff, not the request: what was done is better evidence
+// than what was asked, so no model is consulted.
+func ReviewReason(files []string, changedLines int) string {
+	code := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return strings.HasSuffix(f, ".md") })
+	if len(code) == 0 {
+		return ""
+	}
+	if i := slices.IndexFunc(code, risky.MatchString); i >= 0 {
+		return "it changes " + code[i]
+	}
+	if len(code) >= reviewFiles || changedLines >= reviewLines {
+		return fmt.Sprintf("it changes %d files and %d lines", len(files), changedLines)
+	}
+	return ""
+}

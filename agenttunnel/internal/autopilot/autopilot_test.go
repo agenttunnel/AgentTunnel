@@ -182,3 +182,23 @@ func TestClientSpeaksSystemOne(t *testing.T) {
 		t.Fatal("an answer outside the options must be refused")
 	}
 }
+
+func TestReviewReason(t *testing.T) {
+	many := []string{"a.go", "b.go", "c.go", "d.go", "e.go", "f.go", "g.go", "h.go"}
+	for name, tc := range map[string]struct {
+		files []string
+		lines int
+		want  bool
+	}{
+		"small change":    {[]string{"a.go"}, 12, false},
+		"sensitive path":  {[]string{"internal/auth/login.go"}, 3, true},
+		"many files":      {many, 40, true},
+		"many lines":      {[]string{"a.go"}, 400, true},
+		"only documents":  {[]string{"docs/security.md"}, 900, false},
+		"nothing changed": {nil, 0, false},
+	} {
+		if got := ReviewReason(tc.files, tc.lines) != ""; got != tc.want {
+			t.Errorf("%s: review = %v, want %v", name, got, tc.want)
+		}
+	}
+}

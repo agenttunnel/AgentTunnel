@@ -445,3 +445,15 @@ func (r *Runner) redispatch(ctx context.Context, threadID contracts.ThreadID, ag
 	}
 	r.setStatus(ctx, threadID, agentID, contracts.AgentRunning, "")
 }
+
+// AdviseReview notes in the thread when what a turn changed deserves a review.
+// files and changedLines describe the turn's own diff.
+func (r *Runner) AdviseReview(ctx context.Context, threadID contracts.ThreadID, files []string, changedLines int) {
+	if _, ok := r.autopilotConfig(); !ok {
+		return
+	}
+	if reason := autopilot.ReviewReason(files, changedLines); reason != "" {
+		r.autopilotNote(ctx, threadID, contracts.AutopilotDecision{Kind: contracts.DecisionReview},
+			"Autopilot recommends a review of this turn: "+reason+".")
+	}
+}

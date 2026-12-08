@@ -264,6 +264,9 @@ quota and the request:
 - whether to resume, switch harness or model, or stop when a run fails or is
   rate limited (at most two retries per run).
 
+After a turn that changes sensitive paths, 8 or more files or 300 or more lines,
+it recommends a review. That one is a rule, not the model, and it starts nothing.
+
 Each decision is a note in the thread. *Shadow* records them and changes
 nothing; *On* applies them. A model you change on a thread afterwards is kept.
 

@@ -4646,7 +4646,8 @@ export default function App() {
   const composerHidden = setupMode;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
-  const lastMsg = lastTurn?.[lastTurn.length - 1];
+  // Autopilot's notes are about the turn, so they are not how it ended.
+  const lastMsg = lastTurn?.filter((m) => m.author !== "autopilot").pop();
   const showNextStep =
     !!activeSummary?.worktree &&
     running.length === 0 &&
@@ -4654,7 +4655,6 @@ export default function App() {
     !!lastMsg &&
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
-    lastMsg.author !== "autopilot" &&
     pendingQuestions === 0;
   // A thread in review mode has its own screen in place of the chat and tabs,
   // from the moment its setup is done.
