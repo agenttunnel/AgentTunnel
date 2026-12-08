@@ -481,10 +481,15 @@ func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
 // against the latest origin default branch, later turns answer questions about it.
 //
 // URL is the pull or merge request the thread was opened on, empty when it
-// reviews the branch the project is on.
+// reviews the branch the project is on. Batch is the first thread's id when the
+// review is one of several opened together, empty for a single review. Agents
+// is how many reviewers read the request in parallel on the ingestion turn.
+// The decider resolves every field, so a projection is a plain copy.
 type InterviewSet struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url,omitempty"`
+	Batch   string `json:"batch,omitempty"`
+	Agents  int    `json:"agents,omitempty"`
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }
@@ -504,6 +509,14 @@ func (RoleRuntimeSet) eventType() EventType { return EvtRoleRuntimeSet }
 // MaxSubthreads bounds how many subthreads one thread may start. A subthread
 // cannot start its own, so this is also the whole tree below a thread.
 const MaxSubthreads = 4
+
+// MaxReviewBatch bounds how many pull or merge requests one multi-MR review
+// opens together, and MaxReviewAgents how many reviewers read one request in
+// parallel.
+const (
+	MaxReviewBatch  = 8
+	MaxReviewAgents = 4
+)
 
 // SubthreadSpawned records that a thread started the subthread ThreadID. The
 // subthread is a thread of its own; this event is the parent's side of the link.

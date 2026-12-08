@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -102,7 +103,23 @@ const fluidUIHelp = "Fluid UI is on: the desktop renders a ```fluid fenced block
 const (
 	fluidUILead     = " A subagent's ```fluid blocks reach you in its result: carry the ones the user should see into your reply unchanged."
 	fluidUISubagent = " Your result goes to the team lead, who can show your ```fluid blocks to the user."
+	// fluidUIFinal makes the closing report show the outcome as a block. RunTurn
+	// asks for one when the report comes back without it (fluidFixPrompt).
+	fluidUIFinal = " The report must include at least one ```fluid block that shows the outcome."
 )
+
+// fluidFixPrompt asks for the ```fluid block a closing report owes when it
+// came back without one. The reply is the block alone, appended to the report.
+func fluidFixPrompt(report string) string {
+	return fluidUIHelp + "\n\nThe final report below has no ```fluid block. Write one that shows its outcome: a status table with colour, a timeline, or a small chart. " +
+		"Reply with that block only, nothing else.\n\nFinal report:\n" + report
+}
+
+// fluidBlockRe matches the opening line of a ```fluid fence.
+var fluidBlockRe = regexp.MustCompile("(?m)^\\s*```fluid\\b")
+
+// hasFluidBlock reports whether text opens a ```fluid fence.
+func hasFluidBlock(text string) bool { return fluidBlockRe.MatchString(text) }
 
 // SplitPrompt is a prompt cut in two. Static holds the role instructions, the
 // tool documentation and the protocol rules: it is byte-identical across the
@@ -430,6 +447,9 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		section(&b, "Final report")
 		b.WriteString("Every task you dispatched has finished; the agents listed under \"Agents already dispatched\" carry their results. Do not dispatch more work. ")
 		b.WriteString("Verify the results against the user request, then write the final report: which requirements are met and the evidence for each, and which are not met or unverified. ")
+		if in.FluidUI {
+			b.WriteString(fluidUIFinal)
+		}
 		b.WriteString(visualNote)
 		return strings.TrimPrefix(b.String(), "\n\n")
 	}

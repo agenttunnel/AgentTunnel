@@ -738,6 +738,9 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// a terminal lead is the thread scheduler's "this turn is finished"
 	// signal, and everything the turn left behind must be durable by then or
 	// a dependent schedule compiles its results a beat too early.
+	if o.runner.fluidUI() && strings.TrimSpace(finalText) != "" && !hasFluidBlock(finalText) {
+		finalText = o.addFluidBlock(ctx, t, finalText)
+	}
 	if strings.TrimSpace(finalText) != "" {
 		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 			ID:       o.runner.nextID(),
@@ -762,6 +765,23 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		}()
 	}
 	return nil
+}
+
+// addFluidBlock asks the first lead for the ```fluid block a report owes when
+// fluid UI is on and the report has none, and appends its reply. A failed ask
+// keeps the report and says so, rather than failing a turn whose work is done.
+func (o *Orchestrator) addFluidBlock(ctx context.Context, t turn, report string) string {
+	harness, model, variant := o.runner.leadRuntime(ctx, t.threadID, 0, t.role)
+	rt := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0)
+	if err == nil && hasFluidBlock(text) {
+		return report + "\n\n" + strings.TrimSpace(text)
+	}
+	note := "Note: Fluid UI is on, but the report has no ```fluid block and one could not be added"
+	if err != nil {
+		note += " (" + err.Error() + ")"
+	}
+	return report + "\n\n" + note + "."
 }
 
 // reviewsNeedRecheck reports whether recheckReviews has a reviewer to re-run.

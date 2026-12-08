@@ -170,7 +170,7 @@ func (o *Orchestrator) planRound(ctx context.Context, threadID contracts.ThreadI
 				lens = planLenses[i%len(planLenses)]
 			}
 			prompt := buildPlanDraftPrompt(in, lens) + o.imagesFor(rts[i].Harness, images)
-			drafts[i].Text, failures[i] = o.runPlanAgent(ctx, threadID, tasks[i], rts[i], prompt, images)
+			drafts[i].Text, failures[i] = o.runDraftAgent(ctx, threadID, tasks[i], rts[i], contracts.RolePlanner, "plan", prompt, images)
 		}()
 	}
 	wg.Wait()
@@ -216,7 +216,7 @@ func (o *Orchestrator) planRound(ctx context.Context, threadID contracts.ThreadI
 	if err := o.runner.Dispatch(ctx, threadID, []contracts.DispatchTask{merge}); err != nil {
 		return "", "", err
 	}
-	merged, fail := o.runPlanAgent(ctx, threadID, merge, rts[0], buildPlanMergePrompt(in, ok)+o.imagesFor(rts[0].Harness, images), images)
+	merged, fail := o.runDraftAgent(ctx, threadID, merge, rts[0], contracts.RolePlanner, "plan", buildPlanMergePrompt(in, ok)+o.imagesFor(rts[0].Harness, images), images)
 	if fail != "" {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
@@ -226,13 +226,14 @@ func (o *Orchestrator) planRound(ctx context.Context, threadID contracts.ThreadI
 	return merged, note, nil
 }
 
-// runPlanAgent runs one plan-mode agent to a terminal status and returns its
-// plan, or why it produced none. An empty reply is a failure, never a green,
-// empty plan.
-func (o *Orchestrator) runPlanAgent(ctx context.Context, threadID contracts.ThreadID, task contracts.DispatchTask, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput) (text, failure string) {
+// runDraftAgent runs one read-only agent (a planner, or a PR reviewer) to a
+// terminal status and returns its text, or why it produced none. An empty reply
+// is a failure, never a green, empty result; noun names the reply in that
+// failure ("plan", "notes").
+func (o *Orchestrator) runDraftAgent(ctx context.Context, threadID contracts.ThreadID, task contracts.DispatchTask, rt contracts.LeadRuntime, role contracts.RoleID, noun, prompt string, images []providers.ImageInput) (text, failure string) {
 	o.runner.setStatus(ctx, threadID, task.AgentID, contracts.AgentRunning, "")
 	_, err := o.runner.recovering(ctx, threadID, task.AgentID, task.Task, rt, func(rt contracts.LeadRuntime, note string) (err error) {
-		text, err = o.runner.runSession(ctx, threadID, task.AgentID, contracts.RolePlanner, "planner", rt, prompt+note, images, 0)
+		text, err = o.runner.runSession(ctx, threadID, task.AgentID, role, string(role), rt, prompt+note, images, 0)
 		return err
 	})
 	finishCtx := context.WithoutCancel(ctx)
@@ -244,8 +245,8 @@ func (o *Orchestrator) runPlanAgent(ctx context.Context, threadID contracts.Thre
 		o.runner.setStatus(finishCtx, threadID, task.AgentID, contracts.AgentFailed, err.Error())
 		return "", err.Error()
 	case strings.TrimSpace(text) == "":
-		o.runner.setStatus(finishCtx, threadID, task.AgentID, contracts.AgentFailed, "no plan returned")
-		return "", "no plan returned"
+		o.runner.setStatus(finishCtx, threadID, task.AgentID, contracts.AgentFailed, "no "+noun+" returned")
+		return "", "no " + noun + " returned"
 	}
 	o.runner.setStatus(finishCtx, threadID, task.AgentID, contracts.AgentSucceeded, "")
 	return strings.TrimSpace(text), ""

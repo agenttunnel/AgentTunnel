@@ -7,6 +7,7 @@ import type {
   ThreadState,
   ThreadSummary,
 } from "../App";
+import { LEADS_HINT, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
@@ -163,61 +164,99 @@ function SoloModeToggle({
   );
 }
 
-/** One runtime's harness, model and thinking pickers. Solo mode and design
- * mode each show one, so both share it. */
-export type RuntimePickersProps = Pick<
+/** The pickers every runtime row needs: harness, model and thinking, plus the
+ * callbacks that discover and add models. */
+export type RuntimePickerProps = Pick<
   ThreadSetupProps,
-  "thread" | "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
+  "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
 > & {
+  disabled?: boolean;
+};
+
+/** One runtime's harness, model and thinking pickers. Every mode's row is this
+ * triple, so solo, plan and design all share it. */
+export function RuntimeRow({
+  label,
+  runtime,
+  setRuntime,
+  disabled,
+  refreshModels,
+  addModel,
+  modelOptions,
+  harnessOptionsFor,
+  harnessLabel,
+  inheritedHarness,
+  onRemove,
+}: RuntimePickerProps & {
+  /** The row's name, such as "Solo" or "Designer". */
+  label: string;
+  runtime?: LeadRuntimeView;
+  setRuntime: (rt: LeadRuntimeView) => void;
+  /** Replaces the default harness options, such as the lead's inherit row. */
+  harnessLabel?: (current: string) => DropdownOption[];
+  /** The harness an empty row inherits, used to discover its models; the
+   * lead rows inherit the Orchestrator role. */
+  inheritedHarness?: string;
+  /** Adds a remove button after the pickers; a plan row uses it. */
+  onRemove?: () => void;
+}) {
+  const harness = runtime?.harness ?? "";
+  const effective = harness || inheritedHarness || "";
+  const model = runtime?.model ?? "";
+  const variant = runtime?.variant ?? "";
+  const patch = (next: Partial<LeadRuntimeView>) =>
+    setRuntime({ harness, model, variant, ...next });
+  return (
+    <div className={`role-edit${onRemove ? " has-remove" : ""}`}>
+      <span className="rn">{label}</span>
+      <Dropdown
+        value={harness}
+        options={harnessLabel ? harnessLabel(harness) : harnessOptionsFor(harness)}
+        disabled={disabled}
+        // A model and a thinking level both belong to one harness.
+        onChange={(v) => setRuntime({ harness: v, model: "", variant: "" })}
+      />
+      <Dropdown
+        value={model}
+        options={modelOptions(effective, model)}
+        searchable
+        placeholder="model (default)"
+        disabled={disabled}
+        onRefresh={() => refreshModels(effective).catch(() => undefined)}
+        addLabel="Add model"
+        onAdd={(m) => {
+          addModel(effective, m)
+            .then(() => patch({ model: m }))
+            .catch(() => undefined);
+        }}
+        onChange={(v) => patch({ model: v })}
+      />
+      <ThinkingPicker
+        harness={effective}
+        value={variant}
+        disabled={disabled}
+        onChange={(v) => patch({ variant: v })}
+      />
+      {onRemove && (
+        <button type="button" className="row-remove" aria-label={`Remove ${label}`} title="Remove" onClick={onRemove}>
+          −
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The setup view's version of RuntimeRow: its per-thread setters are async
+ * RPCs, so they are fired without blocking the picker. */
+export type RuntimePickersProps = RuntimePickerProps & {
   /** The row's name, such as "Solo" or "Designer". */
   label: string;
   runtime?: LeadRuntimeView;
   setRuntime: (rt: LeadRuntimeView) => Promise<void>;
 };
 
-export function RuntimePickers({
-  label,
-  thread,
-  runtime,
-  setRuntime,
-  refreshModels,
-  addModel,
-  modelOptions,
-  harnessOptionsFor,
-}: RuntimePickersProps) {
-  const harness = runtime?.harness ?? "";
-  return (
-    <div className="role-edit">
-      <span className="rn">{label}</span>
-      <Dropdown
-        value={harness}
-        options={harnessOptionsFor(harness)}
-        disabled={!thread}
-        onChange={(v) => setRuntime({ harness: v })}
-      />
-      <Dropdown
-        value={runtime?.model ?? ""}
-        options={modelOptions(harness, runtime?.model ?? "")}
-        searchable
-        placeholder="model (default)"
-        disabled={!thread}
-        onRefresh={() => refreshModels(harness).catch(() => undefined)}
-        addLabel="Add model"
-        onAdd={(m) => {
-          addModel(harness, m)
-            .then(() => setRuntime({ harness, model: m, variant: runtime?.variant ?? "" }))
-            .catch(() => undefined);
-        }}
-        onChange={(v) => setRuntime({ harness, model: v, variant: runtime?.variant ?? "" })}
-      />
-      <ThinkingPicker
-        harness={harness}
-        value={runtime?.variant ?? ""}
-        disabled={!thread}
-        onChange={(v) => setRuntime({ harness, model: runtime?.model ?? "", variant: v })}
-      />
-    </div>
-  );
+export function RuntimePickers({ setRuntime, ...rest }: RuntimePickersProps) {
+  return <RuntimeRow {...rest} setRuntime={(rt) => void setRuntime(rt)} />;
 }
 
 /** The most planners a panel holds; mirrors contracts.MaxPlanners. */
@@ -300,54 +339,20 @@ export function PlanPickers({
     setPlan(panel.map((rt, j) => (j === i ? next : rt)));
   return (
     <div className="plan-panel">
-      {panel.map((rt, i) => {
-        const harness = rt.harness ?? "";
-        const model = rt.model ?? "";
-        const variant = rt.variant ?? "";
-        return (
-          <div className="role-edit" key={i}>
-            <span className="rn">{panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}</span>
-            <Dropdown
-              value={harness}
-              options={harnessOptionsFor(harness)}
-              disabled={!thread}
-              onChange={(v) => patch(i, { harness: v })}
-            />
-            <Dropdown
-              value={model}
-              options={modelOptions(harness, model)}
-              searchable
-              placeholder="model (default)"
-              disabled={!thread}
-              onRefresh={() => refreshModels(harness).catch(() => undefined)}
-              addLabel="Add model"
-              onAdd={(m) => {
-                addModel(harness, m)
-                  .then(() => patch(i, { harness, model: m, variant }))
-                  .catch(() => undefined);
-              }}
-              onChange={(v) => patch(i, { harness, model: v, variant })}
-            />
-            <ThinkingPicker
-              harness={harness}
-              value={variant}
-              disabled={!thread}
-              onChange={(v) => patch(i, { harness, model, variant: v })}
-            />
-            {panel.length > 1 && (
-              <button
-                type="button"
-                className="lead-add"
-                aria-label={`Remove planner ${i + 1}`}
-                title="Remove planner"
-                onClick={() => setPlan(panel.filter((_, j) => j !== i))}
-              >
-                −
-              </button>
-            )}
-          </div>
-        );
-      })}
+      {panel.map((rt, i) => (
+        <RuntimeRow
+          key={i}
+          label={panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}
+          runtime={rt}
+          disabled={!thread}
+          setRuntime={(next) => patch(i, next)}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+          onRemove={panel.length > 1 ? () => setPlan(panel.filter((_, j) => j !== i)) : undefined}
+        />
+      ))}
       <button
         type="button"
         className="lead-add"
@@ -358,11 +363,7 @@ export function PlanPickers({
       >
         +
       </button>
-      <p className="hint">
-        {panel.length > 1
-          ? "Each planner drafts on its own, from its own angle; planner 1 merges the drafts and records where they differed."
-          : "One planner drafts the plan. Add a planner on another model to get independent drafts merged into one."}
-      </p>
+      <p className="hint">{planHint(panel.length)}</p>
     </div>
   );
 }
@@ -525,50 +526,27 @@ function LeadsBlock({
       <div className="lead-head">
         <span className="rn">Leads</span>
       </div>
-      <p className="hint">
-        Each lead runs the Orchestrator's runtime unless you override it here. Changes apply to the next turn.
-      </p>
+      <p className="hint">{LEADS_HINT} Changes apply to the next turn.</p>
       {Array.from({ length: count }, (_, i) => {
         const ov: LeadRuntimeView = thread?.leadRuntimes?.[i] ?? {};
-        const harness = ov.harness ?? "";
-        const model = ov.model ?? "";
-        const variant = ov.variant ?? "";
         const orch = settings.roles.find((r) => r.id === "orchestrator");
-        const effective = harness || orch?.harness || "";
         return (
-          <div className="role-edit" key={i}>
-            <span className="rn">Lead {i + 1}</span>
-            <Dropdown
-              value={harness}
-              options={[
-                { value: "", label: `Orchestrator (${orch?.harness ?? "default"})` },
-                ...harnessOptionsFor(harness),
-              ]}
-              disabled={!thread || soloOn}
-              onChange={(v) => setLeadRuntime(i, { harness: v })}
-            />
-            <Dropdown
-              value={model}
-              options={modelOptions(effective, model)}
-              searchable
-              placeholder="model (default)"
-              disabled={!thread || soloOn}
-              onRefresh={() => refreshModels(effective).catch(() => undefined)}
-              addLabel="Add model"
-              onAdd={(m) => {
-                addModel(effective, m)
-                  .then(() => setLeadRuntime(i, { harness, model: m, variant }))
-                  .catch(() => undefined);
-              }}
-              onChange={(v) => setLeadRuntime(i, { harness, model: v, variant })}
-            />
-            <ThinkingPicker
-              harness={effective}
-              value={variant}
-              disabled={!thread || soloOn}
-              onChange={(v) => setLeadRuntime(i, { harness, model, variant: v })}
-            />
-          </div>
+          <RuntimeRow
+            key={i}
+            label={`Lead ${i + 1}`}
+            runtime={ov}
+            disabled={!thread || soloOn}
+            setRuntime={(next) => void setLeadRuntime(i, next).catch(() => undefined)}
+            refreshModels={refreshModels}
+            addModel={addModel}
+            modelOptions={modelOptions}
+            harnessOptionsFor={harnessOptionsFor}
+            inheritedHarness={orch?.harness ?? ""}
+            harnessLabel={(current) => [
+              { value: "", label: `Orchestrator (${orch?.harness ?? "default"})` },
+              ...harnessOptionsFor(current),
+            ]}
+          />
         );
       })}
       <button
@@ -678,7 +656,7 @@ export function ThreadSetup({
             {soloOn && (
               <RuntimePickers
                 label="Solo"
-                thread={thread}
+                disabled={!thread}
                 runtime={thread?.soloRuntime}
                 setRuntime={setSolo}
                 refreshModels={refreshModels}
@@ -712,7 +690,7 @@ export function ThreadSetup({
             {designOn && (
               <RuntimePickers
                 label="Designer"
-                thread={thread}
+                disabled={!thread}
                 runtime={thread?.designRuntime}
                 setRuntime={setDesign}
                 refreshModels={refreshModels}

@@ -710,3 +710,35 @@
 .rv-ask button:hover:not(:disabled) {
   background: var(--accent-2);
 }
+.rv-batch {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--rv-rule);
+}
+.rv-batch button {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 280px;
+  padding: 4px 10px;
+  border: 1px solid var(--rv-rule);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rv-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.rv-batch button.on {
+  border-color: var(--rv-pen);
+  background: var(--rv-card);
+}
+.rv-batch-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
