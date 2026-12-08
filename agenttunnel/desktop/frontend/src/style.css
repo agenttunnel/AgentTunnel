@@ -4,6 +4,12 @@
 :root {
   color-scheme: dark;
 
+  /* Thread content width. Blocks cap at --content-max and centre; the gutter
+   * scales with the window so narrow panes keep air and wide ones breathe.
+   * Prose inside messages keeps its own ch cap (see .md below). */
+  --content-max: 1600px;
+  --content-gutter: clamp(16px, 2.5vw, 40px);
+
   /* Surfaces: cool near-black, separated by hairlines rather than shadows.
    * This is the Warp theme; [data-theme] blocks below swap these tokens. */
   --bg: #0b0d12;
@@ -1022,17 +1028,6 @@ select {
 .app.compact .chat-head {
   display: none;
 }
-/* Compact drops the 900px reading width: the thread's blocks fill the window too. */
-.app.compact .msg,
-.app.compact .turn,
-.app.compact .activity,
-.app.compact .schedule-banner,
-.app.compact .controlled-link,
-.app.compact .stream > .section,
-.app.compact .question-card,
-.app.compact .setup-view {
-  max-width: none;
-}
 .titlebar {
   grid-column: 1 / -1;
   --wails-draggable: drag;
@@ -1560,7 +1555,7 @@ body.is-resizing * {
 .stream {
   flex: 1;
   overflow: auto;
-  padding: 24px 28px 8px;
+  padding: 24px var(--content-gutter) 8px;
   min-height: 0;
 }
 /* Sits at the end of the scroll area; sticky keeps it on screen while the
@@ -1628,7 +1623,7 @@ body.is-resizing * {
 }
 .msg {
   position: relative;
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 0 auto;
   padding: 12px 14px 14px;
   border-top: 1px solid var(--border-soft);
@@ -1797,9 +1792,9 @@ body.is-resizing * {
 }
 
 .composer {
-  /* The plan, input and footer share the transcript's 900px reading column;
-   * the composer's surface and top rule still span the pane. */
-  --composer-gutter: max(20px, calc((100% - 900px) / 2));
+  /* The plan, input and footer share the transcript's content column; the
+   * composer's surface and top rule still span the pane. */
+  --composer-gutter: max(var(--content-gutter), calc((100% - var(--content-max)) / 2));
   position: relative;
   background: var(--bg);
   border-top: 1px solid var(--border-soft);
@@ -2176,7 +2171,7 @@ body.is-resizing * {
 /* Pre-run setup: the same settings, full width above the composer. Rows keep
  * the aside's grid so the two surfaces read the same. */
 .setup-view {
-  max-width: 640px;
+  max-width: var(--content-max);
   margin: 0 auto;
   padding: 0 0 12px;
 }
@@ -2281,7 +2276,7 @@ body.is-resizing * {
 
 /* One block per turn: the prompt heads it, the team's replies stack under it. */
 .turn {
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 10px auto;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -2487,6 +2482,25 @@ body.is-resizing * {
   justify-content: space-between;
   gap: 10px;
 }
+.role-edit.has-remove {
+  grid-template-columns: 1fr 150px 1fr 110px auto;
+}
+/* The remove button at the end of a runtime row (a planner, the start view). */
+.row-remove {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--faint);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+}
+.row-remove:hover {
+  color: var(--err);
+  border-color: var(--border-strong);
+}
+
 .lead-add {
   width: 100%;
   margin-top: 8px;
@@ -2586,7 +2600,7 @@ body.is-resizing * {
 
 /* --- activity ----------------------------------------------------------- */
 .activity {
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 0 auto 16px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
@@ -2815,7 +2829,7 @@ body.is-resizing * {
 }
 /* Head-of-stream banner: a scheduled thread says what it waits on. */
 .schedule-banner {
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 0 auto 12px;
   display: flex;
   align-items: center;
@@ -2860,7 +2874,7 @@ body.is-resizing * {
 .controlled-link {
   display: block;
   width: fit-content;
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 0 auto 12px;
   padding: 4px 10px;
   font-size: 11px;
@@ -2935,7 +2949,7 @@ body.is-resizing * {
 }
 /* Review comments sit with the diff, not pinned to every aside tab. */
 .stream > .section {
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 4px auto 24px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
@@ -2943,7 +2957,7 @@ body.is-resizing * {
 }
 /* Context as a center tab: the notebook reads as a column, not a 360px strip. */
 .context-view .context-section {
-  max-width: 860px;
+  max-width: var(--content-max);
   margin: 0 auto;
   padding: 20px 24px;
 }
@@ -4181,7 +4195,7 @@ table.grid tr.rowlink:active td {
   opacity: 0.7;
 }
 .doc-pane-body {
-  max-width: 820px;
+  max-width: var(--content-max);
   width: 100%;
   margin: 0 auto;
   box-sizing: border-box;
@@ -4898,10 +4912,20 @@ table.grid tr.rowlink:active td {
 }
 .sub-caret {
   margin-left: 6px;
+  padding: 0 4px;
   color: var(--faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
   font-size: 10.5px;
   font-weight: 500;
+  line-height: 17px;
   white-space: nowrap;
+}
+.sub-caret:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-3);
+  border-color: transparent;
 }
 .tb-bar {
   display: flex;
@@ -5891,7 +5915,7 @@ button.danger-text {
 /* --- agent questions ----------------------------------------------------- */
 /* A pending question is a plain card with an accent edge; closed ones recede. */
 .question-card {
-  max-width: 900px;
+  max-width: var(--content-max);
   margin: 10px auto;
   padding: 12px 14px;
   border: 1px solid var(--accent-line);
@@ -7087,6 +7111,9 @@ button.danger-text {
   cursor: pointer;
   font: inherit;
 }
+.board-card.plan-only {
+  cursor: default;
+}
 .board-card:hover {
   border-color: var(--border-strong);
 }
@@ -7734,7 +7761,7 @@ button.danger-text {
 /* The shell pairs the history rail with the conversation card. */
 .master-shell {
   width: 100%;
-  max-width: 1040px;
+  max-width: var(--content-max);
   flex: 1;
   min-height: 0;
   margin: 0 auto;
@@ -8055,9 +8082,6 @@ button.danger-text {
   padding: 7px 11px;
   max-width: 560px;
 }
-.master-msg.assistant .master-text {
-  max-width: 640px;
-}
 .master-text {
   white-space: pre-wrap;
   word-break: break-word;
@@ -8108,9 +8132,6 @@ button.danger-text {
   .master-rail,
   .master-rail-toggle {
     display: none;
-  }
-  .master-shell {
-    max-width: 760px;
   }
   /* The toolbar wraps instead of squashing the dropdowns. */
   .master-toolbar {
@@ -8418,7 +8439,7 @@ button.danger-text {
  * header per run, bubbles underneath. Static rules only — no per-message
  * animation, rows are memoized by content. */
 .pc-stream {
-  max-width: 860px;
+  max-width: var(--content-max);
   margin: 0 auto;
 }
 .pc-day {
@@ -8951,4 +8972,9 @@ section.turn {
   resize: vertical;
   font-family: var(--mono);
   font-size: 12px;
+}
+textarea.review-rules {
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
 }

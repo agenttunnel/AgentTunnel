@@ -61,3 +61,36 @@ func TestProjectReviewCommentWithoutEndLineSpansOneLine(t *testing.T) {
 		t.Fatalf("EndLine = %d, want 7 (single line)", got)
 	}
 }
+
+func TestDecideReviewFixLink(t *testing.T) {
+	s := NewThreadState("t1")
+	s.Exists = true
+	link := func(fix contracts.ReviewFixLinked) error {
+		_, err := Decide(contracts.Command{Type: contracts.CmdReviewFixLink, ThreadID: "t1", ReviewFix: &fix}, s)
+		return err
+	}
+	ok := contracts.ReviewFixLinked{ThreadID: "t2", Kind: contracts.ReviewFixThread, Findings: []contracts.ReviewFinding{{Key: "a:1:x", Title: "X"}}}
+	if err := link(ok); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("a thread outside review mode: err = %v", err)
+	}
+	s.Interview = true
+	for _, bad := range []contracts.ReviewFixLinked{
+		{Kind: contracts.ReviewFixThread, Findings: ok.Findings},
+		{ThreadID: "t2", Kind: "elsewhere", Findings: ok.Findings},
+		{ThreadID: "t2", Kind: contracts.ReviewFixThread},
+		{ThreadID: "t2", Kind: contracts.ReviewFixThread, Findings: []contracts.ReviewFinding{{Title: "no key"}}},
+	} {
+		if err := link(bad); !errors.Is(err, ErrInvalidCommand) {
+			t.Fatalf("%+v: want ErrInvalidCommand, got %v", bad, err)
+		}
+	}
+	if err := link(ok); err != nil {
+		t.Fatalf("valid link: %v", err)
+	}
+	if err := Project(s, contracts.Event{Seq: 1, ThreadID: "t1", Payload: ok}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.ReviewFixes) != 1 || s.ReviewFixes[0].ThreadID != "t2" {
+		t.Fatalf("review fixes = %+v", s.ReviewFixes)
+	}
+}

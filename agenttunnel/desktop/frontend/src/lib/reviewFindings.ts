@@ -66,20 +66,36 @@ export function stripFindings(text: string): string {
   return text.replace(CLOSED_FENCE, "").replace(OPEN_FENCE, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** The brief a fix thread starts from. Self-contained: the thread has not read
- * the review. */
-export function fixTask(f: Finding, review: { url: string; branch: string; base: string }): string {
-  const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "the change as a whole";
+export type ReviewOf = { url: string; branch: string; base: string; title?: string };
+
+/** The brief a fix thread starts from, for one finding or a group handed to
+ * the same thread. Self-contained: the thread has not read the review, so it
+ * names the review it came from. */
+export function fixTask(findings: readonly Finding[], review: ReviewOf): string {
   const subject = review.url || `branch ${review.branch}`;
-  return [
-    `Resolve this issue found while reviewing ${subject} (branch ${review.branch}, compared with ${review.base}).`,
+  const one = findings.length === 1;
+  const lines = [
+    one
+      ? `Resolve this issue found while reviewing ${subject} (branch ${review.branch}, compared with ${review.base}).`
+      : `Resolve these ${findings.length} issues found while reviewing ${subject} (branch ${review.branch}, compared with ${review.base}).`,
+    review.title ? `They come from the review thread "${review.title}".` : "",
+  ];
+  findings.forEach((f, i) => {
+    const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "the change as a whole";
+    lines.push("", `${one ? "" : `${i + 1}. `}[${f.severity}] ${f.title}`, `Where: ${where}`);
+    if (f.detail) lines.push("", f.detail);
+  });
+  lines.push(
     "",
-    `[${f.severity}] ${f.title}`,
-    `Where: ${where}`,
-    f.detail ? `\n${f.detail}` : "",
-    "",
-    "Make the smallest change that fixes it, run the tests that cover it, and report what you changed.",
-  ]
-    .filter((l, i, all) => l !== "" || all[i - 1] !== "")
-    .join("\n");
+    one
+      ? "Make the smallest change that fixes it, run the tests that cover it, and report what you changed."
+      : "Make the smallest change that fixes each one, run the tests that cover them, and report what you changed, issue by issue.",
+  );
+  return lines.filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== "")).join("\n");
+}
+
+/** The title a fix thread is listed under. */
+export function fixTitle(findings: readonly Finding[]): string {
+  const t = findings.length === 1 ? `Fix: ${findings[0].title}` : `Fix ${findings.length} review findings`;
+  return t.slice(0, 80);
 }

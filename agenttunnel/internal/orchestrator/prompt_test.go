@@ -202,3 +202,17 @@ func TestOrchestratorPromptEncouragesMermaid(t *testing.T) {
 		}
 	}
 }
+
+// The orchestrator files architecture decisions in the knowledge graph so a
+// later thread can honor them; subagents file findings and do not get this.
+func TestOrchestratorPromptRecordsArchitectureDecisions(t *testing.T) {
+	const line = `"$AT_TOOL" tool kg-add --kind decision`
+	lead := BuildOrchestratorPrompt(OrchestratorPrompt{Role: contracts.Role{SystemPrompt: "lead"}, UserMessage: "go"})
+	if !strings.Contains(lead, line) {
+		t.Fatalf("orchestrator prompt lacks the decision line:\n%s", lead)
+	}
+	sub := BuildSubagentPrompt(contracts.Role{SystemPrompt: "role"}, "task", "", "", "", "", false, nil, nil)
+	if strings.Contains(sub, line) {
+		t.Fatalf("subagent prompt should not carry the orchestrator decision line:\n%s", sub)
+	}
+}

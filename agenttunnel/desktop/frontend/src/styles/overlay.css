@@ -531,3 +531,137 @@ html[data-view="overlay"] body {
   max-width: 100%;
   height: auto;
 }
+
+/* --- start view ---------------------------------------------------------- */
+/* The wizard's Mode and Models steps in one panel: project, the four modes as
+ * cards, then the pickers of the chosen mode, then the first prompt. The
+ * launcher window is 940x600, so this scrolls rather than wraps off-screen. */
+
+.ql-start {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ql-start-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ql-start-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ql-start-label {
+  flex: none;
+  width: 72px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* Four mode cards in a row; the chosen one carries the accent. */
+.ql-start-modes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ql-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text);
+  min-height: 0;
+}
+.ql-mode:hover {
+  border-color: var(--border-strong);
+}
+.ql-mode.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.ql-mode-title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.ql-mode-sub {
+  font-size: var(--fs-2xs);
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+/* The pickers: one runtime row, or the plan/lead panels with their add buttons. */
+.ql-start-pickers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ql-start-pickers .role-edit {
+  grid-template-columns: 90px minmax(0, 140px) minmax(0, 1fr) 110px auto;
+  gap: 8px;
+}
+.ql-start-pickers .lead-block {
+  margin-top: 0;
+}
+.ql-start-pickers .hint {
+  margin: 2px 0 0;
+}
+.ql-start-pickers .plan-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ql-start-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ql-start-prompt textarea,
+.ql-start-prompt input {
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  resize: vertical;
+  min-height: 54px;
+  outline: none;
+}
+.ql-start-prompt input {
+  min-height: 0;
+  padding: 7px 10px;
+}
+.ql-start-prompt textarea:focus,
+.ql-start-prompt input:focus {
+  border-color: var(--accent-line);
+}
+.ql-start-prompt .hint {
+  margin: 0;
+}
+
+.ql-start-foot {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

@@ -1,4 +1,5 @@
 import { memo, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { fetchImageBlob, type ImageRef } from "../lib/rpc";
 import { useDialogFocus } from "../lib/dialogFocus";
 
@@ -77,19 +78,24 @@ export const ThreadImage = memo(function ThreadImage({
         />
         {size && <span className="thread-img-size">{size}</span>}
       </button>
-      {full && (
-        <div
-          ref={previewRef}
-          className="img-overlay"
-          onClick={() => setFull(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Image preview"
-          tabIndex={-1}
-        >
-          <img src={url} alt={image.name ?? "attached image"} />
-        </div>
-      )}
+      {full &&
+        // Portaled to <body>: a turn is `content-visibility: auto`, which paints
+        // contains its descendants, so a fixed overlay inside it would be clipped
+        // to the turn.
+        createPortal(
+          <div
+            ref={previewRef}
+            className="img-overlay"
+            onClick={() => setFull(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Image preview"
+            tabIndex={-1}
+          >
+            <img src={url} alt={image.name ?? "attached image"} />
+          </div>,
+          document.body,
+        )}
     </>
   );
 });

@@ -11,8 +11,6 @@ import { useDialogFocus } from "../lib/dialogFocus";
 export function PrunePrompt({
   candidates,
   dirtyCount,
-  busy,
-  error,
   onPrune,
   onReview,
   onDismiss,
@@ -20,8 +18,7 @@ export function PrunePrompt({
   candidates: WorktreeRow[];
   /** Merged worktrees held back because they have uncommitted changes. */
   dirtyCount: number;
-  busy: boolean;
-  error: string | null;
+  /** Starts the removal in the background and closes the prompt. */
   onPrune: () => void;
   onReview: () => void;
   onDismiss: () => void;
@@ -77,15 +74,14 @@ export function PrunePrompt({
               changes. They are marked on the Worktrees page so you can review them first.
             </p>
           )}
-          {error && <p className="hint err-text">{error}</p>}
           <div className="sheet-actions">
-            <button className="primary" disabled={busy} onClick={onPrune}>
-              {busy ? "Pruning…" : `Prune ${candidates.length}`}
+            <button className="primary" onClick={onPrune}>
+              {`Prune ${candidates.length}`}
             </button>
-            <button disabled={busy} onClick={onReview}>
+            <button onClick={onReview}>
               Review worktrees
             </button>
-            <button disabled={busy} onClick={onDismiss}>
+            <button onClick={onDismiss}>
               Not now
             </button>
           </div>

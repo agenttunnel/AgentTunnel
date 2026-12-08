@@ -55,20 +55,34 @@ func TestWorktreeAttachIsProjectedOnceAndReplays(t *testing.T) {
 	}
 }
 
-func TestWorktreeAttachRefusedForSubthread(t *testing.T) {
+// A subthread owns its worktree; a thread holding a shared (inherited) ref may
+// only refresh it, never swap it for one it owns.
+func TestWorktreeAttachOwnershipForSubthreads(t *testing.T) {
 	ctx := context.Background()
 	eng := NewEngine(NewMemoryStore(), nil)
 	eng.Start(ctx)
 	t.Cleanup(eng.Close)
 
+	own := contracts.WorktreeRef{Path: "/tmp/wt", Branch: "agenttunnel/x", Base: "agenttunnel/parent"}
 	const child = contracts.ThreadID("th_child")
 	if err := eng.Dispatch(ctx, contracts.Command{
 		ID: "c1", Type: contracts.CmdThreadCreate, ThreadID: child, ProjectID: "p1", ParentThreadID: "th_parent",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ref := contracts.WorktreeRef{Path: "/tmp/wt", Branch: "agenttunnel/x", Base: "main"}
-	err := eng.Dispatch(ctx, contracts.Command{ID: "c2", Type: contracts.CmdWorktreeAttach, ThreadID: child, Worktree: &ref})
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "c2", Type: contracts.CmdWorktreeAttach, ThreadID: child, Worktree: &own}); err != nil {
+		t.Fatalf("subthread attaching its own worktree: %v", err)
+	}
+
+	const legacy = contracts.ThreadID("th_legacy")
+	shared := own
+	shared.Inherited = true
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "c3", Type: contracts.CmdThreadCreate, ThreadID: legacy, ProjectID: "p1", ParentThreadID: "th_parent", Worktree: &shared,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := eng.Dispatch(ctx, contracts.Command{ID: "c4", Type: contracts.CmdWorktreeAttach, ThreadID: legacy, Worktree: &own})
 	if !errors.Is(err, ErrInvalidCommand) {
 		t.Fatalf("err = %v, want ErrInvalidCommand", err)
 	}
