@@ -101,6 +101,9 @@ Everything is Go plus one TypeScript frontend. Layout (all under
   cut from its parent's branch, and its PR targets that branch. The Worktrees
   aside tab manages them. `thread.delete` keeps one unless `removeWorktree` is
   set. A declared worktree never resolves back to the project checkout.
+  A General thread (`general` flag, no project) has no worktree: it runs in the
+  user's home folder, and `files.tree`, `files.search` and `review.diff` skip
+  the walk unless the client names a workdir.
 
 Taste:
 

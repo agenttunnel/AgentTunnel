@@ -19,6 +19,7 @@ import {
   type OverlayThread,
 } from "../lib/overlay";
 import { matchCommands, parseSlash, slashQuery, type SlashCommand } from "../lib/commands";
+import { GENERAL_PROJECT } from "../lib/threads";
 import {
   INTERVIEW_OPENER,
   LAST_LAUNCH_KEY,
@@ -773,7 +774,10 @@ export default function Overlay() {
             <span className="ql-head-title">
               <span>{row?.title ?? "Thread"}</span>
               <span className="ql-head-sub">
-                {[row ? projects.find((p) => p.id === row.projectId)?.name : undefined, row ? STATUS_LABEL[threadStatus(row)] : ""]
+                {[
+                  row ? (row.general ? GENERAL_PROJECT.name : projects.find((p) => p.id === row.projectId)?.name) : undefined,
+                  row ? STATUS_LABEL[threadStatus(row)] : "",
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </span>

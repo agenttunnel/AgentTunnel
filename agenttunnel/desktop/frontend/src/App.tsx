@@ -112,6 +112,7 @@ import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } 
 import { useHistory } from "./lib/history";
 import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
+import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
@@ -295,6 +296,8 @@ export type ThreadState = {
   reviewThreads?: ReviewThread[] | null;
   /** Who started this thread; absent on daemons that predate it means user. */
   owner?: "user" | "orchestrator";
+  /** A General thread: no project, no worktree. Absent means it has a project. */
+  general?: boolean;
   /** Agent questions for the human, oldest first. Pending ones await an answer. */
   questions?: AgentQuestion[] | null;
   /** The agreed task list, in the order the leads added it. */
@@ -310,6 +313,8 @@ export type ThreadSummary = {
   id: string;
   title: string;
   projectId?: string;
+  /** A General thread: no project, no worktree. Absent means it has a project. */
+  general?: boolean;
   /** The first human message, truncated by the daemon for list search. */
   firstPrompt?: string;
   /** Set on a subthread: the thread that started it. */
@@ -1910,7 +1915,7 @@ export default function App() {
   const cleanupAllProjectThreads = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !projectId) return;
-    const ids = threads.filter((t) => t.projectId === projectId).map((t) => t.id);
+    const ids = threads.filter((t) => placeOf(t) === projectId).map((t) => t.id);
     if (ids.length === 0) {
       setCleanupConfirm(false);
       return;
@@ -2105,7 +2110,7 @@ export default function App() {
         } else if (conn.launchThread) {
           // `agenttunnel open <thread>` booted the app: select that thread in its project.
           const target = list.find((t) => t.id === conn.launchThread);
-          const pid = target?.projectId;
+          const pid = target ? placeOf(target) : undefined;
           if (!target || !pid) throw new Error(`thread ${conn.launchThread} is not listed`);
           setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
           setProjectId(pid);
@@ -2117,16 +2122,15 @@ export default function App() {
       }
       // Another `agenttunnel <dir>` invocation while this window runs: the
       // launcher forwarded the thread here.
-      rpc.onAppOpen(({ threadId, projectId: openedProjectId, command }) => {
+      rpc.onAppOpen(({ threadId, projectId: openedProjectId, general, command }) => {
         // The launcher's slash commands for this window (/review, /split …)
         // run once the named thread is the active one.
         if (command) setAppCommand({ threadId, text: command });
-        if (openedProjectId) {
-          setOpenProjectIds((prev) =>
-            prev.includes(openedProjectId) ? prev : [...prev, openedProjectId],
-          );
-          setProjectId(openedProjectId);
-          if (threadId) lastThreadByProject.current[openedProjectId] = threadId;
+        const place = general ? GENERAL_ID : openedProjectId;
+        if (place) {
+          setOpenProjectIds((prev) => (prev.includes(place) ? prev : [...prev, place]));
+          setProjectId(place);
+          if (threadId) lastThreadByProject.current[place] = threadId;
         }
         if (threadId) {
           setActiveId(threadId);
@@ -2354,7 +2358,7 @@ export default function App() {
   useEffect(() => {
     if (projects.length === 0) return;
     setOpenProjectIds((prev) => {
-      const next = prev.filter((id) => projects.some((p) => p.id === id));
+      const next = prev.filter((id) => id === GENERAL_ID || projects.some((p) => p.id === id));
       return next.length === prev.length ? prev : next;
     });
   }, [projects]);
@@ -2574,6 +2578,11 @@ export default function App() {
   /** The active thread's list row, where waiting/controlledBy announce
    * themselves; null while the list has not loaded it yet. */
   const activeSummary = activeId ? threads.find((t) => t.id === activeId) ?? null : null;
+  // A General thread has no worktree, so its Review tab is hidden; a tab left on
+  // review from the previous thread would otherwise strand the user on nothing.
+  useEffect(() => {
+    if (activeSummary?.general && tab === "review") setTab("chat");
+  }, [activeSummary?.general, tab]);
   /** The environment's other top-level threads this thread may wait on. */
   const scheduleCandidates = useMemo(
     () => threads.filter((t) => t.id !== activeId && !t.parentThreadId && !t.archived),
@@ -2585,7 +2594,8 @@ export default function App() {
     (id: string) => threads.find((t) => t.id === id)?.title ?? id,
     [threads],
   );
-  const selectedProject = projects.find((p) => p.id === projectId) ?? null;
+  const allProjects = useMemo<Project[]>(() => [GENERAL_PROJECT, ...projects], [projects]);
+  const selectedProject = allProjects.find((p) => p.id === projectId) ?? null;
 
   // The board is an alternative to the card list, not a replacement: the choice
   // is remembered, and both views read the same thread list.
@@ -2686,7 +2696,7 @@ export default function App() {
     if (!rpc || !projectId) return;
     try {
       const created = await rpc.call<{ threadId: string }>("thread.create", {
-        projectId,
+        ...createParams(projectId),
         draft: true,
       });
       await reloadBoardThreads();
@@ -2704,7 +2714,7 @@ export default function App() {
   const [issuesPending, setIssuesPending] = useState<string[]>([]);
   const loadIssues = useCallback(() => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc || !projectId || projectId === GENERAL_ID) return;
     const pid = projectId;
     setIssuesLoading(true);
     rpc
@@ -2727,7 +2737,7 @@ export default function App() {
   const boardIssueList = useMemo<BoardIssues | null>(() => {
     if (!boardIssues || boardIssues.projectId !== projectId) return null;
     const taken = new Set<string>(issuesPending);
-    for (const t of threads) if (t.projectId === projectId && t.issue) taken.add(t.issue.url);
+    for (const t of threads) if (placeOf(t) === projectId && t.issue) taken.add(t.issue.url);
     return { ...boardIssues, issues: boardIssues.issues.filter((i) => !taken.has(i.webUrl)) };
   }, [boardIssues, issuesPending, threads, projectId]);
   const dropIssue = (issue: BoardIssue) => {
@@ -2756,7 +2766,7 @@ export default function App() {
   const boardPRIds = useMemo(
     () =>
       threads
-        .filter((t) => t.projectId === projectId && t.worktree)
+        .filter((t) => placeOf(t) === projectId && t.worktree)
         .map((t) => t.id)
         .join(","),
     [threads, projectId],
@@ -2821,14 +2831,15 @@ export default function App() {
   const openProjects = useMemo(
     () =>
       openProjectIds
-        .map((id) => projects.find((p) => p.id === id))
+        .map((id) => allProjects.find((p) => p.id === id))
         .filter((p): p is Project => !!p),
-    [openProjectIds, projects],
+    [openProjectIds, allProjects],
   );
   const runningByProject = useMemo(() => {
     const map: Record<string, number> = {};
     for (const t of threads) {
-      if (t.projectId && t.runningAgents) map[t.projectId] = (map[t.projectId] ?? 0) + t.runningAgents;
+      const place = placeOf(t);
+      if (place && t.runningAgents) map[place] = (map[place] ?? 0) + t.runningAgents;
     }
     return map;
   }, [threads]);
@@ -2869,10 +2880,24 @@ export default function App() {
     if (!rpc || !projectId) return;
     // No title: the server names it, and the orchestrator model renames it from
     // the first prompt, then again once that turn completes.
-    const created = await rpc.call<{ threadId: string }>("thread.create", { projectId });
+    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(projectId));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
     selectThread(created.threadId);
+  };
+
+  /** Starts a General thread (no project, no worktree) and opens it. */
+  const startGeneralThread = async () => {
+    const rpc = rpcRef.current;
+    if (!rpc) return;
+    try {
+      const created = await rpc.call<{ threadId: string }>("thread.create", createParams(GENERAL_ID));
+      const list = await rpc.call<ThreadSummary[]>("thread.list");
+      setThreads(list);
+      openWorktreeThread(GENERAL_ID, created.threadId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), null);
+    }
   };
 
   const refreshThreadList = useLatestCallback(() => {
@@ -4010,8 +4035,8 @@ export default function App() {
             </div>
             <div className="sheet-body">
               <p className="hint">
-                Delete all {threads.filter((t) => t.projectId === projectId).length} thread
-                {threads.filter((t) => t.projectId === projectId).length === 1 ? "" : "s"} in
+                Delete all {threads.filter((t) => placeOf(t) === projectId).length} thread
+                {threads.filter((t) => placeOf(t) === projectId).length === 1 ? "" : "s"} in
                 this project? Threads disappear from the app and cannot be reopened. Running
                 threads may be skipped.
               </p>
@@ -4090,8 +4115,9 @@ export default function App() {
     loadProjects().catch(() => undefined);
     if (activeId) refresh(activeId).catch(() => undefined);
   };
-  const goToThread = (t: { id: string; projectId?: string }) => {
-    if (t.projectId) openWorktreeThread(t.projectId, t.id);
+  const goToThread = (t: { id: string; projectId?: string; general?: boolean }) => {
+    const place = placeOf(t);
+    if (place) openWorktreeThread(place, t.id);
     else selectThread(t.id);
   };
   // Turns that finish or ask while the user is away: title count, dock badge,
@@ -4121,7 +4147,7 @@ export default function App() {
         return true;
       }
       if (route.kind === "project") {
-        if (!projects.some((p) => p.id === route.id)) return false;
+        if (route.id !== GENERAL_ID && !projects.some((p) => p.id === route.id)) return false;
         openProject(route.id);
         setActiveId(null);
         return true;
@@ -4198,7 +4224,7 @@ export default function App() {
       );
       return { left, right, rightTitle: "Composer" };
     }
-    const names = new Map(projects.map((p) => [p.id, p.name]));
+    const names = new Map(allProjects.map((p) => [p.id, p.name]));
     // Every place, wherever the palette opens: the current project's threads
     // lead, and the places opened last lead everything.
     const threadRows: PaletteItem[] = threadItems(
@@ -4208,7 +4234,7 @@ export default function App() {
       goToThread,
     );
     const projectRows: PaletteItem[] = projectItems(
-      projects.filter((p) => p.id !== projectId),
+      allProjects.filter((p) => p.id !== projectId),
       (id) => openProject(id),
     );
     return {
@@ -4426,7 +4452,8 @@ export default function App() {
             onOpenThread={(threadId, knownProject) => {
               // A notes thread just started is not in the list yet; its caller
               // knows the project.
-              const project = knownProject ?? threads.find((x) => x.id === threadId)?.projectId;
+              const found = threads.find((x) => x.id === threadId);
+              const project = knownProject ?? (found ? placeOf(found) : undefined);
               if (project) openWorktreeThread(project, threadId);
             }}
           />
@@ -4482,6 +4509,9 @@ export default function App() {
               <button type="button" className="primary first-run-cta" onClick={() => void addProject()}>
                 Open a folder…
               </button>
+              <button type="button" className="first-run-cta" onClick={() => void startGeneralThread()}>
+                Start a General thread
+              </button>
             </div>
           ) : (
           <>
@@ -4503,6 +4533,25 @@ export default function App() {
               <span className="new-card-plus" aria-hidden="true">
                 +
               </span>
+            </div>
+            <div
+              className={`project-card${openProjectIds.includes(GENERAL_ID) ? " is-open" : ""}`}
+              key={GENERAL_ID}
+              {...clickable(() => openProject(GENERAL_ID))}
+            >
+              <div className="pc-name" title="General">
+                {GENERAL_PROJECT.name}
+              </div>
+              <div className="pc-path">Any folder, any project. No worktree.</div>
+              <div className="pc-meta">
+                <span>
+                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length} thread
+                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length === 1 ? "" : "s"}
+                </span>
+                <span className="pc-arrow" aria-hidden="true">
+                  →
+                </span>
+              </div>
             </div>
             {projects.map((p) => (
               <div
@@ -4585,7 +4634,7 @@ export default function App() {
               <button
                 className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
                 onClick={() => setCleanupConfirm(true)}
-                disabled={cleaningThreads || !threads.some((t) => t.projectId === projectId)}
+                disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
                 title="Clean up all threads in this project"
                 aria-label="Clean up all threads"
               >
@@ -4764,7 +4813,7 @@ export default function App() {
                 Design
               </div>
             )}
-            {(minimal.shows("review") || tab === "review") && (
+            {(minimal.shows("review") || tab === "review") && !activeSummary?.general && (
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
@@ -5602,7 +5651,7 @@ export default function App() {
                 key={activeId ?? ""}
                 rpc={rpcRef.current}
                 threadId={activeId}
-                projectId={projectId}
+                projectId={projectId === GENERAL_ID ? null : projectId}
               />
             </div>
           ) : asideActive === "pr" ? (

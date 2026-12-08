@@ -17,6 +17,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Exists = true
 		s.Title = p.Title
 		s.ProjectID = p.ProjectID
+		s.General = p.General
 		s.ParentThreadID = p.ParentThreadID
 		s.PipelineFrom = p.PipelineFrom
 		// The event owner is stored as-is: pre-owner logs replay with an

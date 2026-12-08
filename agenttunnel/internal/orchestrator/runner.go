@@ -679,6 +679,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
+	prompt += r.generalAppendix(ctx, threadID, false)
 	if r.fluidUI() {
 		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent
 	}
@@ -816,6 +817,10 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 	harness, model, variant := r.leadRuntime(ctx, threadID, lead, role)
 	if !r.harnessAllowed(harness) {
 		return "", nil, fmt.Errorf("harness %q is disabled", harness)
+	}
+	if rules, listing := r.generalPrompt(ctx, threadID, true); rules != "" {
+		prompt.Static += "\n" + rules
+		prompt.Dynamic += "\n" + listing
 	}
 	env := r.toolEnv(threadID, agentID)
 	env = append(env, "AT_ROLE=orchestrator", "AT_PASS="+strconv.Itoa(pass))
@@ -975,6 +980,7 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 	if !r.harnessAllowed(rt.Harness) {
 		return "", fmt.Errorf("harness %q is disabled", rt.Harness)
 	}
+	prompt += r.generalAppendix(ctx, threadID, lead)
 	spec := providers.SessionSpec{
 		AgentID:  agentID,
 		ThreadID: threadID,
@@ -1211,6 +1217,9 @@ func (r *Runner) workdirFor(ctx context.Context, threadID contracts.ThreadID) st
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil {
 		return base
+	}
+	if st.General {
+		base = GeneralWorkdir(base)
 	}
 	if st.ProjectID != "" {
 		if project, ok := r.settings.Project(st.ProjectID); ok && project.Path != "" {

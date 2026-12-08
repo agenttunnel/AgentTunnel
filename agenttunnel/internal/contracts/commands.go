@@ -121,6 +121,7 @@ type Command struct {
 	Draft           bool                       `json:"draft,omitempty"`
 	Issue           *IssueRef                  `json:"issue,omitempty"`
 	ProjectID       string                     `json:"projectId,omitempty"`
+	General         bool                       `json:"general,omitempty"`
 	ModelSelection  *ModelSelection            `json:"modelSelection,omitempty"`
 	AutoMode        *bool                      `json:"autoMode,omitempty"`
 	AutoModels      *map[string][]string       `json:"autoApprovedModels,omitempty"`

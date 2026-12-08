@@ -64,14 +64,16 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 	}
 	create := contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
-		ProjectID: st.ProjectID, ParentThreadID: parent,
+		ProjectID: st.ProjectID, General: st.General, ParentThreadID: parent,
 		Owner: contracts.ThreadOwnerOrchestrator,
 	}
 	if foreign {
 		// A subthread in another project gets its own worktree there, so its
 		// agents never touch that project's checkout. A project that is not a
-		// repository runs on its path, as a top-level thread would.
+		// repository runs on its path, as a top-level thread would. It is no
+		// longer General: it belongs to that project.
 		create.ProjectID = projectID
+		create.General = false
 		create.Worktree = d.createWorktreeRef(ctx, projectID, subthreadTitle(task), child)
 	} else if st.Worktree != nil {
 		// A subthread in the parent's project is stacked on the parent: its own
