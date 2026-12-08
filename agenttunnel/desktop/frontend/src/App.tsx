@@ -189,6 +189,7 @@ import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
 import { appendLive, dropSnapshotOverlap, resetLive, type ReplySource } from "./lib/liveLog";
 import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } from "./lib/threadFold";
+import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
 import { useDialogFocus } from "./lib/dialogFocus";
 
@@ -574,10 +575,6 @@ const WORKTREE_SCAN_KEY = "at.worktreeScan";
  * any agent existed). */
 const DETACHED_START_GRACE_MS = 60_000;
 /** Playful verbs for the setup view's Start button. */
-/** The first message of a PR interview: the daemon reads the branch, and the
- * agent ingests it and writes the summary and diagrams. */
-const INTERVIEW_OPENER = "Take in this PR, then walk me through it.";
-
 const START_VERBS = [
   "Brewing",
   "Noodling",

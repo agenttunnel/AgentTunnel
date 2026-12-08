@@ -2482,6 +2482,25 @@ body.is-resizing * {
   justify-content: space-between;
   gap: 10px;
 }
+.role-edit.has-remove {
+  grid-template-columns: 1fr 150px 1fr 110px auto;
+}
+/* The remove button at the end of a runtime row (a planner, the start view). */
+.row-remove {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--faint);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+}
+.row-remove:hover {
+  color: var(--err);
+  border-color: var(--border-strong);
+}
+
 .lead-add {
   width: 100%;
   margin-top: 8px;
