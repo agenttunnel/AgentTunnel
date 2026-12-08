@@ -162,6 +162,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		if p.Runtime.Harness == "" {
 			s.SoloRuntime = nil
 			s.Interview = false
+			s.Ralph = false
 			s.ReviewURL = ""
 		} else {
 			rt := p.Runtime
@@ -178,6 +179,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 			rt := p.Runtime
 			s.DesignRuntime = &rt
 		}
+	case contracts.RalphSet:
+		s.Ralph = p.Enabled
+
 	case contracts.InterviewSet:
 		s.Interview = p.Enabled
 		s.ReviewURL = ""

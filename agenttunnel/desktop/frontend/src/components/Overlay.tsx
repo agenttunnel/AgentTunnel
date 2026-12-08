@@ -385,12 +385,14 @@ export default function Overlay() {
     return run((rpc) => fn(rpc, id, title));
   };
 
-  const toggleFlag = (field: "autoMode" | "peerMailbox") =>
+  const toggleFlag = (field: "autoMode" | "peerMailbox" | "ralph") =>
     onThread(async (rpc, id) => {
-      const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean }>("thread.get", { threadId: id });
+      const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean; ralph?: boolean }>("thread.get", { threadId: id });
       const enabled = !d[field];
-      await rpc.call(field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox", { threadId: id, enabled });
-      setNotice(`${field === "autoMode" ? "Auto mode" : "Peer messages"} ${enabled ? "on" : "off"}.`);
+      const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
+      const name = { autoMode: "Auto mode", peerMailbox: "Peer messages", ralph: "Ralph loop" }[field];
+      await rpc.call(method, { threadId: id, enabled });
+      setNotice(`${name} ${enabled ? "on" : "off"}.`);
     });
 
   actionsRef.current = {
@@ -409,6 +411,7 @@ export default function Overlay() {
       }),
     toggleAuto: () => toggleFlag("autoMode"),
     togglePeers: () => toggleFlag("peerMailbox"),
+    toggleRalph: () => toggleFlag("ralph"),
     btw: (question) =>
       onThread(async (rpc, id) => {
         if (openIdRef.current !== id) openThread(id);

@@ -502,6 +502,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
 
+	case contracts.CmdRalphSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Ralph == nil {
+			return nil, fmt.Errorf("%w: ralph value is required", ErrInvalidCommand)
+		}
+		if *cmd.Ralph && !s.Solo() {
+			return nil, fmt.Errorf("%w: the ralph loop needs solo mode", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.RalphSet{Enabled: *cmd.Ralph}}, nil
+
 	case contracts.CmdRoleRuntimeSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

@@ -165,6 +165,7 @@ export type LauncherActions = {
   stop: () => void;
   toggleAuto: () => void;
   togglePeers: () => void;
+  toggleRalph: () => void;
   btw: (question: string) => void;
   newThread: (prompt: string) => void;
   rename: (title: string) => void;
@@ -193,6 +194,7 @@ export function launcherCommands(a: () => LauncherActions, canForward: boolean):
     askBtw: (q) => a().btw(q),
     toggleAutoMode: () => a().toggleAuto(),
     togglePeerMailbox: () => a().togglePeers(),
+    toggleRalph: () => a().toggleRalph(),
     stopTurn: () => a().stop(),
     newThread: () => a().newThread(""),
     saveDefaults: fwd("defaults"),
