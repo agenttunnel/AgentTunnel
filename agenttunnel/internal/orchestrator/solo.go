@@ -100,9 +100,16 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 			return err
 		}
 		history := renderHistory(priorMessages(state, userMessage))
-		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state))
+		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state), stackedBase(state))
 		if state.Interview {
-			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil)
+			rules := ""
+			if o.runner.settings != nil {
+				rules = o.runner.settings.ReviewRules()
+			}
+			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules)
+		}
+		if o.runner.fluidUI() {
+			prompt += "\n\n## Fluid UI\n" + fluidUIHelp
 		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
@@ -169,9 +176,9 @@ const soloHeader = "You are the only agent on this thread. Work the request your
 // conversation, the request, and any steering the user sent while a pass was
 // running. There is no orchestrator protocol to document — no roster, no
 // dispatch, or peer machinery — the agent works the request itself. Subthreads
-// are the one exception: the solo agent may hand off unrelated work, when the
-// thread still has a slot for it.
-func BuildSoloPrompt(history, userMessage string, steering []string, subthreads bool) string {
+// are the one exception: the solo agent may hand off a part that could ship as
+// its own pull request, when the thread still has a slot for it.
+func BuildSoloPrompt(history, userMessage string, steering []string, subthreads bool, prBase string) string {
 	var b strings.Builder
 	b.WriteString(soloHeader)
 	b.WriteString("\n")
@@ -184,6 +191,9 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 	b.WriteString(userMessage)
 	b.WriteString("\n\n## Plan stage\n")
 	b.WriteString(planStageHelp)
+	if subthreads {
+		b.WriteString(subthreadPlanHelp)
+	}
 	if len(steering) > 0 {
 		b.WriteString("\n\n")
 		b.WriteString(soloSteeringSection(steering))
@@ -191,12 +201,16 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 	b.WriteString("\n\n## Pull requests\n")
 	b.WriteString("When you open a pull or merge request for this work, attach it to this thread so it shows in the thread's Pull Requests panel. Attach each one you open:\n\n")
 	b.WriteString("  \"$AT_TOOL\" tool pr-attach --url <pull or merge request link>\n")
+	if prBase != "" {
+		b.WriteString("\n")
+		b.WriteString(prBaseHelp(prBase))
+	}
 	if subthreads {
 		b.WriteString("\n\n## Subthreads\n")
-		b.WriteString("Start a subthread only for work that is genuinely unrelated to this request and better kept in its own context. ")
-		b.WriteString("It runs as a separate thread with its own orchestrator, and its summary is posted to this thread's transcript when it finishes. ")
-		b.WriteString("Work on this request belongs to you, not a subthread. A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the unrelated work>\"\n")
+		b.WriteString(subthreadRule)
+		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its summary is posted to this thread's transcript when it finishes. ")
+		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\"\n")
 	}
 	b.WriteString("\n\n## Improvements to this harness\n")
 	b.WriteString(improveHelp)

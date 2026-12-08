@@ -43,6 +43,7 @@ type Store struct {
 	disabled      map[contracts.Harness]bool
 	disabledRoles map[contracts.RoleID]bool
 	experimental  bool
+	fluidUI       bool
 	custom        map[contracts.Harness][]string
 	projects      []Project
 	staleAfterMin int
@@ -51,6 +52,9 @@ type Store struct {
 	// separately from the Orchestrator role's runtime that thread leads use.
 	masterRuntime  *RoleConfig
 	masterReporter bool
+	// reviewRules are the user's standing rules for review mode, placed in
+	// every reviewer prompt.
+	reviewRules string
 }
 
 // Relay is the outbound relay configuration. The zero value is off: the daemon
@@ -77,12 +81,14 @@ type fileConfig struct {
 	DisabledHarnesses []string                  `json:"disabledHarnesses"`
 	DisabledRoles     []string                  `json:"disabledRoles"`
 	ExperimentalRoles bool                      `json:"experimentalRoles"`
+	FluidUI           bool                      `json:"fluidUI,omitempty"`
 	CustomModels      map[string][]string       `json:"customModels"`
 	Projects          []Project                 `json:"projects"`
 	StaleAfterMinutes int                       `json:"staleAfterMinutes"`
 	Relay             Relay                     `json:"relay"`
 	MasterRuntime     *fileMasterRuntimeConfig  `json:"masterRuntime,omitempty"`
 	MasterReporter    bool                      `json:"masterReporter,omitempty"`
+	ReviewRules       string                    `json:"reviewRules,omitempty"`
 }
 
 type fileRoleConfig struct {
@@ -179,6 +185,7 @@ func (s *Store) apply(fc fileConfig) {
 		s.disabledRoles[contracts.RoleID(id)] = true
 	}
 	s.experimental = fc.ExperimentalRoles
+	s.fluidUI = fc.FluidUI
 
 	s.custom = make(map[contracts.Harness][]string, len(fc.CustomModels))
 	for h, list := range fc.CustomModels {
@@ -196,6 +203,7 @@ func (s *Store) apply(fc fileConfig) {
 		s.masterRuntime = &rc
 	}
 	s.masterReporter = fc.MasterReporter
+	s.reviewRules = fc.ReviewRules
 }
 
 // --- reads ---
@@ -437,6 +445,22 @@ func (s *Store) SetExperimentalRoles(v bool) {
 	s.persistLocked()
 }
 
+// FluidUI reports whether the experimental fluid UI is on: agents may answer
+// with self-contained HTML that the desktop renders in the thread.
+func (s *Store) FluidUI() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.fluidUI
+}
+
+// SetFluidUI toggles the experimental fluid UI.
+func (s *Store) SetFluidUI(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fluidUI = v
+	s.persistLocked()
+}
+
 // AddModel records a user-provided model for a harness, ignoring duplicates.
 func (s *Store) AddModel(h contracts.Harness, model string) {
 	model = strings.TrimSpace(model)
@@ -533,6 +557,30 @@ func (s *Store) SetMasterReporter(enabled bool) {
 	s.persistLocked()
 }
 
+// --- review mode ---
+
+// maxReviewRules caps the rules text: it rides in every reviewer prompt.
+const maxReviewRules = 8000
+
+// ReviewRules are the user's standing rules for review mode.
+func (s *Store) ReviewRules() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.reviewRules
+}
+
+// SetReviewRules replaces the review rules, trimmed and capped.
+func (s *Store) SetReviewRules(rules string) {
+	rules = strings.TrimSpace(rules)
+	if r := []rune(rules); len(r) > maxReviewRules {
+		rules = string(r[:maxReviewRules])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviewRules = rules
+	s.persistLocked()
+}
+
 // --- persistence ---
 
 func (s *Store) snapshotLocked() fileConfig {
@@ -544,6 +592,7 @@ func (s *Store) snapshotLocked() fileConfig {
 		DisabledHarnesses: make([]string, 0, len(s.disabled)),
 		DisabledRoles:     make([]string, 0, len(s.disabledRoles)),
 		ExperimentalRoles: s.experimental,
+		FluidUI:           s.fluidUI,
 		CustomModels:      make(map[string][]string, len(s.custom)),
 		Projects:          append([]Project(nil), s.projects...),
 		StaleAfterMinutes: s.staleAfterMin,
@@ -577,6 +626,7 @@ func (s *Store) snapshotLocked() fileConfig {
 		}
 	}
 	fc.MasterReporter = s.masterReporter
+	fc.ReviewRules = s.reviewRules
 	return fc
 }
 

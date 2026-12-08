@@ -71,6 +71,7 @@ import { WorktreesPage } from "./components/WorktreesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
+import { FluidUIContext } from "./components/FluidFrame";
 import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
 import { docPathFromHref } from "./lib/markdownLinks";
 import {
@@ -152,6 +153,7 @@ import {
   type MessageImageConn,
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
+import { ReviewOrigin } from "./components/ReviewOrigin";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
 import { DesignBoard } from "./components/DesignBoard";
@@ -267,6 +269,8 @@ export type ThreadState = {
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
   reviewUrl?: string;
+  /** The fixes a review handed off, oldest first: which findings went to which thread. */
+  reviewFixes?: ReviewFixLink[] | null;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   messages: Message[] | null;
@@ -293,6 +297,12 @@ export type ThreadState = {
   /** The agreed task list, in the order the leads added it. */
   tasks?: TaskItem[] | null;
 };
+/** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
+export type ReviewFixKind = "subthread" | "thread" | "build";
+export type ReviewFindingRef = { key: string; title: string };
+/** One fix a review handed off, recorded by the daemon on the review thread. */
+export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
+
 export type ThreadSummary = {
   id: string;
   title: string;
@@ -344,6 +354,8 @@ export type ThreadSummary = {
   triggeredFrom?: string[];
   /** The thread that relaunched this one, when another thread controls it. */
   controlledBy?: string;
+  /** The reviews that handed this thread findings to fix, with those findings. */
+  fixOf?: { reviewId: string; findings: ReviewFindingRef[] }[];
 };
 
 export type Project = { id: string; name: string; path: string; threads: number };
@@ -393,11 +405,15 @@ export type SettingsView = {
   /** Union across harnesses, kept for older readers. Do not send it back. */
   approvedModels: string[] | null;
   experimentalRoles: boolean;
+  /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
+  fluidUI?: boolean;
   roles: RoleConfigView[];
   /** Master orchestrator override; empty fields inherit the Orchestrator role. */
   lead?: LeadRuntimeView;
   configPath: string;
   staleAfterMinutes?: number;
+  /** The user's standing rules for review mode, sent to every reviewer pass. */
+  reviewRules?: string;
 };
 export type DependencyStatus = "ok" | "outdated" | "missing";
 export type DependencyView = {
@@ -4713,6 +4729,7 @@ export default function App() {
 
   return (
     <DocLinkContext.Provider value={openChatDoc}>
+    <FluidUIContext.Provider value={!!settings?.fluidUI}>
     <div
       className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
       ref={shellRef}
@@ -4987,6 +5004,9 @@ export default function App() {
         </div>
 
         {!reviewMode && pipelineBar}
+        {!reviewMode && activeId && (
+          <ReviewOrigin threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
+        )}
 
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
@@ -5754,6 +5774,7 @@ export default function App() {
       {tourDialog}
       {helpSheet}
     </div>
+    </FluidUIContext.Provider>
     </DocLinkContext.Provider>
   );
 }

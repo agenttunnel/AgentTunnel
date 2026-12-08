@@ -148,6 +148,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.LeadsSet:
 		s.Leads = p.Count
 
+	case contracts.ReviewFixLinked:
+		s.ReviewFixes = append(s.ReviewFixes, p)
+
 	case contracts.PRTracked:
 		if !s.HasPullRequest(p.PullRequest.URL) {
 			s.PullRequests = append(s.PullRequests, p.PullRequest)
@@ -229,6 +232,13 @@ func Project(s *ThreadState, e contracts.Event) error {
 			SessionModel:      prev.SessionModel,
 			SessionStaticHash: prev.SessionStaticHash,
 		}
+		if s.Turn > 0 {
+			turn := s.turnFor(s.Turn)
+			if turn.Runs == nil {
+				turn.Runs = make(map[contracts.AgentID]AgentRun)
+			}
+			turn.Runs[p.AgentID] = AgentRun{StartedAt: e.At}
+		}
 
 	case contracts.AgentStatusChanged:
 		a, ok := s.Agents[p.AgentID]
@@ -240,6 +250,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		if p.Status.Terminal() {
 			t := e.At
 			a.EndedAt = &t
+			s.endRun(p.AgentID, e.At)
 			// A lead finishing is the team finishing the turn; keep the latest one.
 			if a.IsOrchestrator() && s.Turn > 0 {
 				turn := s.turnFor(s.Turn)

@@ -54,6 +54,7 @@ const (
 	EvtReviewThreadOpened      EventType = "review.thread-opened"
 	EvtReviewThreadReply       EventType = "review.thread-replied"
 	EvtReviewThreadStatus      EventType = "review.thread-status-changed"
+	EvtReviewFixLinked         EventType = "review.fix-linked"
 	EvtAgentOutput             EventType = "agent.output"
 	EvtQuestionAsked           EventType = "thread.question-asked"
 	EvtQuestionClosed          EventType = "thread.question-closed"
@@ -208,6 +209,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ReviewThreadReplied](data)
 	case EvtReviewThreadStatus:
 		return decodePayload[ReviewThreadStatusChanged](data)
+	case EvtReviewFixLinked:
+		return decodePayload[ReviewFixLinked](data)
 	case EvtQuestionAsked:
 		return decodePayload[QuestionAsked](data)
 	case EvtQuestionClosed:
@@ -804,6 +807,42 @@ type AgentOutput struct {
 }
 
 func (AgentOutput) eventType() EventType { return EvtAgentOutput }
+
+// ReviewFixKind is where a review hands a fix: a subthread on the review's
+// checkout, a thread with a worktree of its own, or back to the pipeline build
+// that made the branch.
+type ReviewFixKind string
+
+const (
+	ReviewFixSubthread ReviewFixKind = "subthread"
+	ReviewFixThread    ReviewFixKind = "thread"
+	ReviewFixBuild     ReviewFixKind = "build"
+)
+
+// Valid reports whether k is a known fix kind.
+func (k ReviewFixKind) Valid() bool {
+	return k == ReviewFixSubthread || k == ReviewFixThread || k == ReviewFixBuild
+}
+
+// ReviewFinding names one reviewer finding a fix covers. Key is the review
+// view's identity for it (file:line:title); Title is what a person reads.
+type ReviewFinding struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+// ReviewFixLinked records, on a review thread, that a group of its findings
+// was handed to a thread. It is the one record that ties a fix to the review
+// and back: the review lists its fixes from it, and a fix thread finds the
+// review that started it. A custom fix the user wrote carries one finding
+// keyed "custom:…".
+type ReviewFixLinked struct {
+	ThreadID ThreadID        `json:"threadId"`
+	Kind     ReviewFixKind   `json:"kind"`
+	Findings []ReviewFinding `json:"findings"`
+}
+
+func (ReviewFixLinked) eventType() EventType { return EvtReviewFixLinked }
 
 // PullRequestRef identifies a pull request a thread opened. URL is the key:
 // a thread tracks every request it has opened, and each one is recorded once.

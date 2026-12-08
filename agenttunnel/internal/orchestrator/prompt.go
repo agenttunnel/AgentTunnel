@@ -37,6 +37,13 @@ const knowledgeHelp = "The environment keeps a knowledge graph shared by every p
 	"  \"$AT_TOOL\" tool kg-link --node <node id> --link <rel>:<node id>\n\n" +
 	"kg-add prints the new node's id. Name links as verbs read from the new node: derived_from, supports, contradicts, answers, relates_to. Keep working notes in the shared notebook; the graph is for durable facts."
 
+// orchestratorDecisionHelp asks the orchestrator to file the architecture
+// decisions a later thread must honor, not only findings. A decision that
+// replaces an earlier one links to it with contradicts.
+const orchestratorDecisionHelp = "Record each architecture decision in the graph as soon as you settle it, when a later thread would need to honor it: one decision per node, titled with the decision itself, and the body holding the reasons and the alternatives you rejected. " +
+	"When a decision replaces an earlier one, link the new node to the old with contradicts. Link it to the findings it rests on with derived_from:\n\n" +
+	"  \"$AT_TOOL\" tool kg-add --kind decision --title \"<the decision>\" --text \"<reasons and rejected alternatives>\" [--link derived_from:<node id>]"
+
 // planStageHelp documents the plan stage for every thread shape. The task list
 // it builds is what the user watches beside the composer, so it is the plan's
 // single record: tasks are created before work starts and moved as it goes.
@@ -50,6 +57,25 @@ const planStageHelp = "Before any other work, write the plan as the thread's tas
 	"  \"$AT_TOOL\" tool task-list\n\n" +
 	"Keep the list current: add a task when new work turns up, and end the turn with every task done."
 
+// subthreadRule says what a subthread is for, to the lead and the solo agent
+// alike: decomposable work that ships as its own pull or merge request.
+const subthreadRule = "Decompose the request into parts that could each ship as their own pull or merge request: a change that is reviewed, tested and merged on its own, without waiting on the rest. " +
+	"Start each such part as a subthread instead of doing it in this thread. " +
+	"Keep work in this thread when it must land in the same pull request, or needs another part's results, files or ordering: a subthread's summary comes back as a message, and you cannot --depends-on it. " +
+	"A subthread in this project gets its own worktree, on a branch cut from this thread's branch as committed when it starts, and its pull request targets this thread's branch: commit what it builds on first. "
+
+// prBaseHelp tells a subthread where its pull or merge request lands: on its
+// parent's branch, which its own branch was cut from.
+func prBaseHelp(base string) string {
+	return "This thread is a subthread: its branch was cut from its parent thread's branch " + base +
+		", so open its pull or merge request against " + base + ", not the default branch. " +
+		"gh pr create targets it already; with another tool, name it (glab mr create --target-branch " + base + ")."
+}
+
+// subthreadPlanHelp follows the plan stage on a thread that may start
+// subthreads: the plan is where a part is split out, so it is said there.
+const subthreadPlanHelp = "\n\nWhile planning, ask of each part whether it could ship as its own pull or merge request. If it could, start it as a subthread (see Subthreads) rather than putting it on this list."
+
 // contextCardHelp documents the context tool for leads and subagents. A card is
 // how a finding reaches the user's context graph and every teammate's prompt.
 const contextCardHelp = "Save a small, reusable piece of context as a card in the thread's shared hub. Teammates see it in their prompts, and the user can compose cards into their next turn. One card is one fact, decision or constraint, with a short title and at most 2000 characters; saving a card with the same title replaces it:\n\n" +
@@ -62,6 +88,21 @@ const contextCardHelp = "Save a small, reusable piece of context as a card in th
 const improveHelp = "If something about this harness made the work harder — a missing tool, a confusing prompt, a slow path — say what to change and why with:\n\n" +
 	"  \"$AT_TOOL\" tool improve --text \"<what to change and why>\"\n\n" +
 	"Suggestions land in the inherited context's improvements ledger; keep them about AgentTunnel itself, not this project."
+
+// fluidUIHelp documents the experimental fluid UI for every agent shape. The
+// desktop renders a ```fluid fence as a sandboxed HTML page in the thread; the
+// fence name keeps ```html free for showing HTML source as code.
+const fluidUIHelp = "Fluid UI is on: the desktop renders a ```fluid fenced block as a live HTML page inside the thread. " +
+	"Use one when a visual says more than markdown can: a status table with colour, a chart, a timeline, a dependency map, a before-and-after comparison, a small results dashboard. " +
+	"Write each block as one self-contained HTML fragment with inline <style> and <script> only. External URLs, fonts, images and network requests are blocked, so draw with HTML, CSS, inline SVG or canvas. " +
+	"The page inherits the app's colours as CSS variables (--bg, --text, --dim, --faint, --accent, --border, --ok, --warn, --err, --agent) on a transparent background; use them so it reads in every theme. " +
+	"Keep a block compact (well under 30 KB) and keep the key facts in prose too. Use ```html only to show HTML source as code."
+
+// fluidUILead and fluidUISubagent tell each side of a team where a block goes.
+const (
+	fluidUILead     = " A subagent's ```fluid blocks reach you in its result: carry the ones the user should see into your reply unchanged."
+	fluidUISubagent = " Your result goes to the team lead, who can show your ```fluid blocks to the user."
+)
 
 // SplitPrompt is a prompt cut in two. Static holds the role instructions, the
 // tool documentation and the protocol rules: it is byte-identical across the
@@ -216,7 +257,10 @@ type OrchestratorPrompt struct {
 	DependencyThreads string
 	Team              string
 	Pass              int
-	Steering          []string
+	// Failed names the tasks the previous wave left failed or cancelled, for
+	// the lead to retry. Rendered on later passes only.
+	Failed   []string
+	Steering []string
 	// Steer offers the steer tool: the thread has subagents to steer.
 	Steer bool
 	// AgentLogs offers the agent-logs tool: the thread has subagents whose
@@ -236,6 +280,11 @@ type OrchestratorPrompt struct {
 	// Wildcard offers the experimental wildcard role: the lead defines the
 	// agent in a brief. Set only when experimental roles are on.
 	Wildcard bool
+	// FluidUI documents ```fluid HTML blocks: the experimental fluid UI is on.
+	FluidUI bool
+	// PRBase is the branch a subthread's pull request targets: its parent's.
+	// Empty renders no section.
+	PRBase string
 	// Final makes this the closing pass: every dispatched task has finished, so
 	// the lead gets no dispatching tools and is asked to verify the results
 	// against the request and write the final report.
@@ -319,6 +368,9 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	}
 	section(&b, "Plan stage")
 	b.WriteString(planStageHelp)
+	if in.Subthreads && !in.Final {
+		b.WriteString(subthreadPlanHelp)
+	}
 	section(&b, "Context cards")
 	b.WriteString(contextCardHelp)
 	section(&b, "Other threads")
@@ -346,18 +398,27 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")
 	b.WriteString(knowledgeHelp)
+	b.WriteString("\n\n")
+	b.WriteString(orchestratorDecisionHelp)
+	if in.FluidUI {
+		section(&b, "Fluid UI")
+		b.WriteString(fluidUIHelp + fluidUILead)
+	}
 	if in.Subthreads && !in.Final {
 		section(&b, "Subthreads")
-		b.WriteString("Use a subthread when a piece of work can stand apart from this thread's plan and would be better served by its own context and orchestrator: a separate area of the project, a long investigation or sweep that would crowd this thread's context, or a self-contained change you can hand off while you keep coordinating the rest. ")
-		b.WriteString("When the work is viable as a separate thread, prefer a subthread so this thread's context stays on the plan. ")
-		b.WriteString("Keep work that must share this plan's results, files, or ordering as dispatched tasks: a subthread's summary comes back as a message, and you cannot --depends-on it. ")
+		b.WriteString(subthreadRule)
+		b.WriteString("Dispatched tasks are for the parts that share this thread's pull request. ")
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
-		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the separable work>\" [--project <project id>]\n")
+		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\" [--project <project id>]\n")
 		if strings.TrimSpace(in.Projects) != "" {
 			b.WriteString("\nWork that belongs to another project of this environment runs there with --project: the subthread gets its own worktree in that project. The projects:\n")
 			b.WriteString(in.Projects)
 		}
+	}
+	if in.PRBase != "" {
+		section(&b, "Pull request base")
+		b.WriteString(prBaseHelp(in.PRBase))
 	}
 	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
 		section(&b, "Runtime choices")
@@ -404,6 +465,10 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 		section(&b, "Threads you were triggered by")
 		b.WriteString(in.DependencyThreads)
 	}
+	if in.PRBase != "" {
+		section(&b, "Pull request base")
+		b.WriteString(prBaseHelp(in.PRBase))
+	}
 	if strings.TrimSpace(in.RuntimeChoices) != "" && !in.Final {
 		section(&b, "Available runtimes")
 		b.WriteString(in.RuntimeChoices)
@@ -435,8 +500,13 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 		section(&b, "Pass")
 		b.WriteString("This is pass ")
 		b.WriteString(strconv.Itoa(in.Pass + 1))
-		b.WriteString(". The agents above have already run or are running — do not dispatch the same work again. ")
+		b.WriteString(". The agents above have already run or are running — do not dispatch work that succeeded again. ")
 		b.WriteString("Only dispatch what is still missing, then summarise the outcome.")
+		if len(in.Failed) > 0 {
+			b.WriteString("\n\nThese tasks from the last wave failed or were cancelled: ")
+			b.WriteString(strings.Join(in.Failed, ", "))
+			b.WriteString(". Read the reason on the roster (and the agent's log if it is unclear), then retry each one: dispatch it again under the same name, with the task adjusted if the reason says why it failed. If a retry cannot work, route around it. Do not end the turn on a failure you can fix.")
+		}
 	}
 	section(&b, "User request")
 	b.WriteString(in.UserMessage)

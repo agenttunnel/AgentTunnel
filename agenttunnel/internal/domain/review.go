@@ -13,6 +13,8 @@ import (
 const (
 	maxReviewThreads = 200
 	maxReviewReplies = 50
+	maxReviewFixes   = 100
+	maxFixFindings   = 30
 )
 
 // OpenReviewThreads returns the review threads still open, in the order they
