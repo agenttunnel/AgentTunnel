@@ -236,6 +236,9 @@ func decodePayload[T EventPayload](data []byte) (EventPayload, error) {
 type ThreadCreated struct {
 	Title     string `json:"title"`
 	ProjectID string `json:"projectId,omitempty"`
+	// General marks a thread with no project: it has no worktree, and its
+	// working directory is the user's home folder.
+	General bool `json:"general,omitempty"`
 	// ParentThreadID is set on a subthread: the thread that started it.
 	ParentThreadID ThreadID `json:"parentThreadId,omitempty"`
 	// PipelineFrom is the thread whose output this one carries on: the plan a

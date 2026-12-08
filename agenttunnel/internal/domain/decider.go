@@ -29,6 +29,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if s.Exists {
 			return nil, ErrThreadExists
 		}
+		if err := validateCreate(cmd); err != nil {
+			return nil, err
+		}
 		title := strings.TrimSpace(cmd.Title)
 		if title == "" {
 			title = contracts.DefaultThreadTitle
@@ -41,7 +44,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// explicit value; an empty owner reads as the user.
 		return []contracts.EventPayload{
 			contracts.ThreadCreated{
-				Title: title, ProjectID: cmd.ProjectID, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
+				Title: title, ProjectID: cmd.ProjectID, General: cmd.General, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
 				Worktree: cmd.Worktree,
 				Draft:    cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
 				Owner: cmd.Owner.Normalized(),
@@ -59,12 +62,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if len(cmd.Transcript) == 0 {
 			return nil, fmt.Errorf("%w: a fork needs at least one message", ErrInvalidCommand)
 		}
+		if err := validateCreate(cmd); err != nil {
+			return nil, err
+		}
 		title := strings.TrimSpace(cmd.Title)
 		if title == "" {
 			title = contracts.DefaultThreadTitle
 		}
 		payloads := []contracts.EventPayload{
-			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, Owner: cmd.Owner.Normalized()},
+			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Owner: cmd.Owner.Normalized()},
 			contracts.PeerMailboxSet{Enabled: true},
 			contracts.StatusPeriodSet{PeriodSeconds: contracts.DefaultStatusPeriodSeconds},
 		}
@@ -76,6 +82,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 	case contracts.CmdWorktreeAttach:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
+		}
+		if s.General {
+			return nil, fmt.Errorf("%w: a General thread has no worktree", ErrInvalidCommand)
 		}
 		if cmd.Worktree == nil || cmd.Worktree.Path == "" {
 			return nil, fmt.Errorf("%w: worktree path is required", ErrInvalidCommand)
@@ -496,6 +505,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		if cmd.Interview == nil {
 			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
+		}
+		if s.General {
+			return nil, fmt.Errorf("%w: a General thread has no PR to interview", ErrInvalidCommand)
 		}
 		if *cmd.Interview && !s.Solo() {
 			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
@@ -987,6 +999,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 // id/mime shapes. The store already validated them at upload; this is the
 // decisive gate before a turn records them, so a replayed or foreign command
 // cannot smuggle more than the caps allow.
+// validateCreate rejects the project-bound fields on a General thread: it has
+// no project, worktree or forge issue to bind to.
+func validateCreate(cmd contracts.Command) error {
+	if !cmd.General {
+		return nil
+	}
+	if cmd.ProjectID != "" || cmd.Worktree != nil || cmd.Issue != nil {
+		return fmt.Errorf("%w: a General thread takes no project, worktree or issue", ErrInvalidCommand)
+	}
+	return nil
+}
+
 func validateImages(images []contracts.ImageRef) ([]contracts.ImageRef, error) {
 	if len(images) == 0 {
 		return nil, nil

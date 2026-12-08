@@ -392,6 +392,7 @@ type ThreadSummary struct {
 	ID        contracts.ThreadID `json:"id"`
 	Title     string             `json:"title"`
 	ProjectID string             `json:"projectId,omitempty"`
+	General   bool               `json:"general,omitempty"`
 	// FirstPrompt is the first human message, truncated so list search can
 	// match against what the thread was actually asked to do.
 	FirstPrompt string    `json:"firstPrompt,omitempty"`
@@ -465,6 +466,9 @@ type (
 	createThreadParams struct {
 		Title     string `json:"title"`
 		ProjectID string `json:"projectId"`
+		// General creates a thread with no project: no worktree, home as its
+		// working directory. Sent without a projectId.
+		General bool `json:"general,omitempty"`
 		// Worktree cuts the thread's worktree up front instead of on its first turn.
 		Worktree bool `json:"worktree"`
 		// Draft creates a thread that waits for its first turn. Worktree is
@@ -1222,7 +1226,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: id,
-			Title: p.Title, ProjectID: p.ProjectID, Worktree: wt,
+			Title: p.Title, ProjectID: p.ProjectID, General: p.General, Worktree: wt,
 			Draft: p.Draft, Description: p.Description, Issue: p.Issue,
 			Owner: contracts.ThreadOwnerUser,
 		}); err != nil {
@@ -1281,7 +1285,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 				(st.LastSeenAt == nil || ended.After(*st.LastSeenAt))
 			rows = append(rows, summaryRow{
 				summary: ThreadSummary{
-					ID: id, Title: st.Title, ProjectID: st.ProjectID, UpdatedAt: st.UpdatedAt,
+					ID: id, Title: st.Title, ProjectID: st.ProjectID, General: st.General, UpdatedAt: st.UpdatedAt,
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
@@ -2208,6 +2212,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			if d.isGeneral(ctx, p.ThreadID) {
+				return gitdiff.Diff{Files: []gitdiff.File{}, Empty: true}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		return gitdiff.WorkingTreeDiff(ctx, wd)
@@ -2329,6 +2336,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			// A General thread's home folder is too large to walk.
+			if d.isGeneral(ctx, p.ThreadID) {
+				return map[string]any{"root": d.threadWorkdir(ctx, p.ThreadID), "entries": []files.Entry{}, "status": map[string]gitdiff.StatusCode{}}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		entries, err := files.Tree(ctx, wd)
@@ -2354,6 +2365,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			// A General thread's home folder is too large to search.
+			if d.isGeneral(ctx, p.ThreadID) {
+				return map[string]any{"matches": []files.Match{}}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		matches, err := files.Search(ctx, wd, p.Query, p.Limit)
@@ -2914,6 +2929,13 @@ func (d *Dispatcher) threadWorkdir(ctx context.Context, id contracts.ThreadID) s
 	return d.stateWorkdir(st)
 }
 
+// isGeneral reports whether a thread is a General thread. The guarded RPCs
+// use it to skip scanning the home folder when a client sent no workdir.
+func (d *Dispatcher) isGeneral(ctx context.Context, id contracts.ThreadID) bool {
+	st, err := d.engine.State(ctx, id)
+	return err == nil && st.General
+}
+
 // threadRoot is threadWorkdir for callers that must not guess: an unknown
 // thread is an error, never the daemon default. engine.State returns an empty
 // state rather than failing for an id it has never seen, so Exists is the test.
@@ -2935,6 +2957,9 @@ func (d *Dispatcher) stateWorkdir(st *domain.ThreadState) string {
 		return ""
 	}
 	base := d.settings.Workdir()
+	if st.General {
+		base = orchestrator.GeneralWorkdir(base)
+	}
 	if st.ProjectID != "" {
 		if project, ok := d.settings.Project(st.ProjectID); ok && project.Path != "" {
 			base = project.Path
@@ -3158,7 +3183,7 @@ func (d *Dispatcher) forkThread(ctx context.Context, p forkThreadParams) (any, e
 	id := d.newThreadID()
 	if err := d.engine.Dispatch(ctx, contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadFork, ThreadID: id,
-		Title: src.Title + " (branch)", ProjectID: src.ProjectID, Transcript: transcript,
+		Title: src.Title + " (branch)", ProjectID: src.ProjectID, General: src.General, Transcript: transcript,
 	}); err != nil {
 		return nil, err
 	}
