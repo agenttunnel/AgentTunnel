@@ -52,10 +52,36 @@ let mermaidSeq = 0;
 // Streamed text re-renders the block on every chunk; wait for a pause before drawing.
 const MERMAID_SETTLE_MS = 250;
 
+// mermaid keeps one global theme: initialize and render must run as a pair, so
+// renders queue behind each other. An export pinned to the light theme cannot then
+// swap a diagram's theme mid-render, and an on-screen render cannot swap the export's.
+let mermaidQueue: Promise<unknown> = Promise.resolve();
+
 /**
- * MermaidDiagram draws a ```mermaid fence as SVG. Mermaid runs in strict mode, which
- * sanitizes its output. While the source is unsettled it shows the source; a source
- * that does not parse keeps showing the source with a note, never a stale drawing.
+ * renderMermaid draws one mermaid source to SVG in strict mode, which sanitizes the
+ * output. The theme follows the app unless a caller pins one (an export pins the
+ * light theme so its drawings read on a white page).
+ */
+export function renderMermaid(source: string, theme?: "default" | "dark"): Promise<string> {
+  const run = mermaidQueue.then(async () => {
+    const mermaid = await loadMermaid();
+    // solarized-light is the only light theme; every other one is dark.
+    const light = document.documentElement.dataset.theme === "solarized-light";
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: theme ?? (light ? "default" : "dark"),
+    });
+    return (await mermaid.render(`at-mermaid-${++mermaidSeq}`, source)).svg;
+  });
+  mermaidQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * MermaidDiagram draws a ```mermaid fence as SVG. While the source is unsettled it
+ * shows the source; a source that does not parse keeps showing the source with a
+ * note, never a stale drawing.
  */
 export function MermaidDiagram({ source }: { source: string }) {
   const [state, setState] = useState<{ svg?: string; error?: boolean }>({});
@@ -63,11 +89,7 @@ export function MermaidDiagram({ source }: { source: string }) {
     let live = true;
     const timer = window.setTimeout(async () => {
       try {
-        const mermaid = await loadMermaid();
-        // solarized-light is the only light theme; every other one is dark.
-        const light = document.documentElement.dataset.theme === "solarized-light";
-        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: light ? "default" : "dark" });
-        const { svg } = await mermaid.render(`at-mermaid-${++mermaidSeq}`, source);
+        const svg = await renderMermaid(source);
         if (live) setState({ svg });
       } catch {
         if (live) setState({ error: true });

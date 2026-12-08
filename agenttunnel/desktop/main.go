@@ -407,6 +407,7 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	}
 
 	installShellEvents(app, conn, state)
+	installExport(app)
 	installAttention(app)
 	// An owned daemon has no standalone atd to hold the chord, so this process
 	// does. An attached app leaves it to the daemon it talks to.
