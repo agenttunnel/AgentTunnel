@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +67,7 @@ func BuiltinRegistry() *Registry {
 func openCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 	args := []string{"run"}
 	if spec.Model != "" {
-		args = append(args, "-m", spec.Model)
+		args = append(args, "-m", openCodeModel(spec.Model, spec.Variant))
 	}
 	// --session continues a session, or creates one under that id when it does
 	// not exist, so it serves both a resume and a chosen-id first run.
@@ -74,9 +75,6 @@ func openCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 		args = append(args, "--session", spec.SessionID)
 	}
 	args = append(args, "--auto", "--format", "json", "--thinking")
-	if spec.Variant != "" {
-		args = append(args, "--variant", spec.Variant)
-	}
 	// --file attaches an image by path; it is repeatable.
 	for _, img := range spec.Images {
 		args = append(args, "--file", img.Path)
@@ -90,6 +88,17 @@ func openCodeInvocation(spec SessionSpec) (CommandSpec, error) {
 		return CommandSpec{Binary: "opencode", Args: args, PromptVia: "arg", Env: env}, nil
 	}
 	return CommandSpec{Binary: "opencode", Args: args, PromptVia: "arg"}, nil
+}
+
+// openCodeModel is the -m slug for a run. `opencode run` has no --variant flag
+// (it prints its help and exits 1), so a variant rides the slug as
+// provider/model#variant. The model has to define that variant, which is why a
+// slug that already names one is passed on unchanged.
+func openCodeModel(model, variant string) string {
+	if model == "" || variant == "" || strings.Contains(model, "#") {
+		return model
+	}
+	return model + "#" + variant
 }
 
 // openCodeSteeringEnv loads the steering plugin by directory through
