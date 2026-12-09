@@ -77,6 +77,12 @@ export function isAllThreadsShortcut(e: KeyboardEvent): boolean {
   return e.altKey || e.getModifierState("Fn");
 }
 
+/** The one-line count the header shows: who needs you, what runs, what is unseen. */
+export function superSummary(g: SuperGroups): string {
+  const need = g.attention.length;
+  return `${need > 0 ? `${need} ${need === 1 ? "needs" : "need"} you · ` : ""}${g.running.length} running · ${g.unseen.length} unseen`;
+}
+
 /** A row's live state: questions waiting on you, then running agents. */
 function ThreadState({ t }: { t: ThreadSummary }) {
   const asks = t.pendingQuestions ?? 0;
@@ -111,39 +117,39 @@ const GROUPS: GroupSpec[] = [
   { key: "quiet", title: "Quiet", empty: "Nothing to show.", dot: "missing" },
 ];
 
+/** The quiet group can run to hundreds of threads; show this many, then ask. */
+const QUIET_PAGE = 50;
+
 /**
- * SuperView: every project's threads in one overlay, the answer to "what is
- * running and what finished while I was away". Data comes from App's existing
- * thread.list poll and mark-on-open wiring; this component groups, searches,
- * and renders it. Esc closes, backdrop click closes, a row opens the thread.
- * Option/Alt+Tab steps through the rows without closing the overlay, so
- * releasing the modifier leaves it open.
+ * AllThreads is the cross-project thread list both the overlay and the page
+ * render: search, a new-thread picker, and the grouped rows. Data comes from
+ * App's existing thread.list poll. Option/Alt+Tab steps through the rows.
  */
-export function SuperView({
+export function AllThreads({
   threads,
   projects,
   initialThreadId,
   currentProjectId,
   onOpen,
   onNewThread,
-  onClose,
+  autoFocus = true,
 }: {
   threads: ThreadSummary[];
   projects: Project[];
-  /** The row to highlight first, when a thread was open behind the overlay. */
+  /** The row to highlight first, when a thread was open behind the view. */
   initialThreadId?: string | null;
   /** The project the user is working in; the new-thread picker starts on it. */
   currentProjectId?: string | null;
   onOpen: (t: ThreadSummary) => void;
   /** Starts a thread in the picked project; the caller opens it. */
   onNewThread: (projectId: string) => void;
-  onClose: () => void;
+  autoFocus?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string | null>(initialThreadId ?? null);
   const [pickedProject, setPickedProject] = useState<string | null>(null);
+  const [quietShown, setQuietShown] = useState(QUIET_PAGE);
   const searchRef = useRef<HTMLInputElement>(null);
-  const boxRef = useDialogFocus<HTMLDivElement>();
   const names = useMemo(
     () => new Map<string, string>([[GENERAL_ID, GENERAL_PROJECT.name], ...projects.map((p): [string, string] => [p.id, p.name])]),
     [projects],
@@ -171,9 +177,11 @@ export function SuperView({
     () => groupSuperThreads(matches, query !== ""),
     [matches, query],
   );
+  // A search shows every match; the quiet pile is capped only when browsing.
+  const quiet = query === "" ? groups.quiet.slice(0, quietShown) : groups.quiet;
   const rows = useMemo(
-    () => [...groups.attention, ...groups.running, ...groups.unseen, ...groups.quiet],
-    [groups],
+    () => [...groups.attention, ...groups.running, ...groups.unseen, ...quiet],
+    [groups, quiet],
   );
   // A search can hide the thread the cursor was on; fall back to the first row.
   const cursorId = cursor && rows.some((t) => t.id === cursor) ? cursor : rows[0]?.id ?? null;
@@ -183,8 +191,8 @@ export function SuperView({
   cursorRef.current = cursorId;
 
   useEffect(() => {
-    searchRef.current?.focus();
-  }, []);
+    if (autoFocus) searchRef.current?.focus();
+  }, [autoFocus]);
 
   const cycle = useCallback(
     (dir: 1 | -1) => {
@@ -204,18 +212,137 @@ export function SuperView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) {
-        e.preventDefault();
-        onClose();
-        return;
-      }
       if (!isAllThreadsShortcut(e)) return;
       e.preventDefault();
       cycle(1);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [cycle, onClose]);
+  }, [cycle]);
+
+  return (
+    <>
+      <div className="super-summary">{superSummary(groups)}</div>
+      <div className="super-search">
+        <input
+          ref={searchRef}
+          className="thread-filter"
+          type="search"
+          placeholder="Search threads…"
+          aria-label="Search all threads"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <span className="super-search-hint" aria-hidden="true">
+          <kbd>{ALL_THREADS_MODIFIER}</kbd>+<kbd>Tab</kbd> cycles
+        </span>
+      </div>
+      <form
+        className="super-new"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (newProjectId) onNewThread(newProjectId);
+        }}
+      >
+        <label className="super-new-label">
+          New thread in
+          <select
+            aria-label="Project for the new thread"
+            value={newProjectId ?? ""}
+            disabled={projects.length === 0}
+            onChange={(e) => setPickedProject(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" disabled={!newProjectId}>New thread</button>
+      </form>
+      <div className="super-body">
+        {query !== "" && matches.length === 0 && (
+          <p className="super-empty super-no-match">No threads match that search.</p>
+        )}
+        {GROUPS.map((g) => {
+          const groupRows = g.key === "quiet" ? quiet : groups[g.key];
+          // "Needs you" shows only when something does.
+          if ((query !== "" || g.key === "attention") && groupRows.length === 0) return null;
+          return (
+            <section className="super-group" key={g.key}>
+              <h3 className="super-group-title">{g.title}</h3>
+              {groupRows.length === 0 && <p className="super-empty">{g.empty}</p>}
+              {groupRows.map((t) => {
+                const active = t.id === cursorId;
+                return (
+                  <button
+                    key={t.id}
+                    id={`super-row-${t.id}`}
+                    type="button"
+                    className={`super-row${active ? " is-cursor" : ""}`}
+                    aria-current={active ? "true" : undefined}
+                    onClick={() => onOpen(t)}
+                    title={t.firstPrompt || t.title || "Untitled thread"}
+                  >
+                    <span className={`dot ${g.dot}`} aria-hidden="true" />
+                    <span className="super-name">{t.title || "Untitled thread"}</span>
+                    {placeOf(t) && (
+                      <span className="super-project">{names.get(placeOf(t) ?? "") ?? placeOf(t)}</span>
+                    )}
+                    {t.parentThreadId && <span className="super-parent">subthread</span>}
+                    <ThreadState t={t} />
+                    <span className="super-meta">
+                      {t.messages} messages · {t.agents} agents
+                      {fmtDate(t.updatedAt) && ` · ${fmtDate(t.updatedAt)}`}
+                    </span>
+                  </button>
+                );
+              })}
+              {g.key === "quiet" && query === "" && groups.quiet.length > quiet.length && (
+                <button type="button" className="super-more" onClick={() => setQuietShown((n) => n + QUIET_PAGE)}>
+                  Show {Math.min(QUIET_PAGE, groups.quiet.length - quiet.length)} more of {groups.quiet.length - quiet.length}
+                </button>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/**
+ * SuperView: the all-threads view as an overlay, the quick answer to "what is
+ * running and what finished while I was away". Esc closes, backdrop click
+ * closes, a row opens the thread.
+ */
+export function SuperView({
+  threads,
+  projects,
+  initialThreadId,
+  currentProjectId,
+  onOpen,
+  onNewThread,
+  onClose,
+}: {
+  threads: ThreadSummary[];
+  projects: Project[];
+  initialThreadId?: string | null;
+  currentProjectId?: string | null;
+  onOpen: (t: ThreadSummary) => void;
+  onNewThread: (projectId: string) => void;
+  onClose: () => void;
+}) {
+  const boxRef = useDialogFocus<HTMLDivElement>();
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
 
   return (
     <div className="overlay super-overlay" onClick={onClose}>
@@ -230,90 +357,17 @@ export function SuperView({
       >
         <div className="sheet-head">
           <strong>All threads</strong>
-          <span className="super-sub">
-            {groups.attention.length > 0 && `${groups.attention.length} ${groups.attention.length === 1 ? "needs" : "need"} you · `}
-            {groups.running.length} running · {groups.unseen.length} unseen
-          </span>
+          <span className="super-sub" />
           <button onClick={onClose}>Close</button>
         </div>
-        <div className="super-search">
-          <input
-            ref={searchRef}
-            className="thread-filter"
-            type="search"
-            placeholder="Search threads…"
-            aria-label="Search all threads"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <span className="super-search-hint" aria-hidden="true">
-            <kbd>{ALL_THREADS_MODIFIER}</kbd>+<kbd>Tab</kbd> cycles
-          </span>
-        </div>
-        <form
-          className="super-new"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (newProjectId) onNewThread(newProjectId);
-          }}
-        >
-          <label className="super-new-label">
-            New thread in
-            <select
-              aria-label="Project for the new thread"
-              value={newProjectId ?? ""}
-              disabled={projects.length === 0}
-              onChange={(e) => setPickedProject(e.target.value)}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          </label>
-          <button type="submit" disabled={!newProjectId}>New thread</button>
-        </form>
-        <div className="super-body">
-          {query !== "" && matches.length === 0 && (
-            <p className="super-empty super-no-match">No threads match that search.</p>
-          )}
-          {GROUPS.map((g) => {
-            const groupRows = groups[g.key];
-            // "Needs you" shows only when something does.
-            if ((query !== "" || g.key === "attention") && groupRows.length === 0) return null;
-            return (
-              <section className="super-group" key={g.key}>
-                <h3 className="super-group-title">{g.title}</h3>
-                {groupRows.length === 0 && <p className="super-empty">{g.empty}</p>}
-                {groupRows.map((t) => {
-                  const active = t.id === cursorId;
-                  return (
-                    <button
-                      key={t.id}
-                      id={`super-row-${t.id}`}
-                      type="button"
-                      className={`super-row${active ? " is-cursor" : ""}`}
-                      aria-current={active ? "true" : undefined}
-                      onClick={() => onOpen(t)}
-                      title={t.firstPrompt || t.title || "Untitled thread"}
-                    >
-                      <span className={`dot ${g.dot}`} aria-hidden="true" />
-                      <span className="super-name">{t.title || "Untitled thread"}</span>
-                      {placeOf(t) && (
-                        <span className="super-project">{names.get(placeOf(t) ?? "") ?? placeOf(t)}</span>
-                      )}
-                      {t.parentThreadId && <span className="super-parent">subthread</span>}
-                      <ThreadState t={t} />
-                      <span className="super-meta">
-                        {t.messages} messages · {t.agents} agents
-                        {fmtDate(t.updatedAt) && ` · ${fmtDate(t.updatedAt)}`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </section>
-            );
-          })}
-        </div>
+        <AllThreads
+          threads={threads}
+          projects={projects}
+          initialThreadId={initialThreadId}
+          currentProjectId={currentProjectId}
+          onOpen={onOpen}
+          onNewThread={onNewThread}
+        />
       </div>
     </div>
   );

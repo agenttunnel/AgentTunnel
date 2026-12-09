@@ -9201,3 +9201,138 @@ textarea.review-rules {
   font-family: var(--mono);
   font-size: var(--fs-sm);
 }
+
+/* All-threads page and Home: the super view's rows, laid out for a screen. */
+.super-summary {
+  padding: 8px 18px 0;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.all-threads-page {
+  max-width: 860px;
+  display: flex;
+  flex-direction: column;
+}
+.all-threads-page .super-group-title {
+  background: var(--bg);
+}
+.super-more {
+  margin: 2px 18px 6px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.super-more:hover {
+  color: var(--text);
+}
+.home-page {
+  max-width: 960px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.home-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+.home-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  text-align: left;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.home-tile:hover {
+  border-color: var(--border);
+}
+.home-tile-n {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+.home-tile.ask .home-tile-n {
+  color: var(--agent);
+}
+.home-tile.run .home-tile-n {
+  color: var(--warn);
+}
+.home-tile-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.home-new {
+  justify-content: flex-start;
+  padding: 0;
+  border: none;
+}
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 18px;
+}
+.home-block-title {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+.home-empty,
+.home-tip {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.home-tip-action {
+  margin-left: 8px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 7px 10px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.home-row:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+  border-color: var(--border-soft);
+}
+.home-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.home-row-project {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
