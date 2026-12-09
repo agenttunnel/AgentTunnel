@@ -69,6 +69,7 @@ import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
+import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -102,7 +103,7 @@ import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
 import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
-import { loadVimKeys, saveVimKeys, useVimKeys } from "./lib/vimKeys";
+import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
@@ -118,9 +119,9 @@ import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { getPref, setPref } from "./lib/prefs";
+import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
-import { applyTheme, loadTheme } from "./lib/themes";
+import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
   ASIDE_META,
   buildCommands,
@@ -186,6 +187,7 @@ import {
   fillSettingsForm,
   flashSaved,
   setModelsNotice,
+  settingsFieldFocused,
 } from "./components/SettingsSheet";
 import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
@@ -255,6 +257,8 @@ export type ThreadState = {
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
   peerMailbox: boolean;
+  /** Ralph loop: a solo turn re-runs until its reply reports done. */
+  ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
   statusPeriodSeconds?: number;
   /** Orchestrator team size; zero or absent means one lead. */
@@ -371,12 +375,13 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge";
+type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
   projects: "Projects",
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
 };
@@ -492,6 +497,17 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <circle cx="18" cy="6" r="3" />
         <circle cx="6" cy="18" r="3" />
         <path d="M18 9a9 9 0 0 1-9 9" />
+      </>
+    ),
+  },
+  {
+    page: "deliverables",
+    label: "Deliverables",
+    title: "Each thread's turn output as markdown, with a link back to the thread",
+    icon: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M8 13h8M8 17h5" />
       </>
     ),
   },
@@ -1009,8 +1025,11 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
-  // store; the settings sheet changes it.
-  useEffect(() => applyTheme(loadTheme()), []);
+  // store; the settings sheet changes it, and another client's change repaints here.
+  useEffect(() => {
+    paintTheme(loadTheme());
+  }, []);
+  useEffect(() => onRemoteTheme(paintTheme), []);
   // A short tour opens on its own only until it has been seen once; /help
   // opens the full how-to sheet.
   const [tourOpen, setTourOpen] = useState(showCheatSheetOnLaunch);
@@ -1018,6 +1037,7 @@ export default function App() {
   const helpOpen = cheatSheetOpen || tourOpen;
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
+  useEffect(() => onVimKeysChanged(setVimKeys), []);
   useVimKeys(vimKeys);
   const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -2094,6 +2114,18 @@ export default function App() {
       });
       // Any thread's durable event may change its list row; this replaces polling.
       rpc.onNotification(({ method, params }) => {
+        // Settings are shared by every client of this daemon: a change made in
+        // another window (desktop or web) lands here.
+        if (method === "settings.changed") {
+          const s = params as SettingsView;
+          setSettings(s);
+          if (!settingsFieldFocused()) fillSettingsForm(s);
+          return;
+        }
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
         if (method !== "thread.changed") return;
         const type = (params as { type?: string } | null)?.type ?? "";
         if (changesThreadList(type)) scheduleBoardReloadRef.current();
@@ -2935,15 +2967,23 @@ export default function App() {
     [harnesses],
   );
 
-  const newThread = async () => {
+  /** Starts a thread in any project and opens it there (the all-threads view
+   * can pick a project other than the open one). */
+  const startThreadIn = async (pid: string) => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
     // the first prompt, then again once that turn completes.
-    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(projectId));
+    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
-    selectThread(created.threadId);
+    if (pid === projectId) selectThread(created.threadId);
+    else openWorktreeThread(pid, created.threadId);
+  };
+
+  const newThread = async () => {
+    if (!projectId) return;
+    await startThreadIn(projectId);
   };
 
   /** Starts a General thread (no project, no worktree) and opens it. */
@@ -3152,16 +3192,16 @@ export default function App() {
     }
   };
 
-  const toggle = async (field: "autoMode" | "peerMailbox", value: boolean) => {
+  const toggle = async (field: "autoMode" | "peerMailbox" | "ralph", value: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const threadId = activeId;
-    const method = field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox";
+    const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
     // Callers flip the current value, so the previous one is its negation.
     const before = settledValue(threadId, field, !value);
     await rpc.call(method, { threadId, enabled: value });
     settle(threadId, field, value);
-    const name = field === "autoMode" ? "auto mode" : "peer messages";
+    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
     if (before !== value) {
       history.record({
         label: `${name} ${value ? "on" : "off"}`,
@@ -3589,6 +3629,7 @@ export default function App() {
       askBtw: (q) => askBtw(q),
       toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
       togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+      toggleRalph: () => thread && toggle("ralph", !thread.ralph),
       stopTurn: () => stopTurn(),
       newThread: () => newThread(),
       saveDefaults: () => saveThreadDefaults(),
@@ -4317,6 +4358,8 @@ export default function App() {
         busy,
         autoMode: !!thread?.autoMode,
         peerMailbox: !!thread?.peerMailbox,
+        ralph: !!thread?.ralph,
+        solo: !!thread?.soloRuntime,
         compact,
         panels: ASIDE_META,
         pinned: ASIDE_PINNED,
@@ -4331,6 +4374,7 @@ export default function App() {
         stopTurn: () => stopTurn(),
         toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
         togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+        toggleRalph: () => thread && toggle("ralph", !thread.ralph),
         toggleCompact: () => setCompact((v) => !v),
         goToPage: (page) => showHome(page),
         openHelp: () => setCheatSheetOpen(true),
@@ -4393,6 +4437,11 @@ export default function App() {
       threads={threads}
       projects={projects}
       initialThreadId={activeId}
+      currentProjectId={projectId}
+      onNewThread={(pid) => {
+        setSuperViewOpen(false);
+        void startThreadIn(pid);
+      }}
       onOpen={(t) => {
         setSuperViewOpen(false);
         // A row click always clears the unseen badge, even for the thread
@@ -4527,6 +4576,29 @@ export default function App() {
             </div>
           </div>
           <InheritedPage rpc={rpcRef.current} record={history.record} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // Deliverables are their own page: every thread's turn output, across projects.
+  if (!projectId && homePage === "deliverables") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Deliverables</h2>
+              <p className="screen-sub">
+                Each thread's turn output as markdown. Open a thread from its group to pick up where it left off.
+              </p>
+            </div>
+          </div>
+          <DeliverablesPage rpc={rpcRef.current} threads={threads} onOpenThread={openWorktreeThread} />
         </div>
         {overlays}
       </div>
@@ -5123,6 +5195,15 @@ export default function App() {
                 aria-label="Let subagents message each other"
               >
                 <span className="sw" /> Peer chat
+              </div>
+            )}
+            {minimal.shows("headerActions") && !!thread?.soloRuntime && (
+              <div
+                className={`toggle ${thread?.ralph ? "on" : ""}`}
+                {...switchProps(!!thread?.ralph, () => thread && toggle("ralph", !thread.ralph))}
+                aria-label="Re-run this solo request until it reports done"
+              >
+                <span className="sw" /> Ralph loop
               </div>
             )}
           </div>

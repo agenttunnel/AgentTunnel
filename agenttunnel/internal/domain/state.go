@@ -148,6 +148,10 @@ type ThreadState struct {
 	// pull request the thread's branch makes against the default branch. Only a
 	// solo thread can hold it; clearing solo mode clears it.
 	Interview bool `json:"interview,omitempty"`
+	// Ralph marks a solo thread whose turns loop: each turn re-runs its request
+	// in fresh passes until the agent prints the done marker or the cap is hit.
+	// Only a solo thread can hold it; clearing solo mode clears it.
+	Ralph bool `json:"ralph,omitempty"`
 	// ReviewURL is the pull or merge request an interview was opened on; its
 	// head is checked out in the thread's worktree. Empty for the project's branch.
 	ReviewURL string `json:"reviewUrl,omitempty"`

@@ -65,6 +65,36 @@ export function removePref(key: string): void {
   queue(key, null);
 }
 
+type PrefsListener = (keys: string[]) => void;
+const listeners = new Set<PrefsListener>();
+
+/** applyRemotePrefs applies pairs another client saved. It updates the local
+ * cache and tells subscribers, but does not mirror them back: that would echo
+ * every change between clients forever. A key this client is still flushing
+ * keeps its own value, so an echo cannot undo a newer local write. */
+export function applyRemotePrefs(changes: Record<string, string | null>): void {
+  const keys: string[] = [];
+  for (const [key, value] of Object.entries(changes)) {
+    if (pending.has(key)) continue;
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch {
+      continue;
+    }
+    keys.push(key);
+  }
+  if (keys.length > 0) listeners.forEach((l) => l(keys));
+}
+
+/** onPrefsChanged calls back with the keys another client changed. */
+export function onPrefsChanged(listener: PrefsListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 function queue(key: string, value: string | null): void {
   pending.set(key, value);
   if (endpoint) schedule();

@@ -197,6 +197,9 @@ type Dispatcher struct {
 	// remoteNotifier broadcasts Remote section changes. Set after the server
 	// exists, since the dispatcher is built first.
 	remoteNotifier func(RemoteStatus)
+	// settingsNotifier pushes the settings view after every settings.set, so
+	// each open client reflects a change made in another one.
+	settingsNotifier func(SettingsView)
 	// clock and statusTick drive the per-turn workflow status report.
 	clock      domain.Clock
 	statusTick StatusTicker
@@ -2027,6 +2030,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setRalph":
+		var p setBoolParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdRalphSet, ThreadID: p.ThreadID, Ralph: &p.Enabled,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setRoleRuntime":
 		var p setRoleRuntimeParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2588,7 +2603,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.ReviewRules != nil {
 			d.settings.SetReviewRules(*p.ReviewRules)
 		}
-		return d.settingsView(), nil
+		view := d.settingsView()
+		if d.settingsNotifier != nil {
+			d.settingsNotifier(view)
+		}
+		return view, nil
 
 	case "context.inherited.get":
 		inh := d.inherited()
@@ -2782,6 +2801,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 
 	case "project.list":
 		return d.projectList(ctx), nil
+
+	case "deliverable.list":
+		return d.deliverableList(ctx)
 
 	case "worktree.list":
 		var p struct {
@@ -3451,6 +3473,10 @@ type settingsPatch struct {
 	// Autopilot replaces the whole setup.
 	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
 }
+
+// SetSettingsNotifier installs the broadcast that pushes settings changes to
+// every client. Call it after the server exists.
+func (d *Dispatcher) SetSettingsNotifier(f func(SettingsView)) { d.settingsNotifier = f }
 
 func (d *Dispatcher) settingsView() SettingsView {
 	var view SettingsView
