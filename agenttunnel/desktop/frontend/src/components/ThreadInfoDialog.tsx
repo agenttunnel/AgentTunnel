@@ -25,6 +25,7 @@ type AgentLike = {
   startedAt?: string;
   endedAt?: string;
 };
+type RuntimeLike = { harness?: string; model?: string; variant?: string };
 type StateLike = {
   title: string;
   turn: number;
@@ -35,7 +36,13 @@ type StateLike = {
   agentOrder: string[] | null;
   usage: Record<string, UsageEntry> | null;
   steps: Record<string, UsageStep[]> | null;
+  worktree?: { branch: string } | null;
+  /** Configured runtimes; the first lead's runtime applies when there is no solo override. */
+  soloRuntime?: RuntimeLike | null;
+  leadRuntimes?: RuntimeLike[] | null;
 };
+/** One installed harness from the harness.updates report. */
+export type HarnessVersion = { harness: string; installed?: string };
 
 const duration = (from?: string, to?: string) => {
   if (!from || !to) return "";
@@ -57,18 +64,35 @@ export function ThreadInfoDialog({
   tab,
   onTab,
   onClose,
+  harnesses,
+  orchestrator,
 }: {
   thread: StateLike | null;
   loading: boolean;
-  tab: "usage" | "agents";
-  onTab: (tab: "usage" | "agents") => void;
+  tab: "details" | "usage" | "agents";
+  onTab: (tab: "details" | "usage" | "agents") => void;
   onClose: () => void;
+  /** Installed harness versions, from harness.updates. */
+  harnesses: HarnessVersion[];
+  /** The orchestrator role's settings, the runtime a thread with no override uses. */
+  orchestrator?: RuntimeLike;
 }) {
   const usage = deriveThreadUsage(thread);
   const all = addUsage(usage.orchestrator, usage.subagents);
   const agents = (thread?.agentOrder ?? [])
     .map((id) => thread?.agents?.[id])
     .filter((a): a is AgentLike => Boolean(a));
+
+  // What ran: the latest top-level agent records the harness and model it used.
+  // Thinking level is not recorded per run, so it reads the configured runtime.
+  const leads = agents.filter((a) => !a.parentAgentId);
+  const lead = leads[leads.length - 1];
+  const pinned = thread?.soloRuntime ?? thread?.leadRuntimes?.[0];
+  const fallback = pinned?.harness ? {} : (orchestrator ?? {});
+  const harness = lead?.harness || pinned?.harness || fallback.harness || "";
+  const model = lead ? lead.model : pinned?.model || fallback.model || "";
+  const variant = pinned?.variant || fallback.variant || "";
+  const version = harnesses.find((h) => h.harness === harness)?.installed;
 
   useEscapeClose(onClose);
   const boxRef = useDialogFocus<HTMLDivElement>();
@@ -90,6 +114,9 @@ export function ThreadInfoDialog({
         </div>
         <div className="sheet-body">
           <div className="tabs dialog-tabs">
+            <div className={`tab ${tab === "details" ? "on" : ""}`} onClick={() => onTab("details")}>
+              Details
+            </div>
             <div className={`tab ${tab === "usage" ? "on" : ""}`} onClick={() => onTab("usage")}>
               Usage
             </div>
@@ -101,6 +128,42 @@ export function ThreadInfoDialog({
 
           {loading && <p className="hint">Loading thread…</p>}
           {!loading && !thread && <p className="hint">Thread not found.</p>}
+
+          {!loading && thread && tab === "details" && (
+            <section className="set-section">
+              <div className="usage-grid">
+                <div className="stat">
+                  <div className="k">Harness</div>
+                  <div className="v">
+                    {harness || "default"}
+                    {version ? ` · v${version}` : ""}
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="k">Model</div>
+                  <div className="v">{model || "default"}</div>
+                </div>
+                <div className="stat">
+                  <div className="k">Thinking</div>
+                  <div className="v">{variant || "default"}</div>
+                </div>
+                <div className="stat">
+                  <div className="k">Tokens</div>
+                  <div className="v">{fmtTokens(totalTokens(all))}</div>
+                </div>
+                <div className="stat">
+                  <div className="k">Cost</div>
+                  <div className="v">{fmtCost(all.costUsd)}</div>
+                </div>
+                {thread.worktree?.branch && (
+                  <div className="stat">
+                    <div className="k">Branch</div>
+                    <div className="v">{thread.worktree.branch}</div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {!loading && thread && tab === "usage" && (
             <>

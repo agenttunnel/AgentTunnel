@@ -97,7 +97,7 @@ import type { AgentQuestion } from "./lib/questions";
 import { AgentDetail } from "./components/AgentDetail";
 import { AgentTree, type DetailTab } from "./components/AgentTree";
 import { TeamProgress } from "./components/TeamProgress";
-import { ThreadInfoDialog } from "./components/ThreadInfoDialog";
+import { ThreadInfoDialog, type HarnessVersion } from "./components/ThreadInfoDialog";
 import { CheatSheet, showCheatSheetOnLaunch } from "./components/CheatSheet";
 import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
@@ -1097,12 +1097,18 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<ThreadSummary | null>(null);
   const [cleanupConfirm, setCleanupConfirm] = useState(false);
   const [cleaningThreads, setCleaningThreads] = useState(false);
-  const [infoTarget, setInfoTarget] = useState<{ id: string; tab: "usage" | "agents" } | null>(
-    null,
-  );
-  const [infoState, setInfoState] = useState<{ loading: boolean; thread: ThreadState | null }>({
+  const [infoTarget, setInfoTarget] = useState<{
+    id: string;
+    tab: "details" | "usage" | "agents";
+  } | null>(null);
+  const [infoState, setInfoState] = useState<{
+    loading: boolean;
+    thread: ThreadState | null;
+    harnesses: HarnessVersion[];
+  }>({
     loading: false,
     thread: null,
+    harnesses: [],
   });
 
   const rpcRef = useRef<Rpc | null>(null);
@@ -2031,14 +2037,18 @@ export default function App() {
     const rpc = rpcRef.current;
     if (!rpc) return;
     let cancelled = false;
-    setInfoState({ loading: true, thread: null });
-    rpc
-      .call<ThreadState>("thread.get", { threadId: infoTarget.id })
-      .then((st) => {
-        if (!cancelled) setInfoState({ loading: false, thread: st });
+    setInfoState({ loading: true, thread: null, harnesses: [] });
+    // The harness report is cached daemon-side; a failure only blanks the version.
+    const harnesses = rpc
+      .call<{ harnesses: HarnessVersion[] }>("harness.updates")
+      .then((r) => r.harnesses)
+      .catch(() => [] as HarnessVersion[]);
+    Promise.all([rpc.call<ThreadState>("thread.get", { threadId: infoTarget.id }), harnesses])
+      .then(([st, versions]) => {
+        if (!cancelled) setInfoState({ loading: false, thread: st, harnesses: versions });
       })
       .catch(() => {
-        if (!cancelled) setInfoState({ loading: false, thread: null });
+        if (!cancelled) setInfoState({ loading: false, thread: null, harnesses: [] });
       });
     return () => {
       cancelled = true;
@@ -4194,6 +4204,10 @@ export default function App() {
     ? [
         { label: "Rename…", onSelect: () => beginRename(threadMenu.thread) },
         {
+          label: "Details…",
+          onSelect: () => setInfoTarget({ id: threadMenu.thread.id, tab: "details" }),
+        },
+        {
           label: "Usage…",
           onSelect: () => setInfoTarget({ id: threadMenu.thread.id, tab: "usage" }),
         },
@@ -4292,6 +4306,8 @@ export default function App() {
           tab={infoTarget.tab}
           onTab={(tab) => setInfoTarget({ ...infoTarget, tab })}
           onClose={() => setInfoTarget(null)}
+          harnesses={infoState.harnesses}
+          orchestrator={settings?.roles.find((r) => r.id === "orchestrator")}
         />
       )}
     </>
