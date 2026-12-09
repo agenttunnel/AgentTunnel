@@ -3672,8 +3672,9 @@ export default function App() {
     paletteReturn.current = null;
     if (el?.isConnected) el.focus();
   }, []);
-  // The super view: every project's threads in one overlay, grouped running /
-  // finished-but-unseen / quiet. Rides the existing 4s thread.list poll.
+  // The super view: every project's threads in one overlay, grouped attention /
+  // running / unseen / quiet. Its list is re-read on daemon thread.changed
+  // events (reloadBoardThreads, throttled to 1s), not polled.
   const [superViewOpen, setSuperViewOpen] = useState(false);
 
   // Option+Tab (Alt+Tab elsewhere) opens the all-threads view from anywhere.
@@ -4626,7 +4627,7 @@ export default function App() {
       onClose={closePalette}
     />
   );
-  // The super view reads the same thread.list data the views poll; a row opens
+  // The super view reads the same thread.list data the other views read; a row opens
   // the thread the way the palette does, including across projects.
   // A row click always clears the unseen badge, even for the thread already
   // open: switching to the same activeId does not re-run the open-time

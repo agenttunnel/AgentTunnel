@@ -162,7 +162,7 @@ const QUIET_PAGE = 50;
 /**
  * AllThreads is the cross-project thread list both the overlay and the page
  * render: search and the grouped rows. Starting a thread is the caller's
- * NewThreadPicker. Data comes from App's existing thread.list poll.
+ * NewThreadPicker. Data comes from App's thread.changed-driven reload.
  * Option/Alt+Tab steps through the rows.
  */
 export function AllThreads({
