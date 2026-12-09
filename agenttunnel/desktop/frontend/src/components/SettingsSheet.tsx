@@ -12,7 +12,7 @@ import type {
   SettingsView,
 } from "../App";
 import type { Rpc } from "../lib/rpc";
-import { createStore, useStoreField, type SetState } from "../lib/store";
+import { createStore, useStoreField } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
@@ -65,7 +65,6 @@ const setDepsError = settingsForm.setter("depsError");
 export const SettingsSheet = memo(function SettingsSheet({
   rpc,
   settings,
-  setSettings,
   harnesses,
   loadHarnesses,
   attached,
@@ -79,10 +78,10 @@ export const SettingsSheet = memo(function SettingsSheet({
   addModel,
   updateRole,
   persistRole,
+  saveSettings,
 }: {
   rpc: Rpc | null;
   settings: SettingsView;
-  setSettings: SetState<SettingsView | null>;
   harnesses: HarnessInfo;
   loadHarnesses: () => Promise<void>;
   /** The window attached to a daemon it did not start: no keep-running switch. */
@@ -97,6 +96,8 @@ export const SettingsSheet = memo(function SettingsSheet({
   addModel: (harness: string, model: string) => Promise<void>;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
   persistRole: (row: RoleConfigView, prev?: RoleConfigView) => Promise<void>;
+  /** Writes a settings patch and records it; `undo` holds the fields as they were. */
+  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
 }) {
   const workdirInput = useStoreField(settingsForm, "workdir");
   const approvedByHarness = useStoreField(settingsForm, "approvedByHarness");
@@ -162,14 +163,12 @@ export const SettingsSheet = memo(function SettingsSheet({
     try {
       // Auto mode is its own immediate toggle; leaving it out of this patch
       // keeps a slow save from reverting a toggle made while it was in flight.
-      const s = await rpc.call<SettingsView>("settings.set", {
-        workdir: workdirInput,
-        approvedByHarness,
-        staleAfterMinutes: Math.round(minutes),
-      });
-      setSettings(s);
+      await saveSettings(
+        "environment",
+        { workdir: workdirInput, approvedByHarness, staleAfterMinutes: Math.round(minutes) },
+        { workdir: settings.workdir, approvedByHarness: settings.approvedByHarness, staleAfterMinutes: settings.staleAfterMinutes },
+      );
       setEnvError(null);
-      flashSaved();
     } catch (e) {
       setEnvError(e instanceof Error ? e.message : String(e));
     }
@@ -180,8 +179,11 @@ export const SettingsSheet = memo(function SettingsSheet({
   const toggleAutoMode = async () => {
     if (!rpc) return;
     try {
-      const s = await rpc.call<SettingsView>("settings.set", { autoMode: !settings.autoMode });
-      setSettings(s);
+      await saveSettings(
+        settings.autoMode ? "auto mode off" : "auto mode on",
+        { autoMode: !settings.autoMode },
+        { autoMode: settings.autoMode },
+      );
       setEnvError(null);
     } catch (e) {
       setEnvError(e instanceof Error ? e.message : String(e));
@@ -190,37 +192,38 @@ export const SettingsSheet = memo(function SettingsSheet({
 
   const toggleHarness = async (id: string, enabled: boolean) => {
     if (!rpc) return;
-    await rpc.call("settings.set", { harness: { id, enabled } });
+    // The caller passes the new state, so the previous one is its negation.
+    await saveSettings(
+      `harness ${id} ${enabled ? "on" : "off"}`,
+      { harness: { id, enabled } },
+      { harness: { id, enabled: !enabled } },
+    );
     await loadHarnesses();
-    flashSaved();
   };
 
   /** Pins the master orchestrator's runtime; empty fields inherit the role. */
   const persistLeadRuntime = async (runtime: LeadRuntimeView) => {
     if (!rpc) return;
-    const s = await rpc.call<SettingsView>("settings.set", {
-      lead: {
-        harness: runtime.harness ?? "",
-        model: runtime.model ?? "",
-        variant: runtime.variant ?? "",
-      },
+    const fields = (r?: { harness?: string; model?: string; variant?: string }) => ({
+      harness: r?.harness ?? "",
+      model: r?.model ?? "",
+      variant: r?.variant ?? "",
     });
-    setSettings(s);
-    flashSaved();
+    await saveSettings("orchestrator runtime", { lead: fields(runtime) }, { lead: fields(settings.lead) });
   };
 
   const toggleExperimentalRoles = async (enabled: boolean) => {
     if (!rpc) return;
-    const s = await rpc.call<SettingsView>("settings.set", { experimentalRoles: enabled });
-    setSettings(s);
-    flashSaved();
+    await saveSettings(
+      `experimental roles ${enabled ? "on" : "off"}`,
+      { experimentalRoles: enabled },
+      { experimentalRoles: settings.experimentalRoles },
+    );
   };
 
   const toggleFluidUI = async (enabled: boolean) => {
     if (!rpc) return;
-    const s = await rpc.call<SettingsView>("settings.set", { fluidUI: enabled });
-    setSettings(s);
-    flashSaved();
+    await saveSettings(`fluid UI ${enabled ? "on" : "off"}`, { fluidUI: enabled }, { fluidUI: !!settings.fluidUI });
   };
 
   useEscapeClose(onClose);
@@ -342,7 +345,7 @@ export const SettingsSheet = memo(function SettingsSheet({
             <AutopilotSection
               rpc={rpc}
               saved={settings.autopilot}
-              setSettings={setSettings}
+              saveSettings={saveSettings}
               onSaved={flashSaved}
               harnessOptionsFor={harnessOptionsFor}
               modelOptions={modelOptions}
@@ -471,7 +474,7 @@ export const SettingsSheet = memo(function SettingsSheet({
             </div>
           </section>
 
-          <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} setSettings={setSettings} />
+          <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} saveSettings={saveSettings} />
 
           <section className="set-section">
             <h4>
@@ -632,11 +635,11 @@ function MinimalSection() {
 function ReviewRulesSection({
   rpc,
   rules,
-  setSettings,
+  saveSettings,
 }: {
   rpc: Rpc | null;
   rules: string;
-  setSettings: SetState<SettingsView | null>;
+  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
 }) {
   const [draft, setDraft] = useState(rules);
   const [error, setError] = useState<string | null>(null);
@@ -644,9 +647,8 @@ function ReviewRulesSection({
   const save = async () => {
     if (!rpc) return;
     try {
-      setSettings(await rpc.call<SettingsView>("settings.set", { reviewRules: draft }));
+      await saveSettings("review rules", { reviewRules: draft }, { reviewRules: rules });
       setError(null);
-      flashSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

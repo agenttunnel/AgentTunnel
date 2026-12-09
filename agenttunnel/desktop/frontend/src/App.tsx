@@ -1798,6 +1798,8 @@ export default function App() {
     onApplied: () => {
       reloadThreads().catch(() => undefined);
       if (activeIdRef.current) refresh(activeIdRef.current).catch(() => undefined);
+      // A harness switch can be undone from anywhere, so the sheet's list may be stale.
+      loadHarnesses().catch(() => undefined);
     },
   });
   /** RPC for a history step. Reads the live connection, so a step after a
@@ -3822,6 +3824,28 @@ export default function App() {
     }
   }, [history.record]);
 
+  /** Writes a settings patch and records it. `undo` holds the same fields as they
+   * were before the write, so the entry reverses exactly this change. A write that
+   * changes nothing is not recorded. */
+  const saveSettings = useCallback(
+    async (label: string, patch: object, undo: object): Promise<SettingsView> => {
+      const apply = async (p: object): Promise<SettingsView> => {
+        const rpc = rpcRef.current;
+        if (!rpc) throw new Error("Not connected to the daemon");
+        const s = await rpc.call<SettingsView>("settings.set", p);
+        setSettings(s);
+        flashSaved();
+        return s;
+      };
+      const s = await apply(patch);
+      if (JSON.stringify(undo) !== JSON.stringify(patch)) {
+        history.record({ label, undo: () => apply(undo).then(() => undefined), redo: () => apply(patch).then(() => undefined) });
+      }
+      return s;
+    },
+    [history.record],
+  );
+
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
     const rpc = rpcRef.current;
@@ -4361,7 +4385,6 @@ export default function App() {
     <SettingsSheet
       rpc={rpcRef.current}
       settings={settings}
-      setSettings={setSettings}
       harnesses={harnesses}
       loadHarnesses={loadHarnesses}
       attached={!!conn?.attached}
@@ -4375,6 +4398,7 @@ export default function App() {
       addModel={addModel}
       updateRole={updateRole}
       persistRole={persistRole}
+      saveSettings={saveSettings}
     />
   );
 

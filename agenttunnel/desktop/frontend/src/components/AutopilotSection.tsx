@@ -5,7 +5,6 @@
 import { useState } from "react";
 import type { AutopilotModelView, AutopilotView, SettingsView } from "../App";
 import type { Rpc } from "../lib/rpc";
-import type { SetState } from "../lib/store";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
 const MODES: DropdownOption[] = [
@@ -22,7 +21,7 @@ const RULES_EXAMPLE = `- Typos, renames and questions go to haiku
 export function AutopilotSection({
   rpc,
   saved,
-  setSettings,
+  saveSettings,
   onSaved,
   harnessOptionsFor,
   modelOptions,
@@ -30,7 +29,7 @@ export function AutopilotSection({
 }: {
   rpc: Rpc | null;
   saved: AutopilotView;
-  setSettings: SetState<SettingsView | null>;
+  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
   onSaved: () => void;
   harnessOptionsFor: (current: string) => DropdownOption[];
   modelOptions: (harness: string, current: string) => DropdownOption[];
@@ -45,8 +44,7 @@ export function AutopilotSection({
   const save = async (next: AutopilotView) => {
     if (!rpc) return;
     try {
-      const s = await rpc.call<SettingsView>("settings.set", { autopilot: next });
-      setSettings(s);
+      const s = await saveSettings("autopilot", { autopilot: next }, { autopilot: saved });
       if (s.autopilot) setDraft(s.autopilot);
       setError(null);
       onSaved();
