@@ -7749,15 +7749,26 @@ button.danger-text {
   padding: 4px 6px 2px;
 }
 .amp-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
+  gap: 10px;
+  padding: 5px 8px 5px 7px;
   border-radius: var(--r-sm);
   cursor: pointer;
+  box-shadow: inset 2px 0 0 transparent;
+  transition: background-color var(--dur-fast) linear, box-shadow var(--dur-fast) linear;
 }
 .amp-row:hover {
   background: var(--surface-2);
+}
+.amp-row.on {
+  background: var(--accent-wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.amp-row:has(input:focus-visible) {
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
 }
 .amp-row .amp-model {
   flex: 1;
@@ -7778,14 +7789,44 @@ button.danger-text {
 .amp-row.on .amp-model {
   color: var(--accent-2);
 }
+/* The native checkbox stays in the DOM for keyboard and screen readers; the
+   switch draws the state. Only the switch's track and knob animate. */
 .amp-row input[type="checkbox"] {
-  flex: none;
-  width: auto;
+  position: absolute;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  padding: 0;
-  background: none;
-  border: 0;
-  accent-color: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.amp-switch {
+  flex: none;
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: var(--border);
+  transition: background-color var(--dur) var(--ease-out);
+}
+.amp-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition:
+    transform var(--dur) var(--ease-out),
+    background-color var(--dur) var(--ease-out);
+}
+.amp-row.on .amp-switch {
+  background: var(--accent);
+}
+.amp-row.on .amp-switch::after {
+  transform: translateX(12px);
+  background: var(--accent-ink);
 }
 .amp-empty,
 .amp-more {
