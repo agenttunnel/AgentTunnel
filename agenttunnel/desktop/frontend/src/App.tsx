@@ -2926,15 +2926,23 @@ export default function App() {
     [harnesses],
   );
 
-  const newThread = async () => {
+  /** Starts a thread in any project and opens it there (the all-threads view
+   * can pick a project other than the open one). */
+  const startThreadIn = async (pid: string) => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
     // the first prompt, then again once that turn completes.
-    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(projectId));
+    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
-    selectThread(created.threadId);
+    if (pid === projectId) selectThread(created.threadId);
+    else openWorktreeThread(pid, created.threadId);
+  };
+
+  const newThread = async () => {
+    if (!projectId) return;
+    await startThreadIn(projectId);
   };
 
   /** Starts a General thread (no project, no worktree) and opens it. */
@@ -4348,6 +4356,11 @@ export default function App() {
       threads={threads}
       projects={projects}
       initialThreadId={activeId}
+      currentProjectId={projectId}
+      onNewThread={(pid) => {
+        setSuperViewOpen(false);
+        void startThreadIn(pid);
+      }}
       onOpen={(t) => {
         setSuperViewOpen(false);
         // A row click always clears the unseen badge, even for the thread

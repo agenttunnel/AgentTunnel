@@ -8424,6 +8424,25 @@ button.danger-text {
   flex: 1;
   min-width: 0;
 }
+.super-new {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.super-new-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+.super-new-label select {
+  max-width: 240px;
+}
 .super-search-hint {
   flex: none;
   color: var(--faint);
