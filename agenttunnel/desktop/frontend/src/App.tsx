@@ -141,7 +141,9 @@ import {
   type PaletteSection,
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
-import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { AllThreads, SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { HomePage as HomeView } from "./components/HomePage";
+import { greeting } from "./lib/home";
 import { PaneLayout } from "./components/PaneLayout";
 import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
@@ -375,9 +377,11 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
+type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
+  home: "Home",
   projects: "Projects",
+  threads: "All threads",
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
@@ -454,9 +458,20 @@ export type DependencyView = {
  * (The team graph, the file editor, and the shared context live as center tabs
  * beside Chat and Review. See `tab`.) */
 const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
-/** Environment-level pages, left of the open projects in the tab strip. "all"
- * is the all-threads overlay rather than a page. */
-const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: ReactNode }[] = [
+/** Environment-level pages, left of the open projects in the tab strip. */
+const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode }[] = [
+  {
+    page: "home",
+    label: "Home",
+    title: "What needs you, what is running, and where to pick up",
+    icon: (
+      <>
+        <path d="M3 10.5 12 3l9 7.5" />
+        <path d="M5 9.5V21h14V9.5" />
+        <path d="M10 21v-6h4v6" />
+      </>
+    ),
+  },
   {
     page: "projects",
     label: "Projects",
@@ -469,6 +484,12 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <rect x="14" y="14" width="7" height="7" rx="1.5" />
       </>
     ),
+  },
+  {
+    page: "threads",
+    label: "Threads",
+    title: `Every project's threads in one list (${ALT}Tab)`,
+    icon: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
   },
   {
     page: "inherited",
@@ -529,12 +550,6 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <path d="M8.3 7l7.4 1M7 8.3l2.2 7.4M16.5 10l-4.8 6" />
       </>
     ),
-  },
-  {
-    page: "all",
-    label: "All threads",
-    title: `All threads across projects (${ALT}Tab)`,
-    icon: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
   },
 ];
 
@@ -1065,7 +1080,7 @@ export default function App() {
   // Projects stay open as tabs; each one remembers the thread it was showing.
   const [openProjectIds, setOpenProjectIds] = useState<string[]>(loadOpenProjects);
   // Which top-level page shows when no project is open.
-  const [homePage, setHomePage] = useState<HomePage>("projects");
+  const [homePage, setHomePage] = useState<HomePage>("home");
   const lastThreadByProject = useRef<Record<string, string | null>>({});
 
   // Thread context-menu flow: the menu itself, plus the three dialogs it can
@@ -3556,7 +3571,7 @@ export default function App() {
   // While it is open, SuperView owns the same chord to step through rows, and
   // releasing the modifier leaves the overlay open.
   useEffect(() => {
-    if (superViewOpen) return;
+    if (superViewOpen || (!projectId && homePage === "threads")) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isAllThreadsShortcut(e)) return;
       e.preventDefault();
@@ -3564,7 +3579,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [superViewOpen]);
+  }, [superViewOpen, projectId, homePage]);
 
   /** Asks the daemon a side question. It runs beside any running turn: no turn
    * slot, no steer, no message. Only the newest ask on a thread may settle. */
@@ -4049,8 +4064,8 @@ export default function App() {
     <div className="project-tabs">
       <div className="env-switch" role="tablist" aria-label="Environment">
         {ENV_PAGES.map((pg) => {
-          const on = pg.page !== "all" && homeTabOn(pg.page);
-          const open = pg.page === "all" ? () => setSuperViewOpen(true) : pg.page === "projects" ? showProjects : () => showHome(pg.page as HomePage);
+          const on = homeTabOn(pg.page);
+          const open = () => showHome(pg.page);
           return (
             <div
               key={pg.page}
@@ -4316,7 +4331,7 @@ export default function App() {
     tab,
     open: (route: Route) => {
       if (route.kind === "home") {
-        showProjects();
+        showHome("home");
         return true;
       }
       if (route.kind === "project") {
@@ -4378,7 +4393,8 @@ export default function App() {
         newThread: () => newThread(),
         createProject: () => addProject(),
         openSettings: () => openSettings(),
-        openSuperView: () => setSuperViewOpen(true),
+        // The threads page is already that view.
+        openSuperView: () => (!projectId && homePage === "threads" ? undefined : setSuperViewOpen(true)),
         refresh: () => refreshAll(),
         stopTurn: () => stopTurn(),
         toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
@@ -4441,6 +4457,14 @@ export default function App() {
   );
   // The super view reads the same thread.list data the views poll; a row opens
   // the thread the way the palette does, including across projects.
+  // A row click always clears the unseen badge, even for the thread already
+  // open: switching to the same activeId does not re-run the open-time
+  // markSeen in the subscription effect.
+  const openFromAllThreads = (t: ThreadSummary) => {
+    const rpc = rpcRef.current;
+    if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
+    goToThread(t);
+  };
   const superViewDialog = superViewOpen && (
     <SuperView
       threads={threads}
@@ -4453,12 +4477,7 @@ export default function App() {
       }}
       onOpen={(t) => {
         setSuperViewOpen(false);
-        // A row click always clears the unseen badge, even for the thread
-        // already open: switching to the same activeId does not re-run the
-        // open-time markSeen in the subscription effect.
-        const rpc = rpcRef.current;
-        if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
-        goToThread(t);
+        openFromAllThreads(t);
       }}
       onClose={() => setSuperViewOpen(false)}
     />
@@ -4527,6 +4546,66 @@ export default function App() {
       {pruneDialog}
     </>
   );
+
+  // Home is the landing page: what needs you, what runs, where to pick up.
+  if (!projectId && homePage === "home") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>{greeting(new Date().getHours())}</h2>
+              <p className="screen-sub">Here is where your agents stand across every project.</p>
+            </div>
+          </div>
+          <HomeView
+            threads={threads}
+            projects={projects}
+            worktreesToPrune={pruneReadyCount}
+            onOpenThread={openFromAllThreads}
+            onNewThread={(pid) => void startThreadIn(pid)}
+            onAddProject={() => void addProject()}
+            onShowThreads={() => showHome("threads")}
+            onShowWorktrees={() => showHome("worktrees")}
+          />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // Every project's threads in one list, running ones included, with a new
+  // thread in any project. Project views stay as they are.
+  if (!projectId && homePage === "threads") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>All threads</h2>
+              <p className="screen-sub">Every project's threads, running ones included. Start a new one in any project.</p>
+            </div>
+          </div>
+          <div className="all-threads-page">
+            <AllThreads
+              threads={threads}
+              projects={projects}
+              autoFocus={false}
+              onOpen={openFromAllThreads}
+              onNewThread={(pid) => void startThreadIn(pid)}
+            />
+          </div>
+        </div>
+        {overlays}
+      </div>
+    );
+  }
 
   // Worktrees are their own page, across every project: the checkouts are a
   // shared resource, so they are visible even with no project open.

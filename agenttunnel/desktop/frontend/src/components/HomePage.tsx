@@ -1,0 +1,185 @@
+import { memo, useMemo, useState } from "react";
+import type { Project, ThreadSummary } from "../App";
+import { homeInsights } from "../lib/home";
+import { GENERAL_ID, GENERAL_PROJECT, placeOf } from "../lib/threads";
+import { MOD } from "../lib/navKeys";
+import { defaultNewThreadProject } from "./SuperView";
+
+type HomeRowProps = { t: ThreadSummary; project?: string; onOpen: (t: ThreadSummary) => void };
+
+const HomeRow = memo(function HomeRow({ t, project, onOpen }: HomeRowProps) {
+  const asks = t.pendingQuestions ?? 0;
+  const running = t.runningAgents ?? 0;
+  return (
+    <button type="button" className="home-row" onClick={() => onOpen(t)} title={t.firstPrompt || t.title}>
+      <span className="home-row-title">{t.title || "Untitled thread"}</span>
+      {project && <span className="home-row-project">{project}</span>}
+      {asks > 0 && <span className="super-state ask">? {asks}</span>}
+      {running > 0 && <span className="super-state run">{running} running</span>}
+    </button>
+  );
+});
+
+function Block({ title, rows, names, onOpen, empty }: {
+  title: string;
+  rows: ThreadSummary[];
+  names: Map<string, string>;
+  onOpen: (t: ThreadSummary) => void;
+  empty: string;
+}) {
+  return (
+    <section className="home-block">
+      <h3 className="home-block-title">{title}</h3>
+      {rows.length === 0 && <p className="home-empty">{empty}</p>}
+      {rows.map((t) => (
+        <HomeRow key={t.id} t={t} project={names.get(placeOf(t) ?? "")} onOpen={onOpen} />
+      ))}
+    </section>
+  );
+}
+
+/**
+ * HomePage is the landing screen: what needs you, what is running, where to
+ * pick up, and a few numbers about the environment. Everything is derived from
+ * the thread list App already polls, so it costs no extra requests.
+ */
+export const HomePage = memo(function HomePage({
+  threads,
+  projects,
+  worktreesToPrune,
+  onOpenThread,
+  onNewThread,
+  onAddProject,
+  onShowThreads,
+  onShowWorktrees,
+}: {
+  threads: ThreadSummary[];
+  projects: Project[];
+  /** Merged worktrees the Worktrees page can prune. */
+  worktreesToPrune: number;
+  onOpenThread: (t: ThreadSummary) => void;
+  onNewThread: (projectId: string) => void;
+  onAddProject: () => void;
+  onShowThreads: () => void;
+  onShowWorktrees: () => void;
+}) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const names = useMemo(
+    () => new Map<string, string>([[GENERAL_ID, GENERAL_PROJECT.name], ...projects.map((p): [string, string] => [p.id, p.name])]),
+    [projects],
+  );
+  // Recomputed with the thread list; the clock only matters at day scale.
+  const insight = useMemo(() => homeInsights(threads, Date.now()), [threads]);
+  const newIn = picked && names.has(picked) ? picked : defaultNewThreadProject(projects);
+
+  if (projects.length === 0 && threads.length === 0) {
+    return (
+      <div className="first-run">
+        <img src="/brand-mark.svg" alt="" />
+        <h2>Welcome to AgentTunnel</h2>
+        <p>
+          Point it at a folder and direct a team of coding agents. Each thread gets its own worktree
+          in a git repository, and everything stays on this machine.
+        </p>
+        <button type="button" className="primary first-run-cta" onClick={onAddProject}>
+          Open a folder…
+        </button>
+      </div>
+    );
+  }
+
+  const busiest = insight.busiest;
+  const tips: { text: string; action?: { label: string; run: () => void } }[] = [];
+  if (insight.stale > 0) {
+    tips.push({
+      text: `${insight.stale} running thread${insight.stale === 1 ? " has" : "s have"} gone quiet. They may be stuck.`,
+      action: { label: "Review", run: onShowThreads },
+    });
+  }
+  if (worktreesToPrune > 0) {
+    tips.push({
+      text: `${worktreesToPrune} worktree${worktreesToPrune === 1 ? " is" : "s are"} merged and ready to prune.`,
+      action: { label: "Prune", run: onShowWorktrees },
+    });
+  }
+  if (insight.dormant > 0) {
+    tips.push({
+      text: `${insight.dormant} thread${insight.dormant === 1 ? " has" : "s have"} sat untouched for 30 days. Archive what is finished.`,
+      action: { label: "Browse", run: onShowThreads },
+    });
+  }
+  tips.push({ text: `${MOD}K jumps to any thread, file or command.` });
+
+  return (
+    <div className="home-page">
+      <div className="home-tiles">
+        {[
+          { n: insight.needsYou.length, label: "Need you", tone: "ask" },
+          { n: insight.running.length, label: "Running", tone: "run" },
+          { n: insight.unseen.length, label: "Finished, unseen", tone: "" },
+          { n: insight.activeThisWeek, label: "Active this week", tone: "" },
+        ].map((s) => (
+          <button type="button" key={s.label} className={`home-tile ${s.tone}`} onClick={onShowThreads}>
+            <span className="home-tile-n">{s.n}</span>
+            <span className="home-tile-label">{s.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <form
+        className="super-new home-new"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (newIn) onNewThread(newIn);
+        }}
+      >
+        <label className="super-new-label">
+          New thread in
+          <select
+            aria-label="Project for the new thread"
+            value={newIn ?? ""}
+            disabled={projects.length === 0}
+            onChange={(e) => setPicked(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="primary" disabled={!newIn}>New thread</button>
+        <button type="button" onClick={onAddProject}>Add project</button>
+      </form>
+
+      <div className="home-grid">
+        {insight.needsYou.length > 0 && (
+          <Block title="Needs you" rows={insight.needsYou.slice(0, 5)} names={names} onOpen={onOpenThread} empty="" />
+        )}
+        <Block title="Running now" rows={insight.running.slice(0, 5)} names={names} onOpen={onOpenThread} empty="Nothing is running." />
+        {insight.unseen.length > 0 && (
+          <Block title="Finished while you were away" rows={insight.unseen.slice(0, 5)} names={names} onOpen={onOpenThread} empty="" />
+        )}
+        <Block title="Pick up where you left off" rows={insight.recent} names={names} onOpen={onOpenThread} empty="No finished threads yet." />
+      </div>
+
+      <section className="home-block">
+        <h3 className="home-block-title">Insights</h3>
+        {busiest && (
+          <p className="home-tip">
+            {names.get(busiest.place) ?? busiest.place} is your busiest place this week, with {busiest.threads}{" "}
+            thread{busiest.threads === 1 ? "" : "s"} touched.
+          </p>
+        )}
+        {tips.map((tip) => (
+          <p className="home-tip" key={tip.text}>
+            {tip.text}
+            {tip.action && (
+              <button type="button" className="home-tip-action" onClick={tip.action.run}>
+                {tip.action.label}
+              </button>
+            )}
+          </p>
+        ))}
+      </section>
+    </div>
+  );
+});
