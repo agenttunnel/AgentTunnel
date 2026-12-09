@@ -103,6 +103,7 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 	}); err != nil {
 		return err
 	}
+	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
 	retitle(final)
 	return nil
 }

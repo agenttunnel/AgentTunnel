@@ -6,6 +6,8 @@ export type KnowledgeNode = {
   id: string;
   kind: string;
   title: string;
+  /** Card text drawn from the body; knowledge.graph carries it for every node. */
+  summary?: string;
   body?: string;
   projectId?: string;
   threadId?: string;
@@ -69,10 +71,10 @@ export function useKnowledgeGraph(rpc: Rpc | null) {
   return { graph, loading, error, refresh };
 }
 
-/** Every word of the query must appear in the title (case-insensitive). */
+/** Every word of the query must appear in the card's title or summary (case-insensitive). */
 export function matchesQuery(node: KnowledgeNode, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const hay = node.title.toLowerCase();
+  const hay = `${node.title}\n${node.summary ?? ""}`.toLowerCase();
   return words.every((w) => hay.includes(w));
 }

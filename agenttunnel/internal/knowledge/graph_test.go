@@ -127,3 +127,23 @@ func TestGraphRefusesOversizedBody(t *testing.T) {
 		t.Fatalf("oversized body accepted: %v", err)
 	}
 }
+
+func TestGraphSummarizesBodyIntoCardText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.jsonl")
+	g := Open(path, nil)
+	body := "# Plan\n\n```go\ncode()\n```\n\n- **Add** the `summary` field\n- Draw cards\n\n" + strings.Repeat("word ", 100)
+	n, err := g.Add(Node{Kind: KindPlan, Title: "plan", Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(n.Summary, "Add the summary field Draw cards word") || !strings.HasSuffix(n.Summary, "…") {
+		t.Fatalf("summary: %q", n.Summary)
+	}
+	if len(n.Summary) > MaxSummary+len("…") {
+		t.Fatalf("summary over bound: %d", len(n.Summary))
+	}
+	nodes, _ := Open(path, nil).Snapshot("")
+	if len(nodes) != 1 || nodes[0].Summary != n.Summary || nodes[0].Body != "" {
+		t.Fatalf("snapshot lost the summary or kept the body: %+v", nodes)
+	}
+}

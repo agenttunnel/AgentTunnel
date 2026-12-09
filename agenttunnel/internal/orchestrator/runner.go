@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,6 +77,9 @@ type Deps struct {
 	// Limits reports subscription quota, which Autopilot weighs. Nil means no
 	// quota is known.
 	Limits *providers.LimitsProvider
+	// Knowledge is the environment's knowledge graph, where each turn's
+	// output is filed as a card. Nil files nothing.
+	Knowledge *knowledge.Graph
 }
 
 // Runner executes dispatched tasks with dependency-aware, bounded concurrency,
@@ -91,6 +95,7 @@ type Runner struct {
 	mailbox   *contextstore.Mailbox
 	inherited *contextstore.InheritedContext
 	settings  *settings.Store
+	knowledge *knowledge.Graph
 	models    *models.Service
 	tools     *toolbox.Box
 	steering  *steering.Box
@@ -165,6 +170,7 @@ func NewRunner(d Deps) *Runner {
 		mailbox:       d.Mailbox,
 		inherited:     d.Inherited,
 		settings:      d.Settings,
+		knowledge:     d.Knowledge,
 		models:        d.Models,
 		tools:         d.Tools,
 		steering:      d.Steering,

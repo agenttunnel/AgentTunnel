@@ -256,6 +256,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
+	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
 	retitle(finalText)
 	return nil
 }
@@ -331,6 +332,10 @@ func soloInstructions(handoff string, subthreads bool, prBase string) string {
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\"\n")
 	}
+	b.WriteString("\n\n## Knowledge graph\n")
+	b.WriteString(knowledgeHelp)
+	b.WriteString("\n\n")
+	b.WriteString(orchestratorDecisionHelp)
 	b.WriteString("\n\n## Improvements to this harness\n")
 	b.WriteString(improveHelp)
 	return b.String()

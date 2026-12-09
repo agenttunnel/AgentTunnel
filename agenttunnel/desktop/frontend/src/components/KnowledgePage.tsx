@@ -8,15 +8,16 @@ import {
 } from "../lib/knowledge";
 import { Markdown } from "./Markdown";
 
-/** The list draws at most this many rows; a narrower search shows the rest. */
+/** The page draws at most this many cards; a narrower search shows the rest. */
 const LIST_CAP = 300;
 
 type Named = { id: string; name?: string; title?: string };
 
 /**
- * KnowledgePage is the environment's knowledge graph as a list and a reader:
- * filter by kind, project and title, then follow a node's links. Bodies load
- * one node at a time, so the list stays cheap however long the notes are.
+ * KnowledgePage is the environment's knowledge graph as cards and a reader:
+ * filter by kind, project and text, then follow a card's links. A card shows the
+ * node's summary; bodies load one node at a time, so the page stays cheap
+ * however long the notes are.
  */
 export const KnowledgePage = memo(function KnowledgePage({
   rpc,
@@ -63,7 +64,7 @@ export const KnowledgePage = memo(function KnowledgePage({
       <div className="kg-filters">
         <input
           className="kg-search"
-          placeholder="Search titles"
+          placeholder="Search cards"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -104,20 +105,29 @@ export const KnowledgePage = memo(function KnowledgePage({
       )}
       {error && <div className="kg-error">{error}</div>}
       <div className="kg-body">
-        <ul className="kg-list">
+        <ul className="kg-cards">
           {shown.length === 0 && (
             <li className="kg-empty">
               {graph.nodes.length === 0
-                ? "Nothing filed yet. Agents add requirements, findings and decisions here as they work."
-                : "No node matches."}
+                ? "Nothing filed yet. Agents add requirements, findings, designs, plans and deliverables here as they work."
+                : "No card matches."}
             </li>
           )}
           {shown.slice(0, LIST_CAP).map((n) => (
             <li key={n.id}>
-              <button className={`kg-row${selected === n.id ? " on" : ""}`} onClick={() => setSelected(n.id)}>
-                <span className={`kg-kind kg-kind-${n.kind}`}>{n.kind}</span>
-                <span className="kg-row-title">{n.title}</span>
-                {n.projectId && <span className="kg-row-meta">{projectName.get(n.projectId) ?? n.projectId}</span>}
+              <button className={`kg-card${selected === n.id ? " on" : ""}`} onClick={() => setSelected(n.id)}>
+                <span className="kg-card-head">
+                  <span className={`kg-kind kg-kind-${n.kind}`}>{n.kind}</span>
+                  <span className="kg-card-when">{new Date(n.at).toLocaleDateString()}</span>
+                </span>
+                <span className="kg-card-title">{n.title}</span>
+                {n.summary && <span className="kg-card-summary">{n.summary}</span>}
+                {(n.projectId || n.threadId) && (
+                  <span className="kg-card-meta">
+                    {n.projectId && <span>{projectName.get(n.projectId) ?? n.projectId}</span>}
+                    {n.threadId && <span>{threadTitle.get(n.threadId) ?? n.threadId}</span>}
+                  </span>
+                )}
               </button>
             </li>
           ))}
@@ -138,7 +148,7 @@ export const KnowledgePage = memo(function KnowledgePage({
               onOpenThread={onOpenThread}
             />
           ) : (
-            <div className="kg-empty">Select a node to read it and follow its links.</div>
+            <div className="kg-empty">Select a card to read it and follow its links.</div>
           )}
         </div>
       </div>

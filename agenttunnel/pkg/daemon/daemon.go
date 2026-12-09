@@ -186,7 +186,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 			}
 			return ""
 		},
-		Cfg: opts.Config,
+		Cfg:       opts.Config,
+		Knowledge: graph,
 		LaunchThreadTurn: func(ctx context.Context, target contracts.ThreadID, text string, record func() error, finish func(turnCtx context.Context)) error {
 			return disp.LaunchThreadTurn(ctx, target, text, record, finish)
 		},
