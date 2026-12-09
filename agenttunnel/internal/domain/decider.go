@@ -71,7 +71,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// A harness switch forks onto its new harness, in its source's files.
 		payloads := []contracts.EventPayload{
-			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Worktree: cmd.Worktree, Owner: cmd.Owner.Normalized()},
+			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Worktree: cmd.Worktree, Handoff: cmd.Handoff, Owner: cmd.Owner.Normalized()},
 			contracts.PeerMailboxSet{Enabled: true},
 			contracts.StatusPeriodSet{PeriodSeconds: contracts.DefaultStatusPeriodSeconds},
 		}

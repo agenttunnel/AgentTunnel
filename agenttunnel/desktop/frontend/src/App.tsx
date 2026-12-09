@@ -3825,6 +3825,16 @@ export default function App() {
   const voiceCancel = useLatestCallback(() => voice.cancel());
   const composerToggleModels = useLatestCallback(() => toggleModels());
   const composerHarness = (thread?.id === activeId && thread?.soloRuntime?.harness) || "";
+  // A team, plan or design thread switches too, once it has turns: the fork
+  // continues as one agent on the chosen harness.
+  const composerTeamLabel =
+    thread?.id === activeId && !composerHarness && (thread?.messages?.length ?? 0) > 0
+      ? thread.designRuntime
+        ? "design"
+        : thread.planRuntimes?.length
+          ? "plan"
+          : "team"
+      : "";
   const composerHarnessOptions = useMemo(
     () => harnessOptionsFor(composerHarness),
     [harnessOptionsFor, composerHarness],
@@ -5521,6 +5531,7 @@ export default function App() {
               modelsOpen={modelsOpen}
               onToggleModels={composerToggleModels}
               soloHarness={composerHarness}
+              teamLabel={composerTeamLabel}
               harnessOptions={composerHarnessOptions}
               onSwitchHarness={composerSwitchHarness}
               onSend={composerSend}

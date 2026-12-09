@@ -20,17 +20,18 @@ const (
 	handoffReportClip   = 12000
 )
 
+// TeamHandoff is teamHandoff for a fork to carry: thread.switchHarness writes
+// it into the fork, which has none of the source's agents or notebook.
+func (r *Runner) TeamHandoff(state *domain.ThreadState) string { return r.teamHandoff(state) }
+
 // teamHandoff is what a solo agent inherits on a thread a team worked before:
-// what the orchestrator was given each pass, and a summary of every subagent.
-// Each solo turn is a fresh process, so it is rebuilt for every turn. "" when
-// no team ran on the thread.
+// what the orchestrator was given each pass, and a summary of every subagent
+// and of every other lead. Each solo turn is a fresh process, so it is rebuilt
+// for every turn. "" when no team ran on the thread.
+//
+// A fork has no team of its own until it runs one, so it uses the handoff its
+// source wrote; a team the fork runs later replaces it.
 func (r *Runner) teamHandoff(state *domain.ThreadState) string {
-	report := ""
-	for _, m := range state.Messages {
-		if m.Author == "orchestrator" {
-			report = strings.TrimSpace(m.Text)
-		}
-	}
 	nb := r.notebookFor(state.ID)
 	subs := handoffAgents(state, func(name string) string {
 		entries := nb.Get(resultKeyPrefix + name)
@@ -39,7 +40,17 @@ func (r *Runner) teamHandoff(state *domain.ThreadState) string {
 		}
 		return entries[len(entries)-1].Value
 	})
-	if report == "" && len(subs) == 0 {
+	leads := otherLeads(state)
+	if state.Handoff != "" && len(subs) == 0 && len(leads) == 0 && len(nb.Keys()) == 0 {
+		return state.Handoff
+	}
+	report := ""
+	for _, m := range state.Messages {
+		if m.Author == "orchestrator" {
+			report = strings.TrimSpace(m.Text)
+		}
+	}
+	if report == "" && len(subs) == 0 && len(leads) == 0 {
 		return ""
 	}
 
@@ -48,9 +59,9 @@ func (r *Runner) teamHandoff(state *domain.ThreadState) string {
 	b.WriteString("A team (an orchestrator and its subagents) worked this thread before you took over. None of it is running now. ")
 	b.WriteString("Below is what the orchestrator knew. Build on finished work instead of redoing it, and check a claim before you rely on it. ")
 	b.WriteString("Summaries are clipped; read a full output log with:\n\n")
-	b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name, or " + string(orchestratorAgentID) + " for the orchestrator>")
+	b.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent id, or " + string(orchestratorAgentID) + " for the orchestrator>")
 
-	if inherited, _ := r.inherited.Render(); strings.TrimSpace(inherited) != "" {
+	if inherited := r.renderInherited(); inherited != "" {
 		section(&b, "Inherited context")
 		b.WriteString(inherited)
 	}
@@ -76,11 +87,30 @@ func (r *Runner) teamHandoff(state *domain.ThreadState) string {
 		b.WriteString("\n\n")
 		b.WriteString(nb.Render(keys...))
 	}
+	if len(leads) > 0 {
+		// The leads worked side by side, each on its own harness and model;
+		// their replies are in the conversation, their work is in their logs.
+		section(&b, "Other leads")
+		for _, a := range leads {
+			fmt.Fprintf(&b, "- %s on %s, id %s\n", a.Name, strings.TrimSpace(string(a.Harness)+" "+a.Model), a.ID)
+		}
+	}
 	if len(subs) > 0 {
 		section(&b, "Subagents")
 		writeHandoffAgents(&b, subs)
 	}
 	return strings.TrimPrefix(b.String(), "\n\n")
+}
+
+// otherLeads lists the leads besides lead zero that ran on the thread.
+func otherLeads(state *domain.ThreadState) []contracts.Agent {
+	var out []contracts.Agent
+	for _, id := range state.AgentOrder {
+		if IsLead(id) && id != orchestratorAgentID {
+			out = append(out, state.Agents[id])
+		}
+	}
+	return out
 }
 
 // handoffAgent is one subagent's latest run and the result it left.
@@ -129,7 +159,7 @@ func writeHandoffAgents(b *strings.Builder, subs []handoffAgent) {
 	}
 	share := max(handoffResultsBytes/len(subs), handoffResultFloor)
 	for _, a := range subs {
-		fmt.Fprintf(b, "\n### %s (%s) [%s]\nTask: %s\n", a.Name, a.Role, a.Status, clip(a.Task, handoffTaskBytes))
+		fmt.Fprintf(b, "\n### %s (%s) [%s] id %s\nTask: %s\n", a.Name, a.Role, a.Status, a.ID, clip(a.Task, handoffTaskBytes))
 		switch {
 		case a.result != "":
 			b.WriteString("Result: " + contextstore.ClipMiddle(a.result, share) + "\n")
@@ -139,4 +169,13 @@ func writeHandoffAgents(b *strings.Builder, subs []handoffAgent) {
 			b.WriteString("No result recorded.\n")
 		}
 	}
+}
+
+// renderInherited is the inherited context, "" when the runner has none.
+func (r *Runner) renderInherited() string {
+	if r.inherited == nil {
+		return ""
+	}
+	text, _ := r.inherited.Render()
+	return strings.TrimSpace(text)
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 )
 
@@ -45,12 +46,20 @@ func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	id, ok := orchestrator.ResolveLogTarget(st, to)
-	if !ok {
-		http.Error(w, "unknown agent "+to, http.StatusBadRequest)
-		return
+	var entries []contracts.LogEntry
+	if ok {
+		entries = s.runner.Logs().AgentEntries(req.ThreadID, id)
+	} else {
+		// A fork has its source's logs but not its agents: the handoff names
+		// them by id, which their log lines carry.
+		id = contracts.AgentID(to)
+		entries = s.runner.Logs().AgentEntries(req.ThreadID, id)
+		if len(entries) == 0 {
+			http.Error(w, "unknown agent "+to, http.StatusBadRequest)
+			return
+		}
 	}
 	name := st.Agents[id].Name
-	entries := s.runner.Logs().AgentEntries(req.ThreadID, id)
 	text, truncated := orchestrator.RenderAgentLog(entries)
 	s.envAudit(req, map[string]any{"target": string(id)})
 	writeToolJSON(w, map[string]any{

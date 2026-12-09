@@ -19,9 +19,10 @@ type switchHarnessParams struct {
 }
 
 // switchHarness moves a thread to another harness as a new thread: a fork of
-// all of it — messages at their original times, the agents' logs, images, and
-// its worktree's files as they stand, uncommitted ones included — that runs
-// solo on the new harness. The source is only read. The fork's first turn
+// all of it — messages at their original times, the agents' logs, images, its
+// worktree's files as they stand, uncommitted ones included, and what a team
+// that worked it knew — that runs solo on the new harness. A team thread,
+// however many leads and models it ran, continues as one agent. The source is only read. The fork's first turn
 // writes the copied turns, tool calls and all, as a session in the new
 // harness's own format and resumes it, so the new harness continues the
 // conversation as if it had run it.
@@ -65,9 +66,16 @@ func (d *Dispatcher) switchHarness(ctx context.Context, p switchHarnessParams) (
 			Images: d.copyImages(p.ThreadID, id, m.Images),
 		})
 	}
+	// A team that worked the source leaves its agents and notebook behind, so
+	// the fork carries what it knew as text: the same handoff a solo turn on
+	// the source would get.
+	handoff := ""
+	if d.runner != nil {
+		handoff = d.runner.TeamHandoff(src)
+	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadFork, ThreadID: id,
-		Title: title, ProjectID: src.ProjectID, General: src.General, Worktree: wt,
+		Title: title, ProjectID: src.ProjectID, General: src.General, Worktree: wt, Handoff: handoff,
 		SoloRuntime: &contracts.SoloRuntimeSet{Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant}},
 		Transcript:  transcript,
 	}); err != nil {

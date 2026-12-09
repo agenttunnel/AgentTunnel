@@ -2,9 +2,13 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/logstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/settings"
+	"github.com/agenttunnel/agenttunnel-go/internal/toolbox"
 	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
@@ -121,5 +126,54 @@ func TestSwitchHarnessRefusesAnEmptyThreadAndUnknownHarness(t *testing.T) {
 	}
 	if threads, _ := f.eng.Threads(context.Background()); len(threads) != 1 {
 		t.Fatalf("refused switches left threads behind: %v", threads)
+	}
+}
+
+// TestSwitchHarnessCarriesTheTeamAndItsLogs switches a thread a team worked:
+// the fork keeps the team's handoff, and its solo agent reads a subagent's log
+// by the id the handoff names, though the fork has no agents of its own.
+func TestSwitchHarnessCarriesTheTeamAndItsLogs(t *testing.T) {
+	ctx := context.Background()
+	eng, runner, _ := newMessageFixture(t)
+	disp := NewDispatcher(DispatcherDeps{Engine: eng, Runner: runner, Logs: runner.Logs()})
+	srv := NewServer(disp, eng, runner, "", toolbox.New(), nil)
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "c0", Type: contracts.CmdThreadCreate, ThreadID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Dispatch(ctx, "t1", []contracts.DispatchTask{{AgentID: "agent-hub", Name: "hub", Role: contracts.RoleExecutor, Task: "hub work"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Logs().Append("t1", contracts.LogEntry{AgentID: "agent-hub", Kind: contracts.LogText, Text: "hub found the bug", At: time.Unix(0, 0).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []contracts.MessageSent{{MessageID: "m1", Author: "user", Text: "fix it"}, {MessageID: "m2", Author: "orchestrator", Text: "fixed"}} {
+		msg := m
+		if err := eng.Dispatch(ctx, contracts.Command{ID: "append-" + msg.MessageID, Type: contracts.CmdMessageAppend, ThreadID: "t1", Message: &msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, _ := json.Marshal(map[string]any{"threadId": "t1", "harness": "pi"})
+	out, err := disp.Handle(ctx, Request{Method: "thread.switchHarness", Params: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := out.(map[string]any)["threadId"].(contracts.ThreadID)
+	st, err := eng.State(ctx, fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.Handoff, "## Team handoff") || !strings.Contains(st.Handoff, "### hub (executor)") || !strings.Contains(st.Handoff, "id agent-hub") {
+		t.Fatalf("fork handoff = %q, want the team's", st.Handoff)
+	}
+
+	call := func(to string) *httptest.ResponseRecorder {
+		return postLocalToolCall(t, srv, `{"threadId":"`+string(fork)+`","agentId":"agent-orchestrator","kind":"agent-logs","to":"`+to+`"}`)
+	}
+	if rec := call("agent-hub"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "hub found the bug") {
+		t.Fatalf("agent-logs by id in the fork = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := call("agent-ghost"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("agent-logs for an id with no log = %d, want 400", rec.Code)
 	}
 }

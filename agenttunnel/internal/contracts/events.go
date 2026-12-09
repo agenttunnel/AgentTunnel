@@ -261,6 +261,9 @@ type ThreadCreated struct {
 	Draft       bool      `json:"draft,omitempty"`
 	Description string    `json:"description,omitempty"`
 	Issue       *IssueRef `json:"issue,omitempty"`
+	// Handoff is what the team that worked a forked thread knew, written when
+	// the fork was made: the fork has none of that team's agents or notebook.
+	Handoff string `json:"handoff,omitempty"`
 }
 
 func (ThreadCreated) eventType() EventType { return EvtThreadCreated }

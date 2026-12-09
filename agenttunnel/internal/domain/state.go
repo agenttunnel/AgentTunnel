@@ -103,6 +103,9 @@ type ThreadState struct {
 	// General is a thread with no project: no worktree, working directory at
 	// home. Set only by thread.create or a fork of a General thread.
 	General bool `json:"general,omitempty"`
+	// Handoff is the team handoff a fork carries from its source. Agents read
+	// it; clients never need it, so it stays off the wire.
+	Handoff string `json:"-"`
 	// LastSeenAt is when a user last saw the thread (opened it, or had it open
 	// when a turn ended). A pointer so "never" is key-absent on the wire, the
 	// same sentinel thread.list's summary uses; the unseen derivation
