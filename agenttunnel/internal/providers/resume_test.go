@@ -18,7 +18,7 @@ func TestResumeArgv(t *testing.T) {
 		{"codex", contracts.HarnessCodex, "019a2b", []string{"codex", "resume", "019a2b"}, true},
 		{"opencode", contracts.HarnessOpenCode, "ses_1Ab", []string{"opencode", "--session", "ses_1Ab"}, true},
 		{"pi", contracts.HarnessPi, "0f9c-pi-1", []string{"pi", "--session", "0f9c-pi-1"}, true},
-		{"command code keeps no session", contracts.HarnessCommandCode, "abc", nil, false},
+		{"command code", contracts.HarnessCommandCode, "abc", []string{"commandcode", "--resume", "abc"}, true},
 		{"no session yet", contracts.HarnessClaude, "", nil, false},
 		{"shell metacharacters", contracts.HarnessClaude, "x; rm -rf ~", nil, false},
 	}

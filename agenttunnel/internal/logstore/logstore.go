@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -127,6 +128,16 @@ func (s *Store) AgentEntries(thread contracts.ThreadID, agent contracts.AgentID)
 		}
 	}
 	return out
+}
+
+// AllAgentEntries returns every line a thread's agent has logged, past the
+// buffer's bound, for writing the thread out as a harness session.
+func (s *Store) AllAgentEntries(thread contracts.ThreadID, agent contracts.AgentID) []contracts.LogEntry {
+	all, err := s.readFile(thread)
+	if err != nil {
+		return s.AgentEntries(thread, agent)
+	}
+	return slices.DeleteFunc(all, func(e contracts.LogEntry) bool { return e.AgentID != agent })
 }
 
 // readFile reads a thread's persisted JSONL log.

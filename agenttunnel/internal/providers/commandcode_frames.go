@@ -23,9 +23,23 @@ func (CommandCodeTranslator) Translate(line string) []Event {
 	switch firstString(raw, "type") {
 	case "event":
 		ev, _ := raw["event"].(map[string]any)
+		// Named at the start too, so a stopped run still leaves its session.
+		if firstString(ev, "type") == "run_start" {
+			if id := firstString(ev, "sessionId"); id != "" {
+				return []Event{{HarnessSession: id}}
+			}
+		}
 		return commandCodeToolEvent(ev)
 	case "result":
-		return commandCodeResult(raw)
+		out := commandCodeResult(raw)
+		// The result frame names the session the next turn resumes.
+		if id := firstString(raw, "sessionId"); id != "" {
+			if len(out) == 0 {
+				out = []Event{{}}
+			}
+			out[0].HarnessSession = id
+		}
+		return out
 	}
 	return JSONLineTranslator{}.Translate(line)
 }

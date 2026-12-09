@@ -75,7 +75,7 @@ func sessionOf(a contracts.Agent) *contracts.AgentSession {
 	if a.HarnessSession == "" {
 		return nil
 	}
-	return &contracts.AgentSession{ID: a.HarnessSession, Harness: a.SessionHarness, Model: a.SessionModel, StaticHash: a.SessionStaticHash}
+	return &contracts.AgentSession{ID: a.HarnessSession, Harness: a.SessionHarness, Model: a.SessionModel, StaticHash: a.SessionStaticHash, Covers: a.SessionCovers}
 }
 
 // captureSession is the one place a run's harness session is recorded. It
@@ -88,16 +88,22 @@ func (r *Runner) captureSession(ctx context.Context, threadID contracts.ThreadID
 		return
 	}
 	*last = key
+	r.observeSession(ctx, threadID, agent, contracts.AgentSession{ID: ev.HarnessSession, Harness: spec.Harness, Model: spec.Model, StaticHash: fp})
+}
+
+// observeSession records an agent's harness session on the thread.
+func (r *Runner) observeSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, s contracts.AgentSession) {
 	_ = r.engine.Dispatch(ctx, contracts.Command{
 		ID:       r.nextID(),
 		Type:     contracts.CmdAgentSessionObserve,
 		ThreadID: threadID,
 		SessionObserved: &contracts.AgentSessionObserved{
 			AgentID:    agent,
-			Session:    ev.HarnessSession,
-			Harness:    spec.Harness,
-			Model:      spec.Model,
-			StaticHash: fp,
+			Session:    s.ID,
+			Harness:    s.Harness,
+			Model:      s.Model,
+			StaticHash: s.StaticHash,
+			Covers:     s.Covers,
 		},
 	})
 }

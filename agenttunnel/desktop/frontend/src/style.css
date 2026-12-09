@@ -2141,6 +2141,21 @@ body.is-resizing * {
   background: var(--panel-2);
   border-color: var(--border);
 }
+/* The composer's harness switch reads like its neighbouring buttons, and opens
+   upward: it sits at the bottom of the window. */
+.composer-harness .dd-trigger {
+  background: transparent;
+  border-color: transparent;
+  color: var(--faint);
+  font: 11px/1 var(--mono);
+  padding: 4px 7px;
+  gap: 5px;
+}
+.composer-harness .dd-pop {
+  top: auto;
+  bottom: calc(100% + 5px);
+  min-width: 180px;
+}
 
 /* Pre-run setup: the same settings, full width above the composer. Rows keep
  * the aside's grid so the two surfaces read the same. */

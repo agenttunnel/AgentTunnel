@@ -84,7 +84,7 @@ func TestGeneralThreadAgentsGetRulesProjectsAndThreads(t *testing.T) {
 	}
 
 	// Solo session.
-	if _, err := r.runSoloPass(ctx, "g1", "agent-solo", contracts.LeadRuntime{Harness: contracts.HarnessOpenCode}, "SOLO", nil, 0); err != nil {
+	if _, err := r.runSoloPass(ctx, "g1", "agent-solo", contracts.LeadRuntime{Harness: contracts.HarnessOpenCode}, "SOLO", nil, 0, new(sessionRun)); err != nil {
 		t.Fatalf("solo pass: %v", err)
 	}
 	solo := (*specs)[len(*specs)-1]

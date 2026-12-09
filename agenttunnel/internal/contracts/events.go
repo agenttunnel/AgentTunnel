@@ -653,6 +653,9 @@ type AgentSessionObserved struct {
 	Harness    Harness `json:"harness,omitempty"`
 	Model      string  `json:"model,omitempty"`
 	StaticHash string  `json:"staticHash,omitempty"`
+	// Covers is the id of the last thread message the session holds. Empty
+	// while a run is in progress, or when it is not known.
+	Covers string `json:"covers,omitempty"`
 }
 
 func (AgentSessionObserved) eventType() EventType { return EvtAgentSessionObserved }

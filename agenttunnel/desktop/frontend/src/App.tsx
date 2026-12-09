@@ -3743,6 +3743,15 @@ export default function App() {
   const voiceStop = useLatestCallback(() => voice.stop());
   const voiceCancel = useLatestCallback(() => voice.cancel());
   const composerToggleModels = useLatestCallback(() => toggleModels());
+  const composerHarness = (thread?.id === activeId && thread?.soloRuntime?.harness) || "";
+  const composerHarnessOptions = useMemo(
+    () => harnessOptionsFor(composerHarness),
+    [harnessOptionsFor, composerHarness],
+  );
+  // The model belongs to the old harness, so a switch starts on the default.
+  const composerSwitchHarness = useLatestCallback((harness: string) => {
+    if (harness !== composerHarness) void setSolo({ harness });
+  });
   const composerSend = useLatestCallback(() => {
     send();
   });
@@ -5351,6 +5360,9 @@ export default function App() {
               projectPath={selectedProject?.path ?? null}
               modelsOpen={modelsOpen}
               onToggleModels={composerToggleModels}
+              soloHarness={composerHarness}
+              harnessOptions={composerHarnessOptions}
+              onSwitchHarness={composerSwitchHarness}
               onSend={composerSend}
               onError={composerError}
               slashCommands={composerSlashCommands}

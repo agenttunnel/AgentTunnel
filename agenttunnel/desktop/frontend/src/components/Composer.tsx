@@ -10,6 +10,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from "react";
+import { Dropdown, type DropdownOption } from "./Dropdown";
 import { uploadImage, type Conn, type Rpc } from "../lib/rpc";
 import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { useRotatingPlaceholder } from "../lib/placeholder";
@@ -76,6 +77,11 @@ export type ComposerProps = {
   projectPath: string | null;
   modelsOpen: boolean;
   onToggleModels: () => void;
+  /** The solo agent's harness; empty on threads without one. */
+  soloHarness: string;
+  /** Memoized by App, like the callbacks below. */
+  harnessOptions: DropdownOption[];
+  onSwitchHarness: (harness: string) => void;
   // The callbacks below must be stable: the composer is memoized so streamed
   // thread updates do not re-render it.
   onSend: () => void;
@@ -116,6 +122,9 @@ export const Composer = memo(function Composer({
   projectPath,
   modelsOpen,
   onToggleModels,
+  soloHarness,
+  harnessOptions,
+  onSwitchHarness,
   onSend: send,
   onError: setError,
   slashCommands,
@@ -655,6 +664,14 @@ export const Composer = memo(function Composer({
           </svg>
           Model config
         </button>
+        {soloHarness && (
+          <div
+            className="composer-harness"
+            title="Switch harness. The next turn continues this conversation on it."
+          >
+            <Dropdown value={soloHarness} options={harnessOptions} onChange={onSwitchHarness} />
+          </div>
+        )}
         {imageCount >= MAX_TURN_IMAGES - 2 && (
           <span className={`composer-limit${imageCount >= MAX_TURN_IMAGES ? " full" : ""}`}>
             {imageCount}/{MAX_TURN_IMAGES} images

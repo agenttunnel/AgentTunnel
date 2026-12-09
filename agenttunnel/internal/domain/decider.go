@@ -1017,7 +1017,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Every frame of a run repeats its session. Only a new session, or the
 		// same one under a new harness, model or static prompt, is an event.
-		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash {
+		if obs.Session == "" || a.HarnessSession == obs.Session && a.SessionHarness == obs.Harness && a.SessionModel == obs.Model && a.SessionStaticHash == obs.StaticHash && a.SessionCovers == obs.Covers {
 			return nil, nil
 		}
 		return []contracts.EventPayload{obs}, nil

@@ -170,6 +170,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Roles:     opts.Roles,
 		Logs:      logs,
 		Notebooks: notebooks,
+		ImagePath: attachStore.Path,
 		Ledger:    ledger,
 		Mailbox:   mailbox,
 		Inherited: inherited,
