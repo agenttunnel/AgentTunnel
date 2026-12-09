@@ -10,6 +10,15 @@ import { type Dir, type HistoryEntry, type Stacks, forgetThread, pushEntry, shif
 
 export type { HistoryEntry } from "./historyStack";
 
+/** A reversible change made in another window (the Overlay palette). Its undo and
+ * redo are plain RPC calls, so the main window replays them on its own connection. */
+export type HistoryChange = {
+  label: string;
+  threadId: string;
+  undo: { method: string; params: Record<string, unknown> };
+  redo: { method: string; params: Record<string, unknown> };
+};
+
 export function useHistory({ onError, onApplied }: { onError: (message: string) => void; onApplied: () => void }) {
   const [stacks, setStacks] = useState<Stacks>({ undo: [], redo: [] });
   const ref = useRef(stacks);
