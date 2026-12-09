@@ -35,7 +35,7 @@ import {
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup } from "./components/ThreadSetup";
+import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
 import { ThreadWizard } from "./components/ThreadWizard";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -51,6 +51,7 @@ import { PeerChat } from "./components/PeerChat";
 import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
+import { groupBoard } from "./lib/board";
 import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
@@ -72,6 +73,7 @@ import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
+import { FluidUIContext } from "./components/FluidFrame";
 import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
 import { docPathFromHref } from "./lib/markdownLinks";
 import {
@@ -101,7 +103,7 @@ import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
 import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
-import { loadVimKeys, saveVimKeys, useVimKeys } from "./lib/vimKeys";
+import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
@@ -111,14 +113,15 @@ import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } 
 import { useHistory } from "./lib/history";
 import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
+import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { getPref, setPref } from "./lib/prefs";
+import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
-import { applyTheme, loadTheme } from "./lib/themes";
+import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
   ASIDE_META,
   buildCommands,
@@ -152,6 +155,7 @@ import {
   type MessageImageConn,
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
+import { ReviewOrigin } from "./components/ReviewOrigin";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
 import { DesignBoard } from "./components/DesignBoard";
@@ -183,11 +187,13 @@ import {
   fillSettingsForm,
   flashSaved,
   setModelsNotice,
+  settingsFieldFocused,
 } from "./components/SettingsSheet";
 import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
 import { appendLive, dropSnapshotOverlap, resetLive, type ReplySource } from "./lib/liveLog";
 import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } from "./lib/threadFold";
+import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
 import { useDialogFocus } from "./lib/dialogFocus";
 
@@ -267,6 +273,12 @@ export type ThreadState = {
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
   reviewUrl?: string;
+  /** The fixes a review handed off, oldest first: which findings went to which thread. */
+  reviewFixes?: ReviewFixLink[] | null;
+  /** The first review of a multi-request batch; absent for a single review. */
+  reviewBatch?: string;
+  /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
+  reviewAgents?: number;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
   pipelineFrom?: string;
   messages: Message[] | null;
@@ -286,15 +298,25 @@ export type ThreadState = {
   reviewThreads?: ReviewThread[] | null;
   /** Who started this thread; absent on daemons that predate it means user. */
   owner?: "user" | "orchestrator";
+  /** A General thread: no project, no worktree. Absent means it has a project. */
+  general?: boolean;
   /** Agent questions for the human, oldest first. Pending ones await an answer. */
   questions?: AgentQuestion[] | null;
   /** The agreed task list, in the order the leads added it. */
   tasks?: TaskItem[] | null;
 };
+/** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
+export type ReviewFixKind = "subthread" | "thread" | "build";
+export type ReviewFindingRef = { key: string; title: string };
+/** One fix a review handed off, recorded by the daemon on the review thread. */
+export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
+
 export type ThreadSummary = {
   id: string;
   title: string;
   projectId?: string;
+  /** A General thread: no project, no worktree. Absent means it has a project. */
+  general?: boolean;
   /** The first human message, truncated by the daemon for list search. */
   firstPrompt?: string;
   /** Set on a subthread: the thread that started it. */
@@ -324,6 +346,10 @@ export type ThreadSummary = {
   pendingQuestions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
+  /** The pull or merge request a review opened on. */
+  reviewUrl?: string;
+  /** The first review of a multi-request batch; the strip lists its members. */
+  reviewBatch?: string;
   /** A draft has not had its first turn yet. */
   draft?: boolean;
   /** The GitLab issue the thread was started from, if any. */
@@ -340,6 +366,8 @@ export type ThreadSummary = {
   triggeredFrom?: string[];
   /** The thread that relaunched this one, when another thread controls it. */
   controlledBy?: string;
+  /** The reviews that handed this thread findings to fix, with those findings. */
+  fixOf?: { reviewId: string; findings: ReviewFindingRef[] }[];
 };
 
 export type Project = { id: string; name: string; path: string; threads: number };
@@ -382,7 +410,18 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
+export type AutopilotModelView = { harness: string; model?: string; note?: string };
+/** The experimental Autopilot's setup. */
+export type AutopilotView = {
+  mode: "off" | "shadow" | "on";
+  endpoint: string;
+  decisionModel: string;
+  rules: string;
+  models: AutopilotModelView[];
+};
 export type SettingsView = {
+  /** Absent on a daemon that predates Autopilot. */
+  autopilot?: AutopilotView;
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */
@@ -390,11 +429,15 @@ export type SettingsView = {
   /** Union across harnesses, kept for older readers. Do not send it back. */
   approvedModels: string[] | null;
   experimentalRoles: boolean;
+  /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
+  fluidUI?: boolean;
   roles: RoleConfigView[];
   /** Master orchestrator override; empty fields inherit the Orchestrator role. */
   lead?: LeadRuntimeView;
   configPath: string;
   staleAfterMinutes?: number;
+  /** The user's standing rules for review mode, sent to every reviewer pass. */
+  reviewRules?: string;
 };
 export type DependencyStatus = "ok" | "outdated" | "missing";
 export type DependencyView = {
@@ -571,10 +614,6 @@ const WORKTREE_SCAN_KEY = "at.worktreeScan";
  * any agent existed). */
 const DETACHED_START_GRACE_MS = 60_000;
 /** Playful verbs for the setup view's Start button. */
-/** The first message of a PR interview: the daemon reads the branch, and the
- * agent ingests it and writes the summary and diagrams. */
-const INTERVIEW_OPENER = "Take in this PR, then walk me through it.";
-
 const START_VERBS = [
   "Brewing",
   "Noodling",
@@ -977,14 +1016,18 @@ export default function App() {
     candidates: WorktreeRow[];
     dirtyCount: number;
   } | null>(null);
-  const [pruneBusy, setPruneBusy] = useState(false);
-  const [pruneError, setPruneError] = useState<string | null>(null);
   const scanningWorktrees = useRef(false);
+  // Checkouts a background prune is removing now, so a second click does not
+  // aim at paths already on their way out.
+  const pruningPaths = useRef(new Set<string>());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
-  // store; the settings sheet changes it.
-  useEffect(() => applyTheme(loadTheme()), []);
+  // store; the settings sheet changes it, and another client's change repaints here.
+  useEffect(() => {
+    paintTheme(loadTheme());
+  }, []);
+  useEffect(() => onRemoteTheme(paintTheme), []);
   // A short tour opens on its own only until it has been seen once; /help
   // opens the full how-to sheet.
   const [tourOpen, setTourOpen] = useState(showCheatSheetOnLaunch);
@@ -992,6 +1035,7 @@ export default function App() {
   const helpOpen = cheatSheetOpen || tourOpen;
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
+  useEffect(() => onVimKeysChanged(setVimKeys), []);
   useVimKeys(vimKeys);
   const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -1074,7 +1118,9 @@ export default function App() {
   useEffect(() => {
     const el = streamRef.current;
     if (!el) return;
-    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    // A thread with no turns yet shows its setup from the top, not the bottom.
+    const hasTurns = (thread?.messages?.length ?? 0) > 0 || (thread?.questions?.length ?? 0) > 0;
+    if (pinnedRef.current) el.scrollTop = hasTurns ? el.scrollHeight : 0;
     setAtBottom(pinnedRef.current);
   }, [
     activeId,
@@ -1615,25 +1661,34 @@ export default function App() {
     if (failure) setWorktreesError(failure);
   };
 
-  /** Removes every merged, clean checkout in one pass, then reloads each
-   * affected project once. Dirty worktrees never reach here: they need the
-   * per-card discard confirmation, and the daemon refuses them unforced. */
-  const pruneMergedWorktrees = async (targets: { projectId: string; path: string }[]) => {
+  /** Removes merged, clean checkouts in the background. The caller does not
+   * wait: removals run one at a time, then each affected project reloads once.
+   * A failure (usually a running turn in that checkout) lands on the worktrees
+   * error line. Dirty worktrees never reach here: they need the per-card discard
+   * confirmation, and the daemon refuses them unforced. */
+  const pruneMergedWorktrees = (targets: { projectId: string; path: string }[]) => {
     const rpc = rpcRef.current;
-    if (!rpc || targets.length === 0) return { failure: null, failed: [] as string[] };
-    let failure: string | null = null;
-    const failed: string[] = [];
-    for (const target of targets) {
+    const fresh = targets.filter((t) => !pruningPaths.current.has(t.path));
+    if (!rpc || fresh.length === 0) return;
+    for (const t of fresh) pruningPaths.current.add(t.path);
+    void (async () => {
+      let failure: string | null = null;
       try {
-        await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
-      } catch (e) {
-        failed.push(target.path);
-        if (!failure) failure = e instanceof Error ? e.message : String(e);
+        for (const target of fresh) {
+          try {
+            await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
+          } catch (e) {
+            if (!failure) failure = e instanceof Error ? e.message : String(e);
+          } finally {
+            pruningPaths.current.delete(target.path);
+          }
+        }
+        await loadWorktrees([...new Set(fresh.map((t) => t.projectId))]);
+        if (failure) setWorktreesError(failure);
+      } catch {
+        // loadWorktrees reports its own failures; the next refresh shows the state.
       }
-    }
-    await loadWorktrees([...new Set(targets.map((t) => t.projectId))]);
-    if (failure) setWorktreesError(failure);
-    return { failure, failed };
+    })();
   };
 
   /** The once-a-day background pass behind the prune prompt. It reads every
@@ -1678,7 +1733,6 @@ export default function App() {
       const dirtyCount = rows.filter((r) => r.tone === "merged-dirty").length;
       saveWorktreeScanAt(Date.now());
       if (candidates.length > 0) {
-        setPruneError(null);
         setPrunePrompt({ candidates, dirtyCount });
       }
     } catch {
@@ -1689,31 +1743,15 @@ export default function App() {
     }
   }, [projects, loadWorktrees]);
 
-  const pruneFromPrompt = async () => {
+  const pruneFromPrompt = () => {
     if (!prunePrompt) return;
-    setPruneBusy(true);
-    setPruneError(null);
-    try {
-      const { failure, failed } = await pruneMergedWorktrees(
-        prunePrompt.candidates.map(({ project, worktree }) => ({
-          projectId: project.id,
-          path: worktree.path,
-        })),
-      );
-      if (failure) {
-        // Keep the ones that survived so a retry does not aim at paths already
-        // gone. The message is usually a running turn in that checkout.
-        const kept = new Set(failed);
-        setPrunePrompt((prev) =>
-          prev ? { ...prev, candidates: prev.candidates.filter((c) => kept.has(c.worktree.path)) } : prev,
-        );
-        setPruneError(failure);
-      } else {
-        setPrunePrompt(null);
-      }
-    } finally {
-      setPruneBusy(false);
-    }
+    pruneMergedWorktrees(
+      prunePrompt.candidates.map(({ project, worktree }) => ({
+        projectId: project.id,
+        path: worktree.path,
+      })),
+    );
+    setPrunePrompt(null);
   };
 
   const openWorktreeThread = (projectId: string, threadId: string) => {
@@ -1792,6 +1830,7 @@ export default function App() {
   const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
     history.record({
       label,
+      threadIds: [threadId],
       undo: () => callDaemon(method, { threadId, ...before }),
       redo: () => callDaemon(method, { threadId, ...after }),
     });
@@ -1812,7 +1851,7 @@ export default function App() {
     const renamed = renameTarget;
     const from = renamed.title;
     const renameTo = (name: string) => () => callDaemon("thread.rename", { threadId: renamed.id, title: name });
-    history.record({ label: "rename", undo: renameTo(from), redo: renameTo(title) });
+    history.record({ label: "rename", threadIds: [renamed.id], undo: renameTo(from), redo: renameTo(title) });
     setRenameTarget(null);
     await reloadThreads();
     if (activeId === renamed.id) refresh(activeId).catch(() => undefined);
@@ -1843,6 +1882,7 @@ export default function App() {
       const n = changed.length === 1 ? "thread" : `${changed.length} threads`;
       history.record({
         label: `${archived ? "archive" : "restore"} ${n}`,
+        threadIds: changed,
         undo: async () => {
           for (const threadId of changed) {
             await callDaemon("thread.setArchived", { threadId, enabled: wasArchived.get(threadId) ?? false });
@@ -1865,6 +1905,7 @@ export default function App() {
       for (const threadId of ids) {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
+        history.forget(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1886,6 +1927,7 @@ export default function App() {
       return;
     }
     const deleted = deleteTarget;
+    history.forget(deleted.id);
     setDeleteTarget(null);
     await reloadThreads();
     // Deleting the open thread closes back to the thread list.
@@ -1908,7 +1950,7 @@ export default function App() {
   const cleanupAllProjectThreads = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !projectId) return;
-    const ids = threads.filter((t) => t.projectId === projectId).map((t) => t.id);
+    const ids = threads.filter((t) => placeOf(t) === projectId).map((t) => t.id);
     if (ids.length === 0) {
       setCleanupConfirm(false);
       return;
@@ -1921,6 +1963,7 @@ export default function App() {
       try {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
+        history.forget(threadId);
       } catch (e) {
         failures++;
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
@@ -2043,6 +2086,18 @@ export default function App() {
       });
       // Any thread's durable event may change its list row; this replaces polling.
       rpc.onNotification(({ method, params }) => {
+        // Settings are shared by every client of this daemon: a change made in
+        // another window (desktop or web) lands here.
+        if (method === "settings.changed") {
+          const s = params as SettingsView;
+          setSettings(s);
+          if (!settingsFieldFocused()) fillSettingsForm(s);
+          return;
+        }
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
         if (method !== "thread.changed") return;
         const type = (params as { type?: string } | null)?.type ?? "";
         if (changesThreadList(type)) scheduleBoardReloadRef.current();
@@ -2103,7 +2158,7 @@ export default function App() {
         } else if (conn.launchThread) {
           // `agenttunnel open <thread>` booted the app: select that thread in its project.
           const target = list.find((t) => t.id === conn.launchThread);
-          const pid = target?.projectId;
+          const pid = target ? placeOf(target) : undefined;
           if (!target || !pid) throw new Error(`thread ${conn.launchThread} is not listed`);
           setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
           setProjectId(pid);
@@ -2115,16 +2170,15 @@ export default function App() {
       }
       // Another `agenttunnel <dir>` invocation while this window runs: the
       // launcher forwarded the thread here.
-      rpc.onAppOpen(({ threadId, projectId: openedProjectId, command }) => {
+      rpc.onAppOpen(({ threadId, projectId: openedProjectId, general, command }) => {
         // The launcher's slash commands for this window (/review, /split …)
         // run once the named thread is the active one.
         if (command) setAppCommand({ threadId, text: command });
-        if (openedProjectId) {
-          setOpenProjectIds((prev) =>
-            prev.includes(openedProjectId) ? prev : [...prev, openedProjectId],
-          );
-          setProjectId(openedProjectId);
-          if (threadId) lastThreadByProject.current[openedProjectId] = threadId;
+        const place = general ? GENERAL_ID : openedProjectId;
+        if (place) {
+          setOpenProjectIds((prev) => (prev.includes(place) ? prev : [...prev, place]));
+          setProjectId(place);
+          if (threadId) lastThreadByProject.current[place] = threadId;
         }
         if (threadId) {
           setActiveId(threadId);
@@ -2352,7 +2406,7 @@ export default function App() {
   useEffect(() => {
     if (projects.length === 0) return;
     setOpenProjectIds((prev) => {
-      const next = prev.filter((id) => projects.some((p) => p.id === id));
+      const next = prev.filter((id) => id === GENERAL_ID || projects.some((p) => p.id === id));
       return next.length === prev.length ? prev : next;
     });
   }, [projects]);
@@ -2479,6 +2533,11 @@ export default function App() {
   );
   const pendingComments = useMemo(() => comments.filter((c) => !c.submitted), [comments]);
   const running = useMemo(() => agents.filter((a) => a.status === "running"), [agents]);
+  const boardColumns = useMemo(() => groupBoard(agents, thread?.tasks), [agents, thread?.tasks]);
+  const boardCount = useMemo(
+    () => Object.values(boardColumns).reduce((sum, cards) => sum + cards.length, 0),
+    [boardColumns],
+  );
   // The reply a running lead is writing, shown in the transcript where the
   // final message lands. The final message replaces it the moment it folds in.
   const replyLeads = running.filter((a) => !a.parentAgentId).map((a) => a.id).join("\u001f");
@@ -2567,6 +2626,11 @@ export default function App() {
   /** The active thread's list row, where waiting/controlledBy announce
    * themselves; null while the list has not loaded it yet. */
   const activeSummary = activeId ? threads.find((t) => t.id === activeId) ?? null : null;
+  // A General thread has no worktree, so its Review tab is hidden; a tab left on
+  // review from the previous thread would otherwise strand the user on nothing.
+  useEffect(() => {
+    if (activeSummary?.general && tab === "review") setTab("chat");
+  }, [activeSummary?.general, tab]);
   /** The environment's other top-level threads this thread may wait on. */
   const scheduleCandidates = useMemo(
     () => threads.filter((t) => t.id !== activeId && !t.parentThreadId && !t.archived),
@@ -2578,7 +2642,8 @@ export default function App() {
     (id: string) => threads.find((t) => t.id === id)?.title ?? id,
     [threads],
   );
-  const selectedProject = projects.find((p) => p.id === projectId) ?? null;
+  const allProjects = useMemo<Project[]>(() => [GENERAL_PROJECT, ...projects], [projects]);
+  const selectedProject = allProjects.find((p) => p.id === projectId) ?? null;
 
   // The board is an alternative to the card list, not a replacement: the choice
   // is remembered, and both views read the same thread list.
@@ -2602,12 +2667,15 @@ export default function App() {
   // Description saves still in flight, by thread: a start waits for them so the
   // first prompt is built from the saved text.
   const describePending = useRef(new Map<string, Promise<unknown>>());
+  // The last description the daemon holds for each draft, so a save can record what it replaced.
+  const draftDescriptions = useRef(new Map<string, string>());
   const openDraftEditor = useCallback(
     async (id: string) => {
       const rpc = rpcRef.current;
       if (!rpc) return;
       try {
         const st = await rpc.call<{ description?: string }>("thread.get", { threadId: id });
+        draftDescriptions.current.set(id, st.description ?? "");
         setDraftEdit({ id, description: st.description ?? "" });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), null);
@@ -2650,6 +2718,18 @@ export default function App() {
     if (!rpc) return;
     const saved = rpc
       .call("thread.describe", { threadId: id, description })
+      .then(() => {
+        const prev = draftDescriptions.current.get(id) ?? "";
+        draftDescriptions.current.set(id, description);
+        if (prev !== description) {
+          history.record({
+            label: "description",
+            threadIds: [id],
+            undo: () => callDaemon("thread.describe", { threadId: id, description: prev }),
+            redo: () => callDaemon("thread.describe", { threadId: id, description }),
+          });
+        }
+      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
     describePending.current.set(id, saved);
     saved.finally(() => {
@@ -2666,6 +2746,7 @@ export default function App() {
         if (from && from !== title) {
           history.record({
             label: "rename",
+            threadIds: [id],
             undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
             redo: () => callDaemon("thread.rename", { threadId: id, title }),
           });
@@ -2679,7 +2760,7 @@ export default function App() {
     if (!rpc || !projectId) return;
     try {
       const created = await rpc.call<{ threadId: string }>("thread.create", {
-        projectId,
+        ...createParams(projectId),
         draft: true,
       });
       await reloadBoardThreads();
@@ -2697,7 +2778,7 @@ export default function App() {
   const [issuesPending, setIssuesPending] = useState<string[]>([]);
   const loadIssues = useCallback(() => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc || !projectId || projectId === GENERAL_ID) return;
     const pid = projectId;
     setIssuesLoading(true);
     rpc
@@ -2720,7 +2801,7 @@ export default function App() {
   const boardIssueList = useMemo<BoardIssues | null>(() => {
     if (!boardIssues || boardIssues.projectId !== projectId) return null;
     const taken = new Set<string>(issuesPending);
-    for (const t of threads) if (t.projectId === projectId && t.issue) taken.add(t.issue.url);
+    for (const t of threads) if (placeOf(t) === projectId && t.issue) taken.add(t.issue.url);
     return { ...boardIssues, issues: boardIssues.issues.filter((i) => !taken.has(i.webUrl)) };
   }, [boardIssues, issuesPending, threads, projectId]);
   const dropIssue = (issue: BoardIssue) => {
@@ -2749,7 +2830,7 @@ export default function App() {
   const boardPRIds = useMemo(
     () =>
       threads
-        .filter((t) => t.projectId === projectId && t.worktree)
+        .filter((t) => placeOf(t) === projectId && t.worktree)
         .map((t) => t.id)
         .join(","),
     [threads, projectId],
@@ -2814,14 +2895,15 @@ export default function App() {
   const openProjects = useMemo(
     () =>
       openProjectIds
-        .map((id) => projects.find((p) => p.id === id))
+        .map((id) => allProjects.find((p) => p.id === id))
         .filter((p): p is Project => !!p),
-    [openProjectIds, projects],
+    [openProjectIds, allProjects],
   );
   const runningByProject = useMemo(() => {
     const map: Record<string, number> = {};
     for (const t of threads) {
-      if (t.projectId && t.runningAgents) map[t.projectId] = (map[t.projectId] ?? 0) + t.runningAgents;
+      const place = placeOf(t);
+      if (place && t.runningAgents) map[place] = (map[place] ?? 0) + t.runningAgents;
     }
     return map;
   }, [threads]);
@@ -2857,28 +2939,54 @@ export default function App() {
     [harnesses],
   );
 
-  const newThread = async () => {
+  /** Starts a thread in any project and opens it there (the all-threads view
+   * can pick a project other than the open one). */
+  const startThreadIn = async (pid: string) => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
     // the first prompt, then again once that turn completes.
-    const created = await rpc.call<{ threadId: string }>("thread.create", { projectId });
+    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
-    selectThread(created.threadId);
+    if (pid === projectId) selectThread(created.threadId);
+    else openWorktreeThread(pid, created.threadId);
+  };
+
+  const newThread = async () => {
+    if (!projectId) return;
+    await startThreadIn(projectId);
+  };
+
+  /** Starts a General thread (no project, no worktree) and opens it. */
+  const startGeneralThread = async () => {
+    const rpc = rpcRef.current;
+    if (!rpc) return;
+    try {
+      const created = await rpc.call<{ threadId: string }>("thread.create", createParams(GENERAL_ID));
+      const list = await rpc.call<ThreadSummary[]>("thread.list");
+      setThreads(list);
+      openWorktreeThread(GENERAL_ID, created.threadId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), null);
+    }
   };
 
   const refreshThreadList = useLatestCallback(() => {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at a pull or merge request link: the daemon fetches
-   * its head into a worktree of its own. Throws the daemon's reason on failure. */
-  const openReviewLink = async (url: string) => {
+  /** Points a review thread at one or more pull or merge request links: the
+   * daemon fetches each head into a worktree of its own. A batch starts its
+   * sibling reviews on the opener; this thread's own opener is sent by the
+   * wizard. Throws the daemon's reason on failure. */
+  const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    await rpc.call("review.open", { threadId: activeId, url });
+    if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
+    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
     refresh(activeId).catch(() => undefined);
+    refreshThreadList();
   };
 
   // Stable handles for the memoized thread lists.
@@ -3066,6 +3174,7 @@ export default function App() {
     const name = field === "autoMode" ? "auto mode" : "peer messages";
     history.record({
       label: `${name} ${value ? "on" : "off"}`,
+      threadIds: [threadId],
       undo: () => callDaemon(method, { threadId, enabled: !value }),
       redo: () => callDaemon(method, { threadId, enabled: value }),
     });
@@ -3111,6 +3220,7 @@ export default function App() {
     await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
     history.record({
       label: "schedule",
+      threadIds: [threadId],
       undo: () => callDaemon("thread.unschedule", { threadId }),
       redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
     });
@@ -3127,6 +3237,7 @@ export default function App() {
     if (waiting) {
       history.record({
         label: "cancel schedule",
+        threadIds: [threadId],
         undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
         redo: () => callDaemon("thread.unschedule", { threadId }),
       });
@@ -3213,13 +3324,25 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
-  /** Turns the PR interview on or off. It needs solo mode, and ending solo
-   * mode ends it. */
-  const setInterview = async (enabled: boolean) => {
+  /** Turns the PR interview on or off, and sets how many reviewers read the
+   * change first (omitted keeps the current count). It needs solo mode, and
+   * ending solo mode ends it. */
+  const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const threadId = activeId;
+    const before = thread?.id === threadId ? !!thread.interview : null;
     try {
-      await rpc.call("thread.setInterview", { threadId: activeId, enabled });
+      const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
+      await rpc.call("thread.setInterview", args);
+      if (before !== null) {
+        history.record({
+          label: enabled ? "interview on" : "interview off",
+          threadIds: [threadId],
+          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
+          redo: () => callDaemon("thread.setInterview", args),
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3231,15 +3354,22 @@ export default function App() {
   const setPlan = async (rts: LeadRuntimeView[] | null) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
+    const threadId = activeId;
+    const planParams = (list: LeadRuntimeView[] | null) => ({
+      threadId,
+      runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
+    });
+    const before = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
     try {
-      await rpc.call("thread.setPlan", {
-        threadId: activeId,
-        runtimes: (rts ?? []).map((rt) => ({
-          harness: rt.harness ?? "",
-          model: rt.model ?? "",
-          variant: rt.variant ?? "",
-        })),
-      });
+      await rpc.call("thread.setPlan", planParams(rts));
+      if (before !== null) {
+        history.record({
+          label: rts ? "plan mode" : "plan mode off",
+          threadIds: [threadId],
+          undo: () => callDaemon("thread.setPlan", planParams(before)),
+          redo: () => callDaemon("thread.setPlan", planParams(rts)),
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3485,6 +3615,10 @@ export default function App() {
   const taRef = useRef<HTMLTextAreaElement>(null);
   // Thread whose pre-run setup the user confirmed; the composer stays hidden until then.
   const [setupReadyId, setSetupReadyId] = useState<string | null>(null);
+  // Start hands the user to the composer; the effect runs once it is unhidden.
+  useEffect(() => {
+    if (setupReadyId) taRef.current?.focus();
+  }, [setupReadyId]);
   // One playful verb per thread's setup view, picked when the thread changes.
   const startVerb = useMemo(() => START_VERBS[Math.floor(Math.random() * START_VERBS.length)], [activeId]);
   const pendingCaret = useRef<number | null>(null);
@@ -3534,6 +3668,8 @@ export default function App() {
     pendingCaret.current = text.length;
     taRef.current?.focus();
   });
+  // The empty chat's "Change setup": back to the setup view for this thread.
+  const changeSetup = useLatestCallback(() => setSetupReadyId(null));
   // The Review tab unmounts when left; each thread keeps its place in it.
   const reviewScroll = useScrollMemory(`review:${activeId ?? ""}`);
   const paletteSearchFiles = useLatestCallback(async (query: string): Promise<PaletteItem[]> => {
@@ -3998,8 +4134,8 @@ export default function App() {
             </div>
             <div className="sheet-body">
               <p className="hint">
-                Delete all {threads.filter((t) => t.projectId === projectId).length} thread
-                {threads.filter((t) => t.projectId === projectId).length === 1 ? "" : "s"} in
+                Delete all {threads.filter((t) => placeOf(t) === projectId).length} thread
+                {threads.filter((t) => placeOf(t) === projectId).length === 1 ? "" : "s"} in
                 this project? Threads disappear from the app and cannot be reopened. Running
                 threads may be skipped.
               </p>
@@ -4078,8 +4214,9 @@ export default function App() {
     loadProjects().catch(() => undefined);
     if (activeId) refresh(activeId).catch(() => undefined);
   };
-  const goToThread = (t: { id: string; projectId?: string }) => {
-    if (t.projectId) openWorktreeThread(t.projectId, t.id);
+  const goToThread = (t: { id: string; projectId?: string; general?: boolean }) => {
+    const place = placeOf(t);
+    if (place) openWorktreeThread(place, t.id);
     else selectThread(t.id);
   };
   // Turns that finish or ask while the user is away: title count, dock badge,
@@ -4109,7 +4246,7 @@ export default function App() {
         return true;
       }
       if (route.kind === "project") {
-        if (!projects.some((p) => p.id === route.id)) return false;
+        if (route.id !== GENERAL_ID && !projects.some((p) => p.id === route.id)) return false;
         openProject(route.id);
         setActiveId(null);
         return true;
@@ -4186,7 +4323,7 @@ export default function App() {
       );
       return { left, right, rightTitle: "Composer" };
     }
-    const names = new Map(projects.map((p) => [p.id, p.name]));
+    const names = new Map(allProjects.map((p) => [p.id, p.name]));
     // Every place, wherever the palette opens: the current project's threads
     // lead, and the places opened last lead everything.
     const threadRows: PaletteItem[] = threadItems(
@@ -4196,7 +4333,7 @@ export default function App() {
       goToThread,
     );
     const projectRows: PaletteItem[] = projectItems(
-      projects.filter((p) => p.id !== projectId),
+      allProjects.filter((p) => p.id !== projectId),
       (id) => openProject(id),
     );
     return {
@@ -4232,6 +4369,11 @@ export default function App() {
       threads={threads}
       projects={projects}
       initialThreadId={activeId}
+      currentProjectId={projectId}
+      onNewThread={(pid) => {
+        setSuperViewOpen(false);
+        void startThreadIn(pid);
+      }}
       onOpen={(t) => {
         setSuperViewOpen(false);
         // A row click always clears the unseen badge, even for the thread
@@ -4285,18 +4427,12 @@ export default function App() {
     <PrunePrompt
       candidates={prunePrompt.candidates}
       dirtyCount={prunePrompt.dirtyCount}
-      busy={pruneBusy}
-      error={pruneError}
-      onPrune={() => pruneFromPrompt().catch(() => undefined)}
+      onPrune={pruneFromPrompt}
       onReview={() => {
         setPrunePrompt(null);
-        setPruneError(null);
         showHome("worktrees");
       }}
-      onDismiss={() => {
-        setPrunePrompt(null);
-        setPruneError(null);
-      }}
+      onDismiss={() => setPrunePrompt(null)}
     />
   );
 
@@ -4443,7 +4579,8 @@ export default function App() {
             onOpenThread={(threadId, knownProject) => {
               // A notes thread just started is not in the list yet; its caller
               // knows the project.
-              const project = knownProject ?? threads.find((x) => x.id === threadId)?.projectId;
+              const found = threads.find((x) => x.id === threadId);
+              const project = knownProject ?? (found ? placeOf(found) : undefined);
               if (project) openWorktreeThread(project, threadId);
             }}
           />
@@ -4499,6 +4636,9 @@ export default function App() {
               <button type="button" className="primary first-run-cta" onClick={() => void addProject()}>
                 Open a folder…
               </button>
+              <button type="button" className="first-run-cta" onClick={() => void startGeneralThread()}>
+                Start a General thread
+              </button>
             </div>
           ) : (
           <>
@@ -4520,6 +4660,25 @@ export default function App() {
               <span className="new-card-plus" aria-hidden="true">
                 +
               </span>
+            </div>
+            <div
+              className={`project-card${openProjectIds.includes(GENERAL_ID) ? " is-open" : ""}`}
+              key={GENERAL_ID}
+              {...clickable(() => openProject(GENERAL_ID))}
+            >
+              <div className="pc-name" title="General">
+                {GENERAL_PROJECT.name}
+              </div>
+              <div className="pc-path">Any folder, any project. No worktree.</div>
+              <div className="pc-meta">
+                <span>
+                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length} thread
+                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length === 1 ? "" : "s"}
+                </span>
+                <span className="pc-arrow" aria-hidden="true">
+                  →
+                </span>
+              </div>
             </div>
             {projects.map((p) => (
               <div
@@ -4602,7 +4761,7 @@ export default function App() {
               <button
                 className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
                 onClick={() => setCleanupConfirm(true)}
-                disabled={cleaningThreads || !threads.some((t) => t.projectId === projectId)}
+                disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
                 title="Clean up all threads in this project"
                 aria-label="Clean up all threads"
               >
@@ -4655,7 +4814,8 @@ export default function App() {
   const composerHidden = setupMode;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
-  const lastMsg = lastTurn?.[lastTurn.length - 1];
+  // Autopilot's notes are about the turn, so they are not how it ended.
+  const lastMsg = lastTurn?.filter((m) => m.author !== "autopilot").pop();
   const showNextStep =
     !!activeSummary?.worktree &&
     running.length === 0 &&
@@ -4700,6 +4860,7 @@ export default function App() {
 
   return (
     <DocLinkContext.Provider value={openChatDoc}>
+    <FluidUIContext.Provider value={!!settings?.fluidUI}>
     <div
       className={`app${layout.sidebarOpen ? "" : " sidebar-closed"}${compact ? " compact" : ""}${drawers.className}${soloShell}`}
       ref={shellRef}
@@ -4780,7 +4941,7 @@ export default function App() {
                 Design
               </div>
             )}
-            {(minimal.shows("review") || tab === "review") && (
+            {(minimal.shows("review") || tab === "review") && !activeSummary?.general && (
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
@@ -4840,9 +5001,7 @@ export default function App() {
               title="This thread's tasks and agents"
             >
               Tasks
-              {agents.some((a) => a.role !== "orchestrator") && (
-                <span className="pill">{agents.filter((a) => a.role !== "orchestrator").length}</span>
-              )}
+              {boardCount > 0 && <span className="pill">{boardCount}</span>}
             </div>
             )}
             {docs.open.length > 0 && (
@@ -4974,6 +5133,9 @@ export default function App() {
         </div>
 
         {!reviewMode && pipelineBar}
+        {!reviewMode && activeId && (
+          <ReviewOrigin threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
+        )}
 
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
@@ -5041,7 +5203,7 @@ export default function App() {
                   never shifts the transcript (it overlays, unlike a plain
                   sticky sibling, which would push content down). */}
               <div className="scroll-top-anchor">
-                {atTop && (
+                {atTop && !setupMode && (
                   <button
                     type="button"
                     className="scroll-top"
@@ -5125,20 +5287,23 @@ export default function App() {
                     schedule={scheduleThread}
                     unschedule={unscheduleThread}
                     onStart={() => {
+                      pinnedRef.current = true;
                       setSetupReadyId(activeId);
                       // A PR interview opens by ingesting the PR, before any question.
                       if (activeId && thread.interview) void sendGroup(activeId, INTERVIEW_OPENER);
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
-                    openReview={openReviewLink}
+                    openReview={openReviewLinks}
                   />
                 </div>
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
               {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
                 <EmptyChat
-                  mode={thread.interview ? "interview" : thread.soloRuntime ? "solo" : thread.planRuntimes?.length ? "plan" : "team"}
+                  mode={thread.interview ? "interview" : runMode(thread)}
+                  summary={setupSummary(thread)}
+                  onChangeSetup={changeSetup}
                   onStarter={pickStarter}
                 />
               )}
@@ -5219,7 +5384,7 @@ export default function App() {
                 </div>
               )}
               {error && <div className="empty-state err-text">Something went wrong: {error}</div>}
-              {!atBottom && (
+              {!atBottom && !setupMode && (
                 <button
                   type="button"
                   className="scroll-bottom"
@@ -5320,7 +5485,13 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <div className="board-view">
-            <KanbanBoard agents={agents} roleNames={rolesById} questions={thread?.questions} onOpenAgent={openAgent} />
+            <KanbanBoard
+              agents={agents}
+              columns={boardColumns}
+              roleNames={rolesById}
+              questions={thread?.questions}
+              onOpenAgent={openAgent}
+            />
           </div>
         ) : tab === "doc" ? (
           docs.open.length === 0 ? null : (
@@ -5380,6 +5551,16 @@ export default function App() {
                   schedule={scheduleThread}
                   unschedule={unscheduleThread}
                 />
+                <button
+                  type="button"
+                  className="primary aside-back-chat"
+                  onClick={() => {
+                    setTab("chat");
+                    requestAnimationFrame(() => taRef.current?.focus());
+                  }}
+                >
+                  Back to chat
+                </button>
               </div>
             ) : asideActive === "agents" ? (
               <>
@@ -5611,7 +5792,7 @@ export default function App() {
                 key={activeId ?? ""}
                 rpc={rpcRef.current}
                 threadId={activeId}
-                projectId={projectId}
+                projectId={projectId === GENERAL_ID ? null : projectId}
               />
             </div>
           ) : asideActive === "pr" ? (
@@ -5741,6 +5922,7 @@ export default function App() {
       {tourDialog}
       {helpSheet}
     </div>
+    </FluidUIContext.Provider>
     </DocLinkContext.Provider>
   );
 }

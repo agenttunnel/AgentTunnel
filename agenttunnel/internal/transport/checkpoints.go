@@ -91,6 +91,14 @@ func (c *turnCheckpoint) finish(ctx context.Context) {
 	if err := c.d.engine.Dispatch(cctx, contracts.Command{ID: c.d.nextID(), Type: contracts.CmdCheckpointCapture, ThreadID: c.threadID, Checkpoint: payload}); err != nil {
 		c.d.auditLog("checkpoint.result.failed", map[string]any{"threadId": string(c.threadID), "error": err.Error()})
 	}
+	if c.d.runner != nil && payload.Error == "" && payload.Files > 0 {
+		files, err := c.d.checkpoints.Paths(cctx, c.workdir, c.baseTree, payload.Tree)
+		if err != nil {
+			c.d.auditLog("checkpoint.paths.failed", map[string]any{"threadId": string(c.threadID), "error": err.Error()})
+			return
+		}
+		c.d.runner.AdviseReview(cctx, c.threadID, files, payload.Additions+payload.Deletions)
+	}
 }
 
 // result snapshots the worktree and reduces it to the event payload. A failed

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import type {
   HarnessInfo,
   LeadRuntimeView,
@@ -7,6 +7,7 @@ import type {
   ThreadState,
   ThreadSummary,
 } from "../App";
+import { LEADS_HINT, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
@@ -29,7 +30,7 @@ export type ThreadSetupProps = {
   /** Discovered models per harness, for the per-thread auto-mode picker. */
   harnessInfo: HarnessInfo;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
-  persistRole: (row: RoleConfigView) => Promise<void>;
+  persistRole: (row: RoleConfigView, prev?: RoleConfigView) => Promise<void>;
   refreshModels: (harness: string) => Promise<void>;
   addModel: (harness: string, model: string) => Promise<void>;
   modelOptions: (harness: string, current: string) => DropdownOption[];
@@ -59,54 +60,89 @@ const STATUS_PERIOD_OPTIONS: DropdownOption[] = [
   { value: "600", label: "Every 10 minutes" },
 ];
 
-/** Solo, plan and design all run without an orchestrator team, so the team
- * controls park while any of them is on. */
-function parkedBy(thread: ThreadState | null): "solo" | "plan" | "design" | null {
+/** How a thread runs. Solo, plan and design each run without an orchestrator
+ * team, and the decider keeps them exclusive, so one value covers the thread. */
+export type RunMode = "team" | "solo" | "plan" | "design";
+
+export function runMode(thread: ThreadState | null): RunMode {
   if (thread?.soloRuntime) return "solo";
   if (thread?.planRuntimes?.length) return "plan";
   if (thread?.designRuntime) return "design";
-  return null;
+  return "team";
 }
 
 function leadCount(thread: ThreadState | null): number {
   return thread?.leads && thread.leads > 0 ? thread.leads : 1;
 }
 
-/** The enabled-role chips above the role table; dimmed while solo or plan mode parks them. */
-function ModelSummary({ settings, thread }: { settings: SettingsView; thread: ThreadState | null }) {
-  const soloOn = !!parkedBy(thread);
+function runtimeLabel(rt: LeadRuntimeView | null | undefined): string {
+  return [rt?.harness, rt?.model].filter(Boolean).join(" · ");
+}
+
+/** One line naming how a thread runs, for the setup footer and the empty chat. */
+export function setupSummary(thread: ThreadState | null): string {
+  if (!thread) return "";
+  if (thread.interview) return `PR review · ${runtimeLabel(thread.soloRuntime)}`;
+  switch (runMode(thread)) {
+    case "solo":
+      return `Solo · ${runtimeLabel(thread.soloRuntime)}`;
+    case "plan": {
+      const n = thread.planRuntimes?.length ?? 0;
+      return `Plan · ${n} ${n === 1 ? "planner" : "planners"}`;
+    }
+    case "design":
+      return `Design · ${runtimeLabel(thread.designRuntime)}`;
+    default:
+      return thread.autoMode ? "Multi-model · auto" : "Multi-model";
+  }
+}
+
+export type ModeCard = { id: string; title: string; sub: string; disabled?: boolean };
+
+/** A row of large, mutually exclusive choices. Picking the selected card does nothing. */
+export function ModeCards({
+  label,
+  cards,
+  value,
+  onPick,
+}: {
+  label: string;
+  cards: ModeCard[];
+  value: string;
+  onPick: (id: string) => void;
+}) {
   return (
-    <div className="model-summary" style={soloOn ? { opacity: 0.45 } : undefined}>
-      {thread?.autoMode && <span className="ms-auto">auto</span>}
-      {settings.roles
-        .filter((r) => r.enabled)
-        .map((r) => (
-        <span key={r.id}>
-          {r.name} <b>{r.model || "default"}</b> {r.harness}
-        </span>
+    <div className="setup-mode-cards" role="group" aria-label={label}>
+      {cards.map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          className={`setup-mode-card${c.id === value ? " on" : ""}`}
+          aria-pressed={c.id === value}
+          disabled={c.disabled}
+          onClick={() => c.id !== value && onPick(c.id)}
+        >
+          <span className="setup-mode-title">{c.title}</span>
+          <span className="setup-mode-sub">{c.sub}</span>
+        </button>
       ))}
     </div>
   );
 }
 
-/** Auto mode: the orchestrator picks each task's runtime. Parked while solo or plan. */
+/** Auto mode: the orchestrator picks each task's runtime. Its row spans the setup width. */
 function AutoModeToggle({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "toggle">) {
-  const mode = parkedBy(thread);
-  const soloOn = !!mode;
+  const on = !!thread?.autoMode;
   return (
     <div
-      className={`toggle${thread?.autoMode ? " on" : ""}`}
-      {...switchProps(!!thread?.autoMode, () =>
-        thread && !soloOn && toggle("autoMode", !thread.autoMode),
-      )}
-      aria-disabled={soloOn || undefined}
-      title={
-        soloOn
-          ? `Parked while ${mode} mode is on — there is no orchestrator team`
-          : "Auto mode: the orchestrator picks each task's model and harness"
-      }
+      className={`toggle setup-auto${on ? " on" : ""}`}
+      {...switchProps(on, () => thread && toggle("autoMode", !on))}
     >
-      <span className="sw" /> Auto mode
+      <span className="sw" />
+      <span className="setup-auto-text">
+        <span className="setup-auto-title">Auto mode</span>
+        <span className="setup-auto-sub">The orchestrator picks each task's model and harness.</span>
+      </span>
     </div>
   );
 }
@@ -133,99 +169,108 @@ function AutoModelsPicker({
   );
 }
 
-/** The solo on/off toggle. Turning solo on pins a harness right away: the
- * thread's current solo harness (re-enabling), else the Orchestrator role's,
- * else the first enabled one. With no harness available the toggle stays a
- * no-op instead of sending a would-clear-it-empty string. */
-function SoloModeToggle({
-  settings,
-  thread,
-  setSolo,
+/** The pickers every runtime row needs: harness, model and thinking, plus the
+ * callbacks that discover and add models. */
+export type RuntimePickerProps = Pick<
+  ThreadSetupProps,
+  "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
+> & {
+  disabled?: boolean;
+};
+
+/** One runtime's harness, model and thinking pickers. Every mode's row is this
+ * triple, so solo, plan and design all share it. */
+export function RuntimeRow({
+  label,
+  runtime,
+  setRuntime,
+  disabled,
+  refreshModels,
+  addModel,
+  modelOptions,
   harnessOptionsFor,
-}: Pick<ThreadSetupProps, "settings" | "thread" | "setSolo" | "harnessOptionsFor">) {
-  const soloOn = !!thread?.soloRuntime;
-  const soloHarn = thread?.soloRuntime?.harness ?? "";
-  const orchHarness = settings?.roles.find((r) => r.id === "orchestrator")?.harness ?? "";
-  const firstSoloHarness = soloHarn || orchHarness || harnessOptionsFor("")[0]?.value || "";
+  harnessLabel,
+  inheritedHarness,
+  onRemove,
+}: RuntimePickerProps & {
+  /** The row's name, such as "Solo" or "Designer". */
+  label: string;
+  runtime?: LeadRuntimeView;
+  setRuntime: (rt: LeadRuntimeView) => void;
+  /** Replaces the default harness options, such as the lead's inherit row. */
+  harnessLabel?: (current: string) => DropdownOption[];
+  /** The harness an empty row inherits, used to discover its models; the
+   * lead rows inherit the Orchestrator role. */
+  inheritedHarness?: string;
+  /** Adds a remove button after the pickers; a plan row uses it. */
+  onRemove?: () => void;
+}) {
+  const harness = runtime?.harness ?? "";
+  const effective = harness || inheritedHarness || "";
+  const model = runtime?.model ?? "";
+  const variant = runtime?.variant ?? "";
+  const patch = (next: Partial<LeadRuntimeView>) =>
+    setRuntime({ harness, model, variant, ...next });
   return (
-    <div
-      className={`toggle${soloOn ? " on" : ""}`}
-      {...switchProps(soloOn, () =>
-        thread &&
-        (soloOn
-          ? setSolo(null)
-          : firstSoloHarness && setSolo({ harness: firstSoloHarness })),
+    <div className={`role-edit${onRemove ? " has-remove" : ""}`}>
+      <span className="rn">{label}</span>
+      <Dropdown
+        value={harness}
+        options={harnessLabel ? harnessLabel(harness) : harnessOptionsFor(harness)}
+        disabled={disabled}
+        // A model and a thinking level both belong to one harness.
+        onChange={(v) => setRuntime({ harness: v, model: "", variant: "" })}
+      />
+      <Dropdown
+        value={model}
+        options={modelOptions(effective, model)}
+        searchable
+        placeholder="model (default)"
+        disabled={disabled}
+        onRefresh={() => refreshModels(effective).catch(() => undefined)}
+        addLabel="Add model"
+        onAdd={(m) => {
+          addModel(effective, m)
+            .then(() => patch({ model: m }))
+            .catch(() => undefined);
+        }}
+        onChange={(v) => patch({ model: v })}
+      />
+      <ThinkingPicker
+        harness={effective}
+        value={variant}
+        disabled={disabled}
+        onChange={(v) => patch({ variant: v })}
+      />
+      {onRemove && (
+        <button type="button" className="row-remove" aria-label={`Remove ${label}`} title="Remove" onClick={onRemove}>
+          −
+        </button>
       )}
-      title="Solo mode: one agent on the chosen harness, no orchestrator team"
-    >
-      <span className="sw" /> Solo mode
     </div>
   );
 }
 
-/** One runtime's harness, model and thinking pickers. Solo mode and design
- * mode each show one, so both share it. */
-export type RuntimePickersProps = Pick<
-  ThreadSetupProps,
-  "thread" | "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
-> & {
+/** The setup view's version of RuntimeRow: its per-thread setters are async
+ * RPCs, so they are fired without blocking the picker. */
+export type RuntimePickersProps = RuntimePickerProps & {
   /** The row's name, such as "Solo" or "Designer". */
   label: string;
   runtime?: LeadRuntimeView;
   setRuntime: (rt: LeadRuntimeView) => Promise<void>;
 };
 
-export function RuntimePickers({
-  label,
-  thread,
-  runtime,
-  setRuntime,
-  refreshModels,
-  addModel,
-  modelOptions,
-  harnessOptionsFor,
-}: RuntimePickersProps) {
-  const harness = runtime?.harness ?? "";
-  return (
-    <div className="role-edit">
-      <span className="rn">{label}</span>
-      <Dropdown
-        value={harness}
-        options={harnessOptionsFor(harness)}
-        disabled={!thread}
-        onChange={(v) => setRuntime({ harness: v })}
-      />
-      <Dropdown
-        value={runtime?.model ?? ""}
-        options={modelOptions(harness, runtime?.model ?? "")}
-        searchable
-        placeholder="model (default)"
-        disabled={!thread}
-        onRefresh={() => refreshModels(harness).catch(() => undefined)}
-        addLabel="Add model"
-        onAdd={(m) => {
-          addModel(harness, m)
-            .then(() => setRuntime({ harness, model: m, variant: runtime?.variant ?? "" }))
-            .catch(() => undefined);
-        }}
-        onChange={(v) => setRuntime({ harness, model: v, variant: runtime?.variant ?? "" })}
-      />
-      <ThinkingPicker
-        harness={harness}
-        value={runtime?.variant ?? ""}
-        disabled={!thread}
-        onChange={(v) => setRuntime({ harness, model: runtime?.model ?? "", variant: v })}
-      />
-    </div>
-  );
+export function RuntimePickers({ setRuntime, ...rest }: RuntimePickersProps) {
+  return <RuntimeRow {...rest} setRuntime={(rt) => void setRuntime(rt)} />;
 }
 
 /** The most planners a panel holds; mirrors contracts.MaxPlanners. */
 export const MAX_PLANNERS = 4;
 
 /** The first harness a mode can pin: the thread's current one, else the
- * Orchestrator role's, else the first enabled one. */
-function firstHarness(
+ * Orchestrator role's, else the first enabled one. Shared with the wizard so a
+ * mode switch keeps the harness the user already picked. */
+export function firstHarness(
   current: string,
   settings: SettingsView | null,
   harnessOptionsFor: ThreadSetupProps["harnessOptionsFor"],
@@ -234,49 +279,13 @@ function firstHarness(
   return current || orchHarness || harnessOptionsFor("")[0]?.value || "";
 }
 
-/** The plan on/off toggle. Turning plan on starts a solo plan on one harness;
- * add planners to make it a multi-model plan. */
-function PlanModeToggle({
-  settings,
-  thread,
-  setPlan,
-  harnessOptionsFor,
-}: Pick<ThreadSetupProps, "settings" | "thread" | "setPlan" | "harnessOptionsFor">) {
-  const planOn = !!thread?.planRuntimes?.length;
-  const harness = firstHarness(thread?.soloRuntime?.harness ?? "", settings, harnessOptionsFor);
+/** The harness a thread's solo, plan or design runtime already pinned, if any. */
+export function threadModeHarness(thread: ThreadState | null): string {
   return (
-    <div
-      className={`toggle${planOn ? " on" : ""}`}
-      {...switchProps(planOn, () =>
-        thread && (planOn ? setPlan(null) : harness && setPlan([{ harness }])),
-      )}
-      title="Plan mode: planners read the repo and draft a plan, and change nothing"
-    >
-      <span className="sw" /> Plan mode
-    </div>
-  );
-}
-
-/** The design on/off toggle. Turning design on pins a harness the same way
- * solo mode does; the designer then draws and changes nothing. */
-function DesignModeToggle({
-  settings,
-  thread,
-  setDesign,
-  harnessOptionsFor,
-}: Pick<ThreadSetupProps, "settings" | "thread" | "setDesign" | "harnessOptionsFor">) {
-  const designOn = !!thread?.designRuntime;
-  const harness = firstHarness(thread?.designRuntime?.harness ?? "", settings, harnessOptionsFor);
-  return (
-    <div
-      className={`toggle${designOn ? " on" : ""}`}
-      {...switchProps(designOn, () =>
-        thread && (designOn ? setDesign(null) : harness && setDesign({ harness })),
-      )}
-      title="Design mode: a designer draws the system as diagrams you can edit on a canvas, and changes nothing"
-    >
-      <span className="sw" /> Design mode
-    </div>
+    thread?.soloRuntime?.harness ||
+    thread?.designRuntime?.harness ||
+    thread?.planRuntimes?.[0]?.harness ||
+    ""
   );
 }
 
@@ -305,7 +314,7 @@ export function PlanPickers({
         const model = rt.model ?? "";
         const variant = rt.variant ?? "";
         return (
-          <div className="role-edit" key={i}>
+          <div className={`role-edit${panel.length > 1 ? " has-switch" : ""}`} key={i}>
             <span className="rn">{panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}</span>
             <Dropdown
               value={harness}
@@ -358,29 +367,18 @@ export function PlanPickers({
       >
         +
       </button>
-      <p className="hint">
-        {panel.length > 1
-          ? "Each planner drafts on its own, from its own angle; planner 1 merges the drafts and records where they differed."
-          : "One planner drafts the plan. Add a planner on another model to get independent drafts merged into one."}
-      </p>
+      <p className="hint">{planHint(panel.length)}</p>
     </div>
   );
 }
 
-/** The one-line explanation of what the current mode parks or applies. */
+/** The one-line explanation of what auto mode changes about the roles below. */
 function ModeHint({ thread }: Pick<ThreadSetupProps, "thread">) {
-  const mode = parkedBy(thread);
   return (
     <p className="hint">
-      {mode === "solo"
-        ? "Solo mode is on — this thread runs one agent and no orchestrator team. Other settings are parked."
-        : mode === "plan"
-          ? "Plan mode is on — planners draft a plan and change nothing. Other settings are parked."
-          : mode === "design"
-            ? "Design mode is on — a designer draws the system as diagrams and changes nothing. Other settings are parked."
-            : thread?.autoMode
-            ? "Auto mode is on — the orchestrator picks each task's model and harness. Other roles are parked."
-            : "Roles are global: their harness and model apply to every thread on the next turn. Leads below are per thread."}
+      {thread?.autoMode
+        ? "Auto mode is on — the orchestrator picks each task's model and harness. Other roles are parked."
+        : "Roles are global: their harness and model apply to every thread on the next turn. Leads below are per thread."}
     </p>
   );
 }
@@ -407,23 +405,22 @@ function RoleTable({
   | "harnessOptionsFor"
   | "toggleRoleEnabled"
 > & { settings: SettingsView }) {
-  const mode = parkedBy(thread);
-  const soloOn = !!mode;
   return (
     <>
+      <div className="role-edit setup-role-head has-switch" aria-hidden="true">
+        <span>Role</span>
+        <span>Harness</span>
+        <span>Model</span>
+        <span>Thinking</span>
+        <span>On</span>
+      </div>
       {settings.roles.map((r) => {
-        const parked = soloOn || (!!thread?.autoMode && r.id !== "orchestrator");
+        const parked = !!thread?.autoMode && r.id !== "orchestrator";
         return (
           <div
             className={`role-edit has-switch${parked ? " parked" : ""}${r.enabled ? "" : " off"}`}
             key={r.id}
-            title={
-              parked
-                ? soloOn
-                  ? `Parked while ${mode} mode is on — this thread has no orchestrator team`
-                  : "Parked while auto mode is on — the orchestrator decides this role's runtime"
-                : undefined
-            }
+            title={parked ? "Parked while auto mode is on — the orchestrator decides this role's runtime" : undefined}
           >
             <span className="rn">
               {r.name}
@@ -437,7 +434,7 @@ function RoleTable({
                 // A thinking level belongs to one harness; a new harness starts at its default.
                 const row = { ...r, harness: v, variant: "" };
                 updateRole(r.id, { harness: v, variant: "" });
-                persistRole(row).catch(() => undefined);
+                persistRole(row, r).catch(() => undefined);
                 refreshModels(v).catch(() => undefined);
               }}
             />
@@ -455,14 +452,14 @@ function RoleTable({
                   .then(() => {
                     const row = { ...r, model: m };
                     updateRole(r.id, { model: m });
-                    persistRole(row).catch(() => undefined);
+                    persistRole(row, r).catch(() => undefined);
                   })
                   .catch(() => undefined);
               }}
               onChange={(v) => {
                 const row = { ...r, model: v };
                 updateRole(r.id, { model: v });
-                persistRole(row).catch(() => undefined);
+                persistRole(row, r).catch(() => undefined);
               }}
             />
             <ThinkingPicker
@@ -472,7 +469,7 @@ function RoleTable({
               onChange={(v) => {
                 const row = { ...r, variant: v };
                 updateRole(r.id, { variant: v });
-                persistRole(row).catch(() => undefined);
+                persistRole(row, r).catch(() => undefined);
               }}
             />
             <div
@@ -513,21 +510,13 @@ function LeadsBlock({
   | "modelOptions"
   | "harnessOptionsFor"
 > & { settings: SettingsView }) {
-  const mode = parkedBy(thread);
-  const soloOn = !!mode;
   const count = leadCount(thread);
   return (
-    <div
-      className="lead-block"
-      style={soloOn ? { opacity: 0.45 } : undefined}
-      title={soloOn ? `Parked while ${mode} mode is on — no team` : undefined}
-    >
+    <div className="lead-block">
       <div className="lead-head">
         <span className="rn">Leads</span>
       </div>
-      <p className="hint">
-        Each lead runs the Orchestrator's runtime unless you override it here. Changes apply to the next turn.
-      </p>
+      <p className="hint">{LEADS_HINT} Changes apply to the next turn.</p>
       {Array.from({ length: count }, (_, i) => {
         const ov: LeadRuntimeView = thread?.leadRuntimes?.[i] ?? {};
         const harness = ov.harness ?? "";
@@ -544,7 +533,7 @@ function LeadsBlock({
                 { value: "", label: `Orchestrator (${orch?.harness ?? "default"})` },
                 ...harnessOptionsFor(harness),
               ]}
-              disabled={!thread || soloOn}
+              disabled={!thread}
               onChange={(v) => setLeadRuntime(i, { harness: v })}
             />
             <Dropdown
@@ -552,7 +541,7 @@ function LeadsBlock({
               options={modelOptions(effective, model)}
               searchable
               placeholder="model (default)"
-              disabled={!thread || soloOn}
+              disabled={!thread}
               onRefresh={() => refreshModels(effective).catch(() => undefined)}
               addLabel="Add model"
               onAdd={(m) => {
@@ -565,7 +554,7 @@ function LeadsBlock({
             <ThinkingPicker
               harness={effective}
               value={variant}
-              disabled={!thread || soloOn}
+              disabled={!thread}
               onChange={(v) => setLeadRuntime(i, { harness, model, variant: v })}
             />
           </div>
@@ -576,7 +565,7 @@ function LeadsBlock({
         className="lead-add"
         aria-label="Add a lead"
         title="Add a lead"
-        disabled={!thread || addingLead || soloOn}
+        disabled={!thread || addingLead}
         onClick={() => addLead(count + 1)}
       >
         +
@@ -585,37 +574,32 @@ function LeadsBlock({
   );
 }
 
-/** The peer-messaging toggle and its parking explanation. */
+/** The peer-messaging toggle and its explanation. */
 function PeerMessaging({ thread, toggle }: Pick<ThreadSetupProps, "thread" | "toggle">) {
-  const mode = parkedBy(thread);
-  const soloOn = !!mode;
   const multiLead = leadCount(thread) > 1;
   const peerOn = !!thread?.peerMailbox || multiLead;
   return (
     <div className="setup-peer">
       <div
         className={`toggle${peerOn ? " on" : ""}`}
-        {...switchProps(peerOn, () =>
-          thread && !multiLead && !soloOn && toggle("peerMailbox", !thread.peerMailbox),
-        )}
-        aria-disabled={soloOn || multiLead || !thread}
+        {...switchProps(peerOn, () => thread && !multiLead && toggle("peerMailbox", !thread.peerMailbox))}
+        aria-disabled={multiLead || !thread}
         title="Let leads message each other"
       >
         <span className="sw" /> Peer messaging
       </div>
       <p className="hint">
-        {soloOn
-          ? `Parked while ${mode} mode is on — there is no team to message.`
-          : multiLead
-            ? "Required with more than one lead."
-            : "Lets leads message each other. Needed when you run more than one lead."}
+        {multiLead
+          ? "Required with more than one lead."
+          : "Lets leads message each other. Needed when you run more than one lead."}
       </p>
     </div>
   );
 }
 
-/** Per-thread run settings plus the global role table. Shared by the pre-run
- * setup view and the aside models tab, so both edit the same handlers. */
+/** Per-thread run settings: the mode cards, the selected mode's settings
+ * inline, then status reports and schedule. Shared by the pre-run setup view
+ * and the aside models tab, so both edit the same handlers. */
 export function ThreadSetup({
   settings,
   thread,
@@ -642,86 +626,91 @@ export function ThreadSetup({
   schedule,
   unschedule,
 }: ThreadSetupProps) {
-  const soloOn = !!thread?.soloRuntime;
-  const planOn = !!thread?.planRuntimes?.length;
-  const designOn = !!thread?.designRuntime;
+  const mode = runMode(thread);
+  const currentHarness = threadModeHarness(thread);
+  const harness = firstHarness(currentHarness, settings, harnessOptionsFor);
+
+  const pick = (id: string) => {
+    if (!thread) return;
+    if (id === "team") {
+      if (mode === "solo") void setSolo(null);
+      if (mode === "plan") void setPlan(null);
+      if (mode === "design") void setDesign(null);
+    } else if (id === "solo") {
+      void setSolo({ harness });
+    } else if (id === "plan") {
+      void setPlan([{ harness }]);
+    } else {
+      void setDesign({ harness });
+    }
+  };
+  const cards: ModeCard[] = [
+    { id: "team", title: "Multi-model", sub: "An orchestrator dispatches a team", disabled: !thread },
+    { id: "solo", title: "Solo", sub: "One agent runs the whole turn", disabled: !thread || !harness },
+    { id: "plan", title: "Plan", sub: "Drafts a plan, changes nothing", disabled: !thread || !harness },
+    { id: "design", title: "Design", sub: "Draws diagrams, changes nothing", disabled: !thread || !harness },
+  ];
 
   return (
     <>
-      {settings && <ModelSummary settings={settings} thread={thread} />}
+      <ModeCards label="How this thread runs" cards={cards} value={mode} onPick={pick} />
+      <p className="hint">Changes apply from the next turn.</p>
       {!settings && <p className="hint">Loading roles…</p>}
+      {settings && mode === "solo" && (
+        <RuntimePickers
+          label="Solo"
+          disabled={!thread}
+          runtime={thread?.soloRuntime}
+          setRuntime={setSolo}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+        />
+      )}
+      {settings && mode === "plan" && (
+        <PlanPickers
+          thread={thread}
+          setPlan={setPlan}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+        />
+      )}
+      {settings && mode === "design" && (
+        <RuntimePickers
+          label="Designer"
+          disabled={!thread}
+          runtime={thread?.designRuntime}
+          setRuntime={setDesign}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+        />
+      )}
+      {settings && mode === "team" && (
+        <TeamSettings
+          settings={settings}
+          thread={thread}
+          toggle={toggle}
+          addLead={addLead}
+          addingLead={addingLead}
+          setLeadRuntime={setLeadRuntime}
+          setAutoApprovedModels={setAutoApprovedModels}
+          harnessInfo={harnessInfo}
+          updateRole={updateRole}
+          persistRole={persistRole}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+          toggleRoleEnabled={toggleRoleEnabled}
+        />
+      )}
       {settings && (
         <>
-          <TeamSettings
-            settings={settings}
-            thread={thread}
-            toggle={toggle}
-            addLead={addLead}
-            addingLead={addingLead}
-            setLeadRuntime={setLeadRuntime}
-            setAutoApprovedModels={setAutoApprovedModels}
-            harnessInfo={harnessInfo}
-            updateRole={updateRole}
-            persistRole={persistRole}
-            refreshModels={refreshModels}
-            addModel={addModel}
-            modelOptions={modelOptions}
-            harnessOptionsFor={harnessOptionsFor}
-            toggleRoleEnabled={toggleRoleEnabled}
-          >
-            <SoloModeToggle
-              settings={settings}
-              thread={thread}
-              setSolo={setSolo}
-              harnessOptionsFor={harnessOptionsFor}
-            />
-            {soloOn && (
-              <RuntimePickers
-                label="Solo"
-                thread={thread}
-                runtime={thread?.soloRuntime}
-                setRuntime={setSolo}
-                refreshModels={refreshModels}
-                addModel={addModel}
-                modelOptions={modelOptions}
-                harnessOptionsFor={harnessOptionsFor}
-              />
-            )}
-            <PlanModeToggle
-              settings={settings}
-              thread={thread}
-              setPlan={setPlan}
-              harnessOptionsFor={harnessOptionsFor}
-            />
-            {planOn && (
-              <PlanPickers
-                thread={thread}
-                setPlan={setPlan}
-                refreshModels={refreshModels}
-                addModel={addModel}
-                modelOptions={modelOptions}
-                harnessOptionsFor={harnessOptionsFor}
-              />
-            )}
-            <DesignModeToggle
-              settings={settings}
-              thread={thread}
-              setDesign={setDesign}
-              harnessOptionsFor={harnessOptionsFor}
-            />
-            {designOn && (
-              <RuntimePickers
-                label="Designer"
-                thread={thread}
-                runtime={thread?.designRuntime}
-                setRuntime={setDesign}
-                refreshModels={refreshModels}
-                addModel={addModel}
-                modelOptions={modelOptions}
-                harnessOptionsFor={harnessOptionsFor}
-              />
-            )}
-          </TeamSettings>
           <StatusReportsSection thread={thread} setStatusPeriod={setStatusPeriod} />
           {/* Subthreads cannot be scheduled: their parent owns when they run. */}
           {summary && !summary.parentThreadId && (
@@ -739,10 +728,8 @@ export function ThreadSetup({
   );
 }
 
-/** The multi-agent side of thread setup: the auto-mode toggle, the global role
- * table, per-thread leads and peer messaging. The wizard's Models step renders
- * it without children; the aside tab slots its solo controls between the auto
- * toggle and the role table. */
+/** The multi-agent settings: the auto-mode row, the global role table, per-thread
+ * leads and peer messaging. Shown when a thread runs as a multi-model team. */
 export type TeamSettingsProps = Pick<
   ThreadSetupProps,
   | "thread"
@@ -761,8 +748,6 @@ export type TeamSettingsProps = Pick<
   | "toggleRoleEnabled"
 > & {
   settings: SettingsView;
-  /** Mode-switch controls rendered between the auto toggle and the hint. */
-  children?: ReactNode;
 };
 
 export function TeamSettings({
@@ -781,7 +766,6 @@ export function TeamSettings({
   modelOptions,
   harnessOptionsFor,
   toggleRoleEnabled,
-  children,
 }: TeamSettingsProps) {
   return (
     <>
@@ -791,7 +775,6 @@ export function TeamSettings({
         setAutoApprovedModels={setAutoApprovedModels}
         harnessInfo={harnessInfo}
       />
-      {children}
       <ModeHint thread={thread} />
       <RoleTable
         settings={settings}

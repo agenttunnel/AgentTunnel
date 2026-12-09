@@ -6,27 +6,9 @@
 
 import { useCallback, useRef, useState } from "react";
 import { useLatestCallback } from "./store";
+import { type Dir, type HistoryEntry, type Stacks, forgetThread, pushEntry, shift } from "./historyStack";
 
-export type HistoryEntry = {
-  /** What the change was, e.g. "rename" or "auto mode on". */
-  label: string;
-  /** Reverts the change. Rejects when the daemon refuses the call. */
-  undo: () => Promise<void>;
-  /** Applies the change again. */
-  redo: () => Promise<void>;
-};
-
-type Dir = "undo" | "redo";
-type Stacks = Record<Dir, HistoryEntry[]>;
-
-/** Oldest changes fall off first. */
-export const HISTORY_LIMIT = 50;
-
-/** Moves an entry from one stack to the other, by identity. */
-function shift(s: Stacks, entry: HistoryEntry, from: Dir): Stacks {
-  const to: Dir = from === "undo" ? "redo" : "undo";
-  return { ...s, [from]: s[from].filter((e) => e !== entry), [to]: [...s[to], entry] };
-}
+export type { HistoryEntry } from "./historyStack";
 
 export function useHistory({ onError, onApplied }: { onError: (message: string) => void; onApplied: () => void }) {
   const [stacks, setStacks] = useState<Stacks>({ undo: [], redo: [] });
@@ -39,14 +21,9 @@ export function useHistory({ onError, onApplied }: { onError: (message: string) 
     setStacks(next);
   }, []);
 
-  /** A new change ends the redo branch, as in an editor. */
-  const record = useCallback(
-    (entry: HistoryEntry) => {
-      const cur = ref.current;
-      commit({ undo: [...cur.undo, entry].slice(-HISTORY_LIMIT), redo: [] });
-    },
-    [commit],
-  );
+  const record = useCallback((entry: HistoryEntry) => commit(pushEntry(ref.current, entry)), [commit]);
+
+  const forget = useCallback((threadId: string) => commit(forgetThread(ref.current, threadId)), [commit]);
 
   // Steps run one at a time, so quick repeated presses each take the next
   // entry rather than being dropped. A refused step cancels the ones queued
@@ -88,6 +65,7 @@ export function useHistory({ onError, onApplied }: { onError: (message: string) 
     undoLabel: top("undo")?.label ?? "",
     redoLabel: top("redo")?.label ?? "",
     record,
+    forget,
     undo,
     redo,
   };

@@ -9,7 +9,8 @@ type WorktreeRef struct {
 	Path   string `json:"path"`
 	Branch string `json:"branch"`
 	Base   string `json:"base"`
-	// Inherited marks a subthread's view of its parent's worktree. It shares the
-	// directory but never owns it, so it is never removed with the subthread.
+	// Inherited marks a borrowed view of another thread's worktree (a pipeline
+	// review's build, or an older subthread's parent). It shares the
+	// directory but never owns it, so it is never removed with the borrower.
 	Inherited bool `json:"inherited,omitempty"`
 }

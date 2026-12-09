@@ -21,7 +21,7 @@ export type Conn = {
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 type ThreadEventHandler = (event: unknown) => void;
-type AppOpenHandler = (params: { threadId?: string; projectId?: string; command?: string }) => void;
+type AppOpenHandler = (params: { threadId?: string; projectId?: string; general?: boolean; command?: string }) => void;
 type NotificationHandler = (notification: { method: string; params: unknown }) => void;
 
 /** online: the socket is open. reconnecting: it dropped and a retry is pending

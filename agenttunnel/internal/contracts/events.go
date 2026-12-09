@@ -54,6 +54,7 @@ const (
 	EvtReviewThreadOpened      EventType = "review.thread-opened"
 	EvtReviewThreadReply       EventType = "review.thread-replied"
 	EvtReviewThreadStatus      EventType = "review.thread-status-changed"
+	EvtReviewFixLinked         EventType = "review.fix-linked"
 	EvtAgentOutput             EventType = "agent.output"
 	EvtQuestionAsked           EventType = "thread.question-asked"
 	EvtQuestionClosed          EventType = "thread.question-closed"
@@ -208,6 +209,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ReviewThreadReplied](data)
 	case EvtReviewThreadStatus:
 		return decodePayload[ReviewThreadStatusChanged](data)
+	case EvtReviewFixLinked:
+		return decodePayload[ReviewFixLinked](data)
 	case EvtQuestionAsked:
 		return decodePayload[QuestionAsked](data)
 	case EvtQuestionClosed:
@@ -236,6 +239,9 @@ func decodePayload[T EventPayload](data []byte) (EventPayload, error) {
 type ThreadCreated struct {
 	Title     string `json:"title"`
 	ProjectID string `json:"projectId,omitempty"`
+	// General marks a thread with no project: it has no worktree, and its
+	// working directory is the user's home folder.
+	General bool `json:"general,omitempty"`
 	// ParentThreadID is set on a subthread: the thread that started it.
 	ParentThreadID ThreadID `json:"parentThreadId,omitempty"`
 	// PipelineFrom is the thread whose output this one carries on: the plan a
@@ -334,6 +340,8 @@ type MessageSent struct {
 	Author    string     `json:"author"` // "user" | "orchestrator" | agent id
 	Text      string     `json:"text"`
 	Images    []ImageRef `json:"images,omitempty"`
+	// Autopilot is set on an Autopilot note: the decision the text describes.
+	Autopilot *AutopilotDecision `json:"autopilot,omitempty"`
 }
 
 func (MessageSent) eventType() EventType { return EvtMessageSent }
@@ -476,10 +484,15 @@ func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
 // against the latest origin default branch, later turns answer questions about it.
 //
 // URL is the pull or merge request the thread was opened on, empty when it
-// reviews the branch the project is on.
+// reviews the branch the project is on. Batch is the first thread's id when the
+// review is one of several opened together, empty for a single review. Agents
+// is how many reviewers read the request in parallel on the ingestion turn.
+// The decider resolves every field, so a projection is a plain copy.
 type InterviewSet struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url,omitempty"`
+	Batch   string `json:"batch,omitempty"`
+	Agents  int    `json:"agents,omitempty"`
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }
@@ -499,6 +512,14 @@ func (RoleRuntimeSet) eventType() EventType { return EvtRoleRuntimeSet }
 // MaxSubthreads bounds how many subthreads one thread may start. A subthread
 // cannot start its own, so this is also the whole tree below a thread.
 const MaxSubthreads = 4
+
+// MaxReviewBatch bounds how many pull or merge requests one multi-MR review
+// opens together, and MaxReviewAgents how many reviewers read one request in
+// parallel.
+const (
+	MaxReviewBatch  = 8
+	MaxReviewAgents = 4
+)
 
 // SubthreadSpawned records that a thread started the subthread ThreadID. The
 // subthread is a thread of its own; this event is the parent's side of the link.
@@ -801,6 +822,42 @@ type AgentOutput struct {
 }
 
 func (AgentOutput) eventType() EventType { return EvtAgentOutput }
+
+// ReviewFixKind is where a review hands a fix: a subthread on the review's
+// checkout, a thread with a worktree of its own, or back to the pipeline build
+// that made the branch.
+type ReviewFixKind string
+
+const (
+	ReviewFixSubthread ReviewFixKind = "subthread"
+	ReviewFixThread    ReviewFixKind = "thread"
+	ReviewFixBuild     ReviewFixKind = "build"
+)
+
+// Valid reports whether k is a known fix kind.
+func (k ReviewFixKind) Valid() bool {
+	return k == ReviewFixSubthread || k == ReviewFixThread || k == ReviewFixBuild
+}
+
+// ReviewFinding names one reviewer finding a fix covers. Key is the review
+// view's identity for it (file:line:title); Title is what a person reads.
+type ReviewFinding struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+// ReviewFixLinked records, on a review thread, that a group of its findings
+// was handed to a thread. It is the one record that ties a fix to the review
+// and back: the review lists its fixes from it, and a fix thread finds the
+// review that started it. A custom fix the user wrote carries one finding
+// keyed "custom:…".
+type ReviewFixLinked struct {
+	ThreadID ThreadID        `json:"threadId"`
+	Kind     ReviewFixKind   `json:"kind"`
+	Findings []ReviewFinding `json:"findings"`
+}
+
+func (ReviewFixLinked) eventType() EventType { return EvtReviewFixLinked }
 
 // PullRequestRef identifies a pull request a thread opened. URL is the key:
 // a thread tracks every request it has opened, and each one is recorded once.

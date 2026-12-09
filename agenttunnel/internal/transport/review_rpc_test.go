@@ -141,3 +141,51 @@ func TestReviewFixStartsFromTheReviewedBranch(t *testing.T) {
 		t.Fatalf("fix worktree = %+v, want a branch cut from the request head", child)
 	}
 }
+
+// A group of findings handed to one fix is recorded on the review, and the
+// fix thread's summary names the review and the findings it was given.
+func TestReviewFixLinksFindingsBothWays(t *testing.T) {
+	f, id := newReviewFixture(t)
+	f.withTurns()
+	f.mustCall("review.open", map[string]any{"threadId": id, "url": prLink})
+
+	group := []map[string]any{
+		{"key": "pr.txt:1:nil guard", "title": "Nil guard"},
+		{"key": "pr.txt:2:missing test", "title": "Missing test"},
+	}
+	out := f.mustCall("review.fix", map[string]any{
+		"threadId": id, "task": "Fix both", "title": "Fix 2 findings", "kind": "thread", "findings": group,
+	})
+	fix := out.(map[string]any)["threadId"].(contracts.ThreadID)
+	out = f.mustCall("review.fix", map[string]any{
+		"threadId": id, "task": "Rename the file", "kind": "subthread",
+	})
+	sub := out.(map[string]any)["threadId"].(contracts.ThreadID)
+
+	links := f.state(id).ReviewFixes
+	if len(links) != 2 || links[0].ThreadID != fix || links[0].Kind != contracts.ReviewFixThread || len(links[0].Findings) != 2 {
+		t.Fatalf("review fixes = %+v", links)
+	}
+	if links[1].ThreadID != sub || links[1].Kind != contracts.ReviewFixSubthread ||
+		len(links[1].Findings) != 1 || !strings.HasPrefix(links[1].Findings[0].Key, "custom:") || links[1].Findings[0].Title != "Rename the file" {
+		t.Fatalf("custom fix link = %+v", links[1])
+	}
+
+	rows := f.mustCall("thread.list", map[string]any{}).([]ThreadSummary)
+	for _, r := range rows {
+		switch r.ID {
+		case fix:
+			if len(r.FixOf) != 1 || r.FixOf[0].ReviewID != id || len(r.FixOf[0].Findings) != 2 || r.FixOf[0].Findings[1].Title != "Missing test" {
+				t.Fatalf("fix thread origin = %+v", r.FixOf)
+			}
+		case id:
+			if r.FixOf != nil {
+				t.Fatalf("the review itself fixes nothing: %+v", r.FixOf)
+			}
+		}
+	}
+
+	if _, err := f.call("review.fix", map[string]any{"threadId": id, "task": "x", "kind": "elsewhere"}); err == nil {
+		t.Fatal("an unknown kind must be refused")
+	}
+}

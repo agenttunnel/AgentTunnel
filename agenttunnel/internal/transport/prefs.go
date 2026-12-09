@@ -47,6 +47,9 @@ func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not save preferences", http.StatusInternalServerError)
 			return
 		}
+		// Every open client applies the same pairs, so a theme or layout change
+		// made in one window lands in the others without a reload.
+		s.NotifyAll("prefs.changed", changes)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.Header().Set("Allow", "GET, POST")

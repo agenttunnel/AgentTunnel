@@ -4,7 +4,7 @@
 // choice is saved through the prefs store, so every client of one daemon
 // shows the same layout.
 
-import { getPref, setPref } from "./prefs";
+import { getPref, onPrefsChanged, setPref } from "./prefs";
 import { createStore, useStoreField } from "./store";
 
 export type MinimalModule =
@@ -54,6 +54,13 @@ const minimal = createStore({
 });
 const setOn = minimal.setter("on");
 const setModules = minimal.setter("modules");
+
+// Another client changed the layout: follow it, without saving it again.
+onPrefsChanged((keys) => {
+  if (!keys.includes(ON_KEY) && !keys.includes(MODULES_KEY)) return;
+  setOn(getPref(ON_KEY) === "1");
+  setModules(loadModules());
+});
 
 export function setMinimal(on: boolean): void {
   setOn(on);

@@ -108,6 +108,7 @@ const ROLE_LABEL: Record<string, string> = {
   shell: "Shell",
   subthread: "Subthread",
   status: "Status",
+  autopilot: "Autopilot",
   solo: "Solo",
   plan: "Plan",
 };
@@ -161,7 +162,9 @@ export const MessageBlock = memo(function MessageBlock({
   const kind =
     m.author === "user" || m.author === "steering" || m.author === "shell" || m.author === "status"
       ? m.author
-      : answer
+      : m.author === "autopilot"
+        ? "status"
+        : answer
         ? "answer"
         : "";
   const role =

@@ -99,3 +99,20 @@ export function threadSearchScore(
     (project ?? -Infinity) * PROJECT_WEIGHT,
   );
 }
+
+/** The place id of the General pseudo-project: threads that belong to no
+ * project. Frontend only; the daemon never sees it (see createParams). */
+export const GENERAL_ID = "@general";
+
+/** General as a place beside the real projects: the same board, sidebar and tab. */
+export const GENERAL_PROJECT = { id: GENERAL_ID, name: "General", path: "", threads: 0 } as const;
+
+/** The place a thread lives in: General, its project, or none. */
+export function placeOf(t: { projectId?: string; general?: boolean }): string | undefined {
+  return t.general ? GENERAL_ID : t.projectId;
+}
+
+/** The thread.create params for a place. General has no project and no worktree. */
+export function createParams(place: string): { general: true } | { projectId: string } {
+  return place === GENERAL_ID ? { general: true } : { projectId: place };
+}

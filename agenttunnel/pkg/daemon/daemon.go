@@ -159,7 +159,12 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		actions.Log("knowledge.persist", map[string]any{"error": err.Error()})
 	})
 
+	// One quota reader, shared by the usage panel and Autopilot, so they share
+	// its cache.
+	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits())
+
 	runner := orchestrator.NewRunner(orchestrator.Deps{
+		Limits:    limits,
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,
@@ -260,7 +265,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Updater:        updater,
 		Version:        opts.Version,
 		HarnessUpdates: harnessUpdates,
-		Limits:         providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits()),
+		Limits:         limits,
 		Relay:          relay,
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
@@ -294,6 +299,10 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	// connect reply still reaches the window that asked for it.
 	disp.SetRemoteNotifier(func(st transport.RemoteStatus) {
 		srv.NotifyAll("remote.status.changed", st)
+	})
+	// Settings are shared by every client, so a change in one reaches the rest.
+	disp.SetSettingsNotifier(func(v transport.SettingsView) {
+		srv.NotifyAll("settings.changed", v)
 	})
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
