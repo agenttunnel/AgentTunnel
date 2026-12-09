@@ -197,6 +197,9 @@ type Dispatcher struct {
 	// remoteNotifier broadcasts Remote section changes. Set after the server
 	// exists, since the dispatcher is built first.
 	remoteNotifier func(RemoteStatus)
+	// settingsNotifier pushes the settings view after every settings.set, so
+	// each open client reflects a change made in another one.
+	settingsNotifier func(SettingsView)
 	// clock and statusTick drive the per-turn workflow status report.
 	clock      domain.Clock
 	statusTick StatusTicker
@@ -2588,7 +2591,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.ReviewRules != nil {
 			d.settings.SetReviewRules(*p.ReviewRules)
 		}
-		return d.settingsView(), nil
+		view := d.settingsView()
+		if d.settingsNotifier != nil {
+			d.settingsNotifier(view)
+		}
+		return view, nil
 
 	case "context.inherited.get":
 		inh := d.inherited()
@@ -3409,6 +3416,10 @@ type settingsPatch struct {
 	// Autopilot replaces the whole setup.
 	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
 }
+
+// SetSettingsNotifier installs the broadcast that pushes settings changes to
+// every client. Call it after the server exists.
+func (d *Dispatcher) SetSettingsNotifier(f func(SettingsView)) { d.settingsNotifier = f }
 
 func (d *Dispatcher) settingsView() SettingsView {
 	var view SettingsView

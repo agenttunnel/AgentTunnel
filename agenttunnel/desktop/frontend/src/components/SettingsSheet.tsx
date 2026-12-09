@@ -14,7 +14,7 @@ import type {
 import type { Rpc } from "../lib/rpc";
 import { createStore, useStoreField, type SetState } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
-import { THEMES, applyTheme, loadTheme, type ThemeId } from "../lib/themes";
+import { THEMES, applyTheme, loadTheme, onRemoteTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { AutopilotSection } from "./AutopilotSection";
@@ -38,6 +38,13 @@ export const settingsForm = createStore({
   deps: null as DependencyView[] | null,
   depsError: null as string | null,
 });
+
+/** True while the person is typing in the sheet. A refill from another
+ * client's change waits, so it never overwrites a field mid-edit. */
+export function settingsFieldFocused(): boolean {
+  const el = document.activeElement;
+  return (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.closest(".sheet") !== null;
+}
 
 /** Refills the form from the daemon's settings. */
 export function fillSettingsForm(s: SettingsView) {
@@ -106,6 +113,7 @@ export const SettingsSheet = memo(function SettingsSheet({
   const envError = useStoreField(settingsForm, "envError");
   // Appearance is shared by every client of this daemon through the prefs store.
   const [theme, setTheme] = useState<ThemeId>(loadTheme);
+  useEffect(() => onRemoteTheme(setTheme), []);
   const appVersion = useStoreField(settingsForm, "appVersion");
   const deps = useStoreField(settingsForm, "deps");
   const depsError = useStoreField(settingsForm, "depsError");
@@ -239,8 +247,8 @@ export const SettingsSheet = memo(function SettingsSheet({
           <section className="set-section">
             <h4>Appearance</h4>
             <p className="hint">
-              Color theme for this device. It applies everywhere and is saved locally, not in
-              the daemon config.
+              Color theme. The desktop app and every web UI of this daemon share it, and a
+              change in one shows in the others right away.
             </p>
             <div className="theme-grid">
               {THEMES.map((t) => (
