@@ -140,6 +140,30 @@ func (s *Store) AllAgentEntries(thread contracts.ThreadID, agent contracts.Agent
 	return slices.DeleteFunc(all, func(e contracts.LogEntry) bool { return e.AgentID != agent })
 }
 
+// Copy gives a new thread everything another has logged, as a fork of it.
+func (s *Store) Copy(from, to contracts.ThreadID) error {
+	data, err := os.ReadFile(s.fileFor(from))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	path := s.fileFor(to)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return err
+	}
+	// The buffer reloads from the file the next time the thread is read.
+	delete(s.loaded, to)
+	delete(s.buffers, to)
+	return nil
+}
+
 // readFile reads a thread's persisted JSONL log.
 func (s *Store) readFile(thread contracts.ThreadID) ([]contracts.LogEntry, error) {
 	data, err := os.ReadFile(s.fileFor(thread))

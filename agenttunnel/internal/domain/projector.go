@@ -72,7 +72,11 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.ControlledBy = p.Controller
 
 	case contracts.MessageSent:
-		msg := Message{ID: p.MessageID, Author: p.Author, Text: p.Text, At: e.At, Turn: s.Turn}
+		at := e.At
+		if !p.At.IsZero() {
+			at = p.At
+		}
+		msg := Message{ID: p.MessageID, Author: p.Author, Text: p.Text, At: at, Turn: s.Turn}
 		if len(p.Images) > 0 {
 			msg.Images = append([]contracts.ImageRef(nil), p.Images...)
 		}
@@ -82,7 +86,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		if p.Author == "user" || (s.ControlledBy != "" && p.Author == string(s.ControlledBy)) {
 			s.Turn++
 			msg.Turn = s.Turn
-			s.turnFor(s.Turn).At = e.At
+			s.turnFor(s.Turn).At = at
 		}
 		s.Messages = append(s.Messages, msg)
 		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionRoute && d.Applied {

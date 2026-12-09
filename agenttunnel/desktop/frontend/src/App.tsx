@@ -3830,8 +3830,25 @@ export default function App() {
     [harnessOptionsFor, composerHarness],
   );
   // The model belongs to the old harness, so a switch starts on the default.
-  const composerSwitchHarness = useLatestCallback((harness: string) => {
-    if (harness !== composerHarness) void setSolo({ harness });
+  // A thread with turns forks onto the new harness: thread.switchHarness copies
+  // its turns, logs and worktree files into a new thread, which is selected.
+  // The source stays as it was. One with no turns just changes harness.
+  const composerSwitchHarness = useLatestCallback(async (harness: string) => {
+    if (harness === composerHarness) return;
+    const rpc = rpcRef.current;
+    const id = activeIdRef.current;
+    if (!rpc || !id) return;
+    if (!thread?.messages?.length) {
+      void setSolo({ harness });
+      return;
+    }
+    try {
+      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", { threadId: id, harness });
+      if (projectId) lastThreadByProject.current[projectId] = threadId;
+      setActiveId(threadId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), id);
+    }
   });
   const composerSend = useLatestCallback(() => {
     send();

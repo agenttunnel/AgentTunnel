@@ -667,7 +667,7 @@ export const Composer = memo(function Composer({
         {soloHarness && (
           <div
             className="composer-harness"
-            title="Switch harness. The next turn continues this conversation on it."
+            title="Switch harness. A thread with turns continues as a new thread on it, with the same turns and files."
           >
             <Dropdown value={soloHarness} options={harnessOptions} onChange={onSwitchHarness} />
           </div>

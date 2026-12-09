@@ -132,6 +132,61 @@ func CreateStacked(ctx context.Context, repo, text, threadID, parent string) (co
 	return ref, nil
 }
 
+// CreateFork cuts a worktree that starts where src stands now: a branch at its
+// commit, landing where src lands, holding its uncommitted and untracked files
+// as uncommitted changes. src is only read; its index and files are untouched.
+func CreateFork(ctx context.Context, repo, text, threadID string, src contracts.WorktreeRef) (contracts.WorktreeRef, error) {
+	head, err := git(ctx, src.Path, "rev-parse", "HEAD")
+	if err != nil {
+		return contracts.WorktreeRef{}, err
+	}
+	head = strings.TrimSpace(head)
+	diff, err := workingDiff(ctx, src.Path, head)
+	if err != nil {
+		return contracts.WorktreeRef{}, err
+	}
+	ref, err := CreateFrom(ctx, repo, text, threadID, head, src.Base)
+	if err != nil {
+		return ref, err
+	}
+	undo := func(err error) (contracts.WorktreeRef, error) {
+		_ = Remove(context.WithoutCancel(ctx), repo, ref.Path, true)
+		return contracts.WorktreeRef{}, err
+	}
+	if src.Base != "" {
+		if _, err := git(ctx, repo, "config", "branch."+ref.Branch+"."+mergeBaseKey, src.Base); err != nil {
+			return undo(err)
+		}
+	}
+	if len(diff) > 0 {
+		if _, err := gitRun(ctx, ref.Path, nil, diff, "apply", "--binary", "--whitespace=nowarn"); err != nil {
+			return undo(err)
+		}
+	}
+	return ref, nil
+}
+
+// workingDiff is everything in dir that head does not hold, untracked files
+// included, as a binary patch. It stages into a throwaway index, never dir's.
+func workingDiff(ctx context.Context, dir, head string) ([]byte, error) {
+	tmp, err := os.MkdirTemp("", "agenttunnel-fork-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	for _, args := range [][]string{{"read-tree", head}, {"add", "-A"}} {
+		if _, err := gitRun(ctx, dir, env, nil, args...); err != nil {
+			return nil, err
+		}
+	}
+	tree, err := gitRun(ctx, dir, env, nil, "write-tree")
+	if err != nil {
+		return nil, err
+	}
+	return gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, strings.TrimSpace(string(tree)))
+}
+
 // mergeBaseKey is the per-branch git config gh reads as a pull request's base.
 // A stacked branch's Base is read back from it.
 const mergeBaseKey = "gh-merge-base"
@@ -324,18 +379,30 @@ func remoteExists(ctx context.Context, repo, branch string) bool {
 
 // git runs one git command in dir and returns its stdout. Errors carry stderr.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := gitRun(ctx, dir, nil, nil, args...)
+	return string(out), err
+}
+
+// gitRun is git with extra environment and stdin.
+func gitRun(ctx context.Context, dir string, env []string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
-			return "", err
+			return nil, err
 		}
-		return "", fmt.Errorf("git %s: %s", args[0], msg)
+		return nil, fmt.Errorf("git %s: %s", args[0], msg)
 	}
-	return stdout.String(), nil
+	return stdout.Bytes(), nil
 }
 
 type porcelainRecord struct {

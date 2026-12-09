@@ -345,6 +345,9 @@ type MessageSent struct {
 	Images    []ImageRef `json:"images,omitempty"`
 	// Autopilot is set on an Autopilot note: the decision the text describes.
 	Autopilot *AutopilotDecision `json:"autopilot,omitempty"`
+	// At is when a forked message was first said; zero means the event's time.
+	// A fork keeps it so the copied agent log still lines up with its turns.
+	At time.Time `json:"at,omitzero"`
 }
 
 func (MessageSent) eventType() EventType { return EvtMessageSent }
