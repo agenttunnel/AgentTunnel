@@ -29,7 +29,7 @@ func TestSubthreadsAreForPartsThatShipAsTheirOwnPullRequest(t *testing.T) {
 	role := contracts.Role{SystemPrompt: "SYS"}
 	for name, prompt := range map[string]string{
 		"lead": BuildOrchestratorPrompt(OrchestratorPrompt{Role: role, UserMessage: "x", Subthreads: true}),
-		"solo": BuildSoloPrompt("", "x", nil, true, ""),
+		"solo": BuildSoloPrompt("", "", "x", nil, true, ""),
 	} {
 		for _, want := range []string{subthreadRule, subthreadPlanHelp, "--depends-on it", "tool subthread --task"} {
 			if !strings.Contains(prompt, want) {
@@ -95,8 +95,8 @@ func TestSubthreadsOfferedWhileASlotIsFree(t *testing.T) {
 // A solo agent is offered the subthread tool and the reason it is for; a plain
 // solo prompt does not mention subthreads.
 func TestSoloPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
-	with := BuildSoloPrompt("", "x", nil, true, "")
-	without := BuildSoloPrompt("", "x", nil, false, "")
+	with := BuildSoloPrompt("", "", "x", nil, true, "")
+	without := BuildSoloPrompt("", "", "x", nil, false, "")
 	if !strings.Contains(with, `tool subthread --task`) {
 		t.Fatalf("an allowed solo thread should document the subthread tool:\n%s", with)
 	}
@@ -110,7 +110,7 @@ func TestSoloPromptOffersSubthreadOnlyWhenAllowed(t *testing.T) {
 func TestPlanStageIsPromptedForEveryThreadShape(t *testing.T) {
 	o := &Orchestrator{}
 	for name, prompt := range map[string]string{
-		"solo":        BuildSoloPrompt("", "x", nil, false, ""),
+		"solo":        BuildSoloPrompt("", "", "x", nil, false, ""),
 		"facilitator": o.councilFacilitatorPrompt(CouncilSpec{Topic: "q"}, nil),
 	} {
 		if !strings.Contains(prompt, "tool task-create --name") || !strings.Contains(prompt, "--depends-on") {
@@ -143,13 +143,13 @@ func TestSubthreadPullRequestTargetsTheParentBranch(t *testing.T) {
 	want := prBaseHelp(base)
 	for name, prompt := range map[string]string{
 		"lead": BuildOrchestratorPrompt(OrchestratorPrompt{Role: role, UserMessage: "x", PRBase: base}),
-		"solo": BuildSoloPrompt("", "x", nil, false, base),
+		"solo": BuildSoloPrompt("", "", "x", nil, false, base),
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("%s prompt missing the pull request base:\n%s", name, prompt)
 		}
 	}
-	if strings.Contains(BuildSoloPrompt("", "x", nil, false, ""), "its parent thread's branch") {
+	if strings.Contains(BuildSoloPrompt("", "", "x", nil, false, ""), "its parent thread's branch") {
 		t.Fatal("a thread with no base was told to target a parent branch")
 	}
 }

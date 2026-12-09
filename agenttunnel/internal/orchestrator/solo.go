@@ -92,6 +92,10 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
+	// A thread a team worked before keeps that team's context. state predates
+	// this turn's seed, and nothing adds to a team's record during a solo turn.
+	handoff := o.runner.teamHandoff(state)
+
 	var finalText string
 	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
@@ -113,7 +117,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 			return err
 		}
 		history := renderHistory(priorMessages(state, userMessage))
-		prompt := BuildSoloPrompt(history, userMessage, steering, subthreadsOffered(state), stackedBase(state))
+		prompt := BuildSoloPrompt(handoff, history, userMessage, steering, subthreadsOffered(state), stackedBase(state))
 		if state.Interview {
 			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews)
 		}
@@ -187,16 +191,22 @@ func (o *Orchestrator) startTitle(threadID contracts.ThreadID, title, userMessag
 // with no orchestrator machinery behind it.
 const soloHeader = "You are the only agent on this thread. Work the request yourself directly: there is no orchestrator, no team, and nothing to dispatch."
 
-// BuildSoloPrompt assembles the solo agent's pass prompt: the thread's earlier
+// BuildSoloPrompt assembles the solo agent's pass prompt: the handoff from a
+// team that worked the thread before ("" when none did), the thread's earlier
 // conversation, the request, and any steering the user sent while a pass was
 // running. There is no orchestrator protocol to document — no roster, no
 // dispatch, or peer machinery — the agent works the request itself. Subthreads
 // are the one exception: the solo agent may hand off a part that could ship as
 // its own pull request, when the thread still has a slot for it.
-func BuildSoloPrompt(history, userMessage string, steering []string, subthreads bool, prBase string) string {
+func BuildSoloPrompt(handoff, history, userMessage string, steering []string, subthreads bool, prBase string) string {
 	var b strings.Builder
 	b.WriteString(soloHeader)
 	b.WriteString("\n")
+	if handoff != "" {
+		b.WriteString("\n")
+		b.WriteString(handoff)
+		b.WriteString("\n")
+	}
 	if strings.TrimSpace(history) != "" {
 		b.WriteString("\n## Conversation so far\n")
 		b.WriteString(history)
