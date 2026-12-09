@@ -160,3 +160,85 @@ func TestHandoffListsEverySubagentWithinBounds(t *testing.T) {
 		t.Fatalf("section = %d bytes, over %d", len(out), limit)
 	}
 }
+
+// TestForkOfATeamThreadCarriesItsHandoff forks a thread two leads on different
+// models and a subagent worked onto one solo agent, the way
+// thread.switchHarness does: the fork has none of their agents or notebook,
+// yet its solo prompt holds what they knew, and every one is named by an id
+// its copied log answers to.
+func TestForkOfATeamThreadCarriesItsHandoff(t *testing.T) {
+	var mu sync.Mutex
+	var prompts []string
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		if strings.Contains(spec.SystemPrompt+spec.Prompt, soloHeader) {
+			mu.Lock()
+			prompts = append(prompts, spec.SystemPrompt+spec.Prompt)
+			mu.Unlock()
+		}
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", `printf '{"type":"text","text":"the lexer lives in lex.go"}\n'`}, PromptVia: "stdin"}, nil
+	})
+	tasks := []contracts.DispatchTask{
+		{AgentID: leadAgentID(1), Name: leadName(1), Role: contracts.RoleOrchestrator, Task: "second opinion", Harness: contracts.HarnessCodex, Model: "gpt-x"},
+		{AgentID: "agent-mapper", Name: "mapper", Role: contracts.RoleExecutor, Task: "map the parser"},
+	}
+	if err := r.Dispatch(ctx, "t1", tasks[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(ctx, "t1", tasks[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "lead-2", Type: contracts.CmdTaskDispatch, ThreadID: "t1", Dispatch: &tasks[0]}); err != nil {
+		t.Fatal(err)
+	}
+	r.Notebook("t1").Append(notesKey, "keep the old grammar", string(orchestratorAgentID))
+	seedMessage(t, eng, ctx, "m-ask", "user", "refactor the parser")
+	seedMessage(t, eng, ctx, "m-report", "orchestrator", "the team mapped the parser")
+
+	src, err := eng.State(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoff := r.TeamHandoff(src)
+	for _, want := range []string{
+		"keep the old grammar",
+		"### mapper (executor) [succeeded] id agent-mapper", "Result: the lexer lives in lex.go",
+		"## Other leads", "on codex gpt-x, id " + string(leadAgentID(1)),
+	} {
+		if !strings.Contains(handoff, want) {
+			t.Fatalf("source handoff missing %q:\n%s", want, handoff)
+		}
+	}
+	var transcript []contracts.MessageSent
+	for _, m := range src.Messages {
+		transcript = append(transcript, contracts.MessageSent{MessageID: m.ID, Author: m.Author, Text: m.Text, At: m.At})
+	}
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "fork", Type: contracts.CmdThreadFork, ThreadID: "t2", Transcript: transcript, Handoff: handoff,
+		SoloRuntime: &contracts.SoloRuntimeSet{Runtime: contracts.LeadRuntime{Harness: contracts.HarnessOpenCode}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := eng.State(ctx, "t2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fork.Agents) != 0 {
+		t.Fatalf("fork agents = %v, want none carried", fork.AgentOrder)
+	}
+	// A fork of the fork carries the same handoff on.
+	if got := r.TeamHandoff(fork); got != handoff {
+		t.Fatalf("fork handoff =\n%s\nwant the source's", got)
+	}
+
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "turn-2", Type: contracts.CmdTurnStart, ThreadID: "t2", Text: "finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(r).RunTurn(ctx, "t2", "finish it"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 1 || !strings.Contains(prompts[0], handoff) {
+		t.Fatalf("fork solo prompts = %d, want one carrying the handoff:\n%v", len(prompts), prompts)
+	}
+}

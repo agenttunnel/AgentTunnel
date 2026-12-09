@@ -179,3 +179,97 @@ exit 1`),
 		t.Errorf("retry = %s session %q prompt %q", retried.Harness, retried.SessionID, retried.Prompt)
 	}
 }
+
+// TestHarnessSwitchForkResumesTheCopiedTurns runs a turn on one harness, forks
+// the thread onto another the way thread.switchHarness does, and checks that
+// the fork's first turn resumes a session written from the copied turns, tool
+// calls included.
+func TestHarnessSwitchForkResumesTheCopiedTurns(t *testing.T) {
+	r, eng, ctx := newHarness(t, "true")
+	var tick atomic.Int64
+	clock := func() time.Time { return time.Unix(tick.Add(1), 0).UTC() }
+	eng.SetClock(clock)
+	r.clock = clock
+
+	var mu sync.Mutex
+	var spec providers.SessionSpec
+	var written []providers.Turn
+	driver := func(h contracts.Harness, script string) providers.Driver {
+		invoke := func(s providers.SessionSpec) (providers.CommandSpec, error) {
+			out := script
+			if !strings.Contains(s.SystemPrompt+s.Prompt, soloHeader) && !s.Resume {
+				out = "true" // a title run
+			} else {
+				mu.Lock()
+				spec = s
+				mu.Unlock()
+			}
+			return providers.CommandSpec{Binary: "sh", Args: []string{"-c", out}, PromptVia: "stdin"}, nil
+		}
+		return providers.NewGenericDriver(h, "sh", invoke, providers.JSONLineTranslator{}).
+			WithSessions(func(_ context.Context, _ string, turns []providers.Turn) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				written = turns
+				return "written", nil
+			})
+	}
+	r.registry = providers.NewRegistry(
+		driver(contracts.HarnessClaude, `
+printf '{"type":"system","subtype":"init","session_id":"claude-own"}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Running the tests."},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"go test"}}]}}\n'
+printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"ok"}]}}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"They pass."}]}}\n'`),
+		driver(contracts.HarnessPi, `
+printf '{"type":"session","id":"pi-own"}\n'
+printf '{"type":"text","text":"Done."}\n'`),
+	)
+
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "runtime", Type: contracts.CmdSoloRuntimeSet, ThreadID: "t1",
+		SoloRuntime: &contracts.SoloRuntimeSet{Runtime: contracts.LeadRuntime{Harness: contracts.HarnessClaude}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beginTurn(t, eng, ctx, "turn-1", "run the tests")
+	if err := New(r).RunTurn(ctx, "t1", "run the tests"); err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := eng.State(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var transcript []contracts.MessageSent
+	for _, m := range src.Messages {
+		transcript = append(transcript, contracts.MessageSent{MessageID: m.ID, Author: m.Author, Text: m.Text, At: m.At})
+	}
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "fork", Type: contracts.CmdThreadFork, ThreadID: "t2", Transcript: transcript,
+		SoloRuntime: &contracts.SoloRuntimeSet{Runtime: contracts.LeadRuntime{Harness: contracts.HarnessPi}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.logs.Copy("t1", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "turn-2", Type: contracts.CmdTurnStart, ThreadID: "t2", Text: "now ship it"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(r).RunTurn(ctx, "t2", "now ship it"); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if spec.Harness != contracts.HarnessPi || spec.SessionID != "written" || !spec.Resume {
+		t.Fatalf("fork turn: harness=%q session=%q resume=%v, want pi resuming the written session", spec.Harness, spec.SessionID, spec.Resume)
+	}
+	if len(written) != 1 || written[0].Prompt != "run the tests" {
+		t.Fatalf("written turns = %+v", written)
+	}
+	steps := written[0].Steps
+	if len(steps) != 2 || len(steps[0].Calls) != 1 || steps[0].Calls[0].Command != "go test" || steps[1].Text != "They pass." {
+		t.Fatalf("written steps = %+v, want the source's words and tool call", steps)
+	}
+}

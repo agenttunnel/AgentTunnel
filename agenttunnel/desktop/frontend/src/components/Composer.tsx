@@ -79,6 +79,9 @@ export type ComposerProps = {
   onToggleModels: () => void;
   /** The solo agent's harness; empty on threads without one. */
   soloHarness: string;
+  /** Shown in place of a harness on a thread with turns that runs more than
+   * one agent ("team", "plan" or "design"); empty otherwise. */
+  teamLabel: string;
   /** Memoized by App, like the callbacks below. */
   harnessOptions: DropdownOption[];
   onSwitchHarness: (harness: string) => void;
@@ -123,6 +126,7 @@ export const Composer = memo(function Composer({
   modelsOpen,
   onToggleModels,
   soloHarness,
+  teamLabel,
   harnessOptions,
   onSwitchHarness,
   onSend: send,
@@ -664,12 +668,16 @@ export const Composer = memo(function Composer({
           </svg>
           Model config
         </button>
-        {soloHarness && (
+        {(soloHarness || teamLabel) && (
           <div
             className="composer-harness"
-            title="Switch harness. The next turn continues this conversation on it."
+            title={
+              soloHarness
+                ? "Switch harness. A thread with turns continues as a new thread on it, with the same turns and files."
+                : "Continue as one agent on a harness: a new thread with this thread's turns, files and what its agents knew."
+            }
           >
-            <Dropdown value={soloHarness} options={harnessOptions} onChange={onSwitchHarness} />
+            <Dropdown value={soloHarness} placeholder={teamLabel} options={harnessOptions} onChange={onSwitchHarness} />
           </div>
         )}
         {imageCount >= MAX_TURN_IMAGES - 2 && (

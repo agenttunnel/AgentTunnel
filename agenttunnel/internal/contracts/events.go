@@ -261,6 +261,9 @@ type ThreadCreated struct {
 	Draft       bool      `json:"draft,omitempty"`
 	Description string    `json:"description,omitempty"`
 	Issue       *IssueRef `json:"issue,omitempty"`
+	// Handoff is what the team that worked a forked thread knew, written when
+	// the fork was made: the fork has none of that team's agents or notebook.
+	Handoff string `json:"handoff,omitempty"`
 }
 
 func (ThreadCreated) eventType() EventType { return EvtThreadCreated }
@@ -345,6 +348,9 @@ type MessageSent struct {
 	Images    []ImageRef `json:"images,omitempty"`
 	// Autopilot is set on an Autopilot note: the decision the text describes.
 	Autopilot *AutopilotDecision `json:"autopilot,omitempty"`
+	// At is when a forked message was first said; zero means the event's time.
+	// A fork keeps it so the copied agent log still lines up with its turns.
+	At time.Time `json:"at,omitzero"`
 }
 
 func (MessageSent) eventType() EventType { return EvtMessageSent }

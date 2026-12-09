@@ -317,7 +317,7 @@ companies with $10M or more in annual revenue.
 The dispatcher has over a hundred methods; the grouped list below is the map,
 not the full inventory. `internal/transport/rpc.go` is authoritative.
 
-- **Threads**: `thread.create`, `thread.open`, `thread.fork`, `thread.list`,
+- **Threads**: `thread.create`, `thread.open`, `thread.fork`, `thread.switchHarness`, `thread.list`,
   `thread.get`, `thread.describe`, `thread.rename`, `thread.delete`,
   `thread.setArchived`, `thread.markSeen`, `thread.subscribe`.
 - **Turns**: `thread.turn.start`, `thread.turn.stop`, `thread.steer`,

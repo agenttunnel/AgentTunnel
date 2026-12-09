@@ -69,10 +69,17 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if title == "" {
 			title = contracts.DefaultThreadTitle
 		}
+		// A harness switch forks onto its new harness, in its source's files.
 		payloads := []contracts.EventPayload{
-			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Owner: cmd.Owner.Normalized()},
+			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Worktree: cmd.Worktree, Handoff: cmd.Handoff, Owner: cmd.Owner.Normalized()},
 			contracts.PeerMailboxSet{Enabled: true},
 			contracts.StatusPeriodSet{PeriodSeconds: contracts.DefaultStatusPeriodSeconds},
+		}
+		if solo := cmd.SoloRuntime; solo != nil {
+			if !solo.Runtime.Harness.Valid() {
+				return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidCommand, solo.Runtime.Harness)
+			}
+			payloads = append(payloads, *solo)
 		}
 		for _, m := range cmd.Transcript {
 			payloads = append(payloads, m)

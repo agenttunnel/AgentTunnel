@@ -1280,6 +1280,13 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.forkThread(ctx, p)
 
+	case "thread.switchHarness":
+		var p switchHarnessParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.switchHarness(ctx, p)
+
 	case "thread.list":
 		ids, err := d.engine.Threads(ctx)
 		if err != nil {

@@ -158,6 +158,7 @@ type Command struct {
 	Mailbox         *MailboxPosted             `json:"mailbox,omitempty"`
 	Message         *MessageSent               `json:"message,omitempty"`
 	Transcript      []MessageSent              `json:"transcript,omitempty"`
+	Handoff         string                     `json:"handoff,omitempty"`
 	Injected        *SteeringInjected          `json:"injected,omitempty"`
 	SteeringConsume *SteeringConsumed          `json:"steeringConsume,omitempty"`
 	ReviewComment   *ReviewCommentAdded        `json:"reviewComment,omitempty"`

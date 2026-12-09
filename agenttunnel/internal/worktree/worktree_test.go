@@ -414,3 +414,52 @@ func TestCreateStackedLandsOnTheParentBranch(t *testing.T) {
 		t.Fatal("CreateStacked cut from a branch that does not exist")
 	}
 }
+
+func TestCreateForkCarriesUncommittedWorkAndLeavesSourceAlone(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t)
+	src, err := Create(ctx, repo, "source", "th_source0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(src.Path, "committed.txt", "c\n")
+	runGit(t, src.Path, "add", "committed.txt")
+	runGit(t, src.Path, "commit", "-q", "-m", "work")
+	write(src.Path, "README.md", "edited\n")
+	write(src.Path, "staged.txt", "s\n")
+	runGit(t, src.Path, "add", "staged.txt")
+	write(src.Path, "untracked.txt", "u\n")
+	if err := os.Remove(filepath.Join(src.Path, "committed.txt")); err != nil {
+		t.Fatal(err)
+	}
+	before := runGit(t, src.Path, "status", "--porcelain")
+
+	fork, err := CreateFork(ctx, repo, "fork", "th_fork0000", src)
+	if err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	if fork.Path == src.Path || fork.Branch == src.Branch || fork.Base != src.Base {
+		t.Fatalf("fork = %+v, want its own branch landing on %q", fork, src.Base)
+	}
+	if got, want := runGit(t, fork.Path, "rev-parse", "HEAD"), runGit(t, src.Path, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("fork HEAD = %s, want source HEAD %s", got, want)
+	}
+	for name, want := range map[string]string{"README.md": "edited\n", "staged.txt": "s\n", "untracked.txt": "u\n"} {
+		got, err := os.ReadFile(filepath.Join(fork.Path, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("fork %s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(fork.Path, "committed.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a file deleted in the source is still in the fork: %v", err)
+	}
+	if after := runGit(t, src.Path, "status", "--porcelain"); after != before {
+		t.Fatalf("source status changed:\n%s\nwant\n%s", after, before)
+	}
+}
