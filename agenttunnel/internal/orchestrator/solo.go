@@ -96,8 +96,8 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// this turn's seed, and nothing adds to a team's record during a solo turn.
 	handoff := o.runner.teamHandoff(state)
 
-	var finalText string
-	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
+	var finalText, previous string
+	for pass := 0; ; pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
 		// recorded in the transcript so the client can retire its pending
 		// style. Images steering carries join the turn's on the pass that
@@ -124,6 +124,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if o.runner.fluidUI() {
 			prompt += "\n\n## Fluid UI\n" + fluidUIHelp
 		}
+		// An interview waits on the user between turns, so it never loops.
+		ralph := state.Ralph && !state.Interview
+		if ralph {
+			prompt += ralphNote(pass, previous)
+		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.
@@ -141,8 +146,27 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
+		previous = text
+		if ralph && ralphDone(text) {
+			text = ralphStrip(text)
+		}
 		if strings.TrimSpace(text) != "" {
 			finalText = text
+		}
+		// Queued steering always gets its pass. Otherwise a ralph turn runs
+		// again until it reports done, is stopped by a flag flip, or hits the cap.
+		if o.runner.HasSteering(threadID) {
+			continue
+		}
+		if !ralph || ralphDone(previous) || pass+1 >= ralphMaxPasses {
+			break
+		}
+		state, err = o.runner.engine.State(ctx, threadID)
+		if err != nil {
+			return err
+		}
+		if ralphWaitsOnUser(*state) {
+			break
 		}
 	}
 

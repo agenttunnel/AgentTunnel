@@ -187,6 +187,7 @@ export type LauncherActions = {
   stop: () => void;
   toggleAuto: () => void;
   togglePeers: () => void;
+  toggleRalph: () => void;
   btw: (question: string) => void;
   newThread: (prompt: string) => void;
   /** Opens the start view with a mode preselected and the prompt carried in;
@@ -234,6 +235,7 @@ export function launcherCommands(a: () => LauncherActions, canForward: boolean):
     askBtw: (q) => a().btw(q),
     toggleAutoMode: () => a().toggleAuto(),
     togglePeerMailbox: () => a().togglePeers(),
+    toggleRalph: () => a().toggleRalph(),
     stopTurn: () => a().stop(),
     newThread: () => a().newThread(""),
     saveDefaults: fwd("defaults"),

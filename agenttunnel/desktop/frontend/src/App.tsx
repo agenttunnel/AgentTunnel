@@ -257,6 +257,8 @@ export type ThreadState = {
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
   peerMailbox: boolean;
+  /** Ralph loop: a solo turn re-runs until its reply reports done. */
+  ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
   statusPeriodSeconds?: number;
   /** Orchestrator team size; zero or absent means one lead. */
@@ -3164,14 +3166,14 @@ export default function App() {
     }
   };
 
-  const toggle = async (field: "autoMode" | "peerMailbox", value: boolean) => {
+  const toggle = async (field: "autoMode" | "peerMailbox" | "ralph", value: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const threadId = activeId;
-    const method = field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox";
+    const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
     await rpc.call(method, { threadId, enabled: value });
     // Callers flip the current value, so the previous one is its negation.
-    const name = field === "autoMode" ? "auto mode" : "peer messages";
+    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
     history.record({
       label: `${name} ${value ? "on" : "off"}`,
       threadIds: [threadId],
@@ -3587,6 +3589,7 @@ export default function App() {
       askBtw: (q) => askBtw(q),
       toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
       togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+      toggleRalph: () => thread && toggle("ralph", !thread.ralph),
       stopTurn: () => stopTurn(),
       newThread: () => newThread(),
       saveDefaults: () => saveThreadDefaults(),
@@ -4293,6 +4296,8 @@ export default function App() {
         busy,
         autoMode: !!thread?.autoMode,
         peerMailbox: !!thread?.peerMailbox,
+        ralph: !!thread?.ralph,
+        solo: !!thread?.soloRuntime,
         compact,
         panels: ASIDE_META,
         pinned: ASIDE_PINNED,
@@ -4307,6 +4312,7 @@ export default function App() {
         stopTurn: () => stopTurn(),
         toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
         togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+        toggleRalph: () => thread && toggle("ralph", !thread.ralph),
         toggleCompact: () => setCompact((v) => !v),
         goToPage: (page) => showHome(page),
         openHelp: () => setCheatSheetOpen(true),
@@ -5127,6 +5133,15 @@ export default function App() {
                 aria-label="Let subagents message each other"
               >
                 <span className="sw" /> Peer chat
+              </div>
+            )}
+            {minimal.shows("headerActions") && !!thread?.soloRuntime && (
+              <div
+                className={`toggle ${thread?.ralph ? "on" : ""}`}
+                {...switchProps(!!thread?.ralph, () => thread && toggle("ralph", !thread.ralph))}
+                aria-label="Re-run this solo request until it reports done"
+              >
+                <span className="sw" /> Ralph loop
               </div>
             )}
           </div>

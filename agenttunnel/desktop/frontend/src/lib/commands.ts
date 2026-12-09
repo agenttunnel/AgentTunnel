@@ -41,6 +41,7 @@ export type SlashActions<P extends string> = {
   askBtw: (question: string) => void;
   toggleAutoMode: () => void;
   togglePeerMailbox: () => void;
+  toggleRalph: () => void;
   stopTurn: () => void;
   newThread: () => void;
   saveDefaults: () => void;
@@ -84,6 +85,7 @@ export function buildCommands<P extends string>(a: SlashActions<P>): SlashComman
     },
     { name: "auto", description: "Toggle auto mode for this thread", run: () => a.toggleAutoMode() },
     { name: "peers", description: "Toggle agent-to-agent messages for this thread", run: () => a.togglePeerMailbox() },
+    { name: "ralph", description: "Toggle the ralph loop: re-run a solo turn until it is done", run: () => a.toggleRalph() },
     { name: "stop", description: "Stop the turn running on this thread", run: () => a.stopTurn() },
     { name: "new", description: "Start a new thread in this project", run: () => a.newThread() },
     {

@@ -34,6 +34,7 @@ const (
 	EvtPlanRuntimeSet          EventType = "thread.plan-runtime-set"
 	EvtDesignRuntimeSet        EventType = "thread.design-runtime-set"
 	EvtInterviewSet            EventType = "thread.interview-set"
+	EvtRalphSet                EventType = "thread.ralph-set"
 	EvtRoleRuntimeSet          EventType = "thread.role-runtime-set"
 	EvtSubthreadSpawned        EventType = "thread.subthread-spawned"
 	EvtThreadScheduled         EventType = "thread.scheduled"
@@ -169,6 +170,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[DesignRuntimeSet](data)
 	case EvtInterviewSet:
 		return decodePayload[InterviewSet](data)
+	case EvtRalphSet:
+		return decodePayload[RalphSet](data)
 	case EvtRoleRuntimeSet:
 		return decodePayload[RoleRuntimeSet](data)
 	case EvtSubthreadSpawned:
@@ -496,6 +499,15 @@ type InterviewSet struct {
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }
+
+// RalphSet turns a solo thread's ralph loop on or off. While on, a solo turn
+// re-runs its request in fresh passes until the agent prints the done marker
+// or the pass cap is reached.
+type RalphSet struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (RalphSet) eventType() EventType { return EvtRalphSet }
 
 // RoleRuntimeSet sets a role's runtime override on one thread, so a job
 // template can pin executor=tester harness/model for a single thread without
