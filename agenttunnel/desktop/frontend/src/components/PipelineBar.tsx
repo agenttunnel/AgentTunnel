@@ -170,12 +170,14 @@ export function PipelineBar({
                 : "Anything to add for the next stage? (optional)"
             }
           />
-          <button type="submit" className="primary sm" disabled={sending || (form === "back" && !text.trim())}>
-            {sending ? "Sending…" : form && form !== "back" ? forwardLabel(stage, form) : "Send back"}
-          </button>
-          <button type="button" className="ghost sm" onClick={() => setForm(null)}>
-            Cancel
-          </button>
+          <div className="pl-form-foot">
+            <button type="button" className="ghost sm" onClick={() => setForm(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary sm" disabled={sending || (form === "back" && !text.trim())}>
+              {sending ? "Sending…" : form && form !== "back" ? forwardLabel(stage, form) : "Send back"}
+            </button>
+          </div>
         </form>
       )}
     </nav>

@@ -208,6 +208,9 @@ type Dispatcher struct {
 	turnsMu sync.Mutex
 	turns   map[contracts.ThreadID]turnRun
 
+	// watch holds the reviews clients are showing; see review_watch.go.
+	watch reviewWatch
+
 	// worktreeFailures holds, per thread, the reason its last first-worktree cut
 	// failed. It only dedupes the audit line: every turn still retries the cut.
 	worktreeMu       sync.Mutex
@@ -2314,6 +2317,15 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.reviewBranch(ctx, p.ThreadID)
+
+	case "review.watch":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewWatchBeat(ctx, p.ThreadID)
 
 	case "review.fix":
 		var p reviewFixParams

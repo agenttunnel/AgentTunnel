@@ -1,71 +1,37 @@
 /* Review mode: the desk where a pull request is read. Its layout is its own
-   (index rail, printed diff, reviewer margin) so a review never reads as a
-   chat thread, but its colours and type come from the app theme. Everything
-   is scoped under .rv. */
+   (index rail, diff, reviewer margin) so a review never reads as a chat
+   thread. Controls are the app's shared button and input family; the only
+   local rules are the bars that line up across the three columns. Scoped under .rv. */
 .rv {
-  /* Every colour is an app token, so the review wears the active theme. */
-  --rv-paper: var(--bg);
-  --rv-card: var(--surface-1);
   --rv-ink: var(--text);
+  --rv-paper: var(--panel);
+  --rv-card: var(--surface-1);
+  --rv-pen: var(--accent);
   --rv-muted: var(--faint);
   --rv-rule: var(--border);
   --rv-red: var(--err);
   --rv-amber: var(--warn);
   --rv-blue: var(--accent);
-  --rv-pen: var(--accent);
   --rv-add-bg: var(--ok-soft);
   --rv-add-ink: var(--ok);
   --rv-del-bg: var(--err-soft);
   --rv-del-ink: var(--err);
   --rv-mono: var(--mono);
+  /* One bar height for every header in the desk, so the rules line up. */
+  --rv-bar-h: 40px;
   container: rv / inline-size;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--rv-paper);
+  background: var(--bg);
   color: var(--rv-ink);
   font: var(--fs-base)/var(--lh-base) var(--sans);
-}
-.rv button {
-  font: inherit;
-  color: var(--rv-pen);
-  background: transparent;
-  border: 1px solid var(--rv-rule);
-  border-radius: 3px;
-  padding: 3px 9px;
-  cursor: pointer;
-}
-.rv button:hover:not(:disabled) {
-  border-color: var(--rv-pen);
-  background: color-mix(in srgb, var(--rv-pen) 7%, transparent);
-}
-.rv button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.rv button:focus-visible,
-.rv textarea:focus-visible {
-  outline: 2px solid var(--rv-pen);
-  outline-offset: 1px;
-}
-.rv button.quiet {
-  border-color: transparent;
-  color: var(--rv-muted);
 }
 .rv code,
 .rv .rv-no,
 .rv .rv-sign {
   font-family: var(--rv-mono);
-}
-.rv textarea {
-  font: inherit;
-  color: var(--rv-ink);
-  background: var(--rv-card);
-  border: 1px solid var(--rv-rule);
-  border-radius: 3px;
-  padding: 6px 8px;
-  resize: none;
 }
 .rv .add {
   color: var(--rv-add-ink);
@@ -78,19 +44,20 @@
 .rv-head {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 12px 18px 10px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--rv-rule);
+  background: var(--surface-1);
 }
 .rv-kind {
   flex: none;
-  font: 700 11px/1 var(--rv-mono);
-  letter-spacing: 0.14em;
+  font: var(--fw-semibold) var(--fs-2xs)/1 var(--sans);
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--rv-red);
-  border: 1px solid var(--rv-red);
-  border-radius: 3px;
-  padding: 5px 7px;
+  color: var(--dim);
+  background: var(--panel-2);
+  border-radius: var(--r-pill);
+  padding: 4px var(--sp-2);
 }
 .rv-title {
   flex: 1;
@@ -98,7 +65,7 @@
 }
 .rv-title h1 {
   margin: 0;
-  font: 600 19px/1.25 var(--sans);
+  font: var(--fw-semibold) var(--fs-lg)/1.25 var(--sans);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -106,17 +73,43 @@
 .rv-title p {
   margin: 2px 0 0;
   color: var(--rv-muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .rv-title code {
   color: var(--rv-ink);
 }
 .rv-stats {
-  margin-left: 12px;
+  margin-left: var(--sp-2);
+}
+/* The review's state, always on screen: a dot and one word. Static colour only;
+   nothing here animates. */
+.rv-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: var(--sp-3);
+  color: var(--rv-muted);
+  white-space: nowrap;
+}
+.rv-live-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.rv-live-status.busy {
+  color: var(--text);
+}
+.rv-live-status.busy i {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-soft);
+}
+.rv-live-status.err i {
+  background: var(--err);
 }
 .rv-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-1);
   flex: none;
 }
 
@@ -163,40 +156,48 @@
   max-width: 920px;
   margin-inline: auto;
 }
+/* Every column's header is one bar of the same height: its title or tabs on the
+   left, its one action (Expand / Collapse) on the right. */
 .rv .rv-expand {
   flex: none;
   margin-left: auto;
-  align-self: center;
-  border-color: transparent;
-  color: var(--rv-muted);
-  font-size: 12px;
-  padding: 2px 8px;
 }
 .rv .rv-expand[aria-pressed="true"] {
-  color: var(--rv-pen);
-  border-color: var(--rv-pen);
+  background: var(--panel-3);
+  color: var(--text);
 }
-.rv-tabs .rv-expand {
-  margin: 0 6px;
-}
-.rv-margin-head {
+.rv-bar {
+  flex: none;
   display: flex;
   align-items: center;
-  padding-right: 8px;
+  gap: var(--sp-2);
+  height: var(--rv-bar-h);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
   border-bottom: 1px solid var(--rv-rule);
+  background: var(--surface-1);
+}
+.rv-margin-head h2 {
+  margin: 0;
+  font: var(--fw-semibold) var(--fs-xs)/1 var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rv-muted);
 }
 
 @container rv (max-width: 1099px) {
   .rv-switch {
     display: flex;
-    gap: 4px;
-    padding: 6px 12px;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
     border-bottom: 1px solid var(--rv-rule);
   }
+  .rv-switch button {
+    flex: 1;
+  }
   .rv-switch .on {
-    background: var(--rv-pen);
-    border-color: var(--rv-pen);
-    color: var(--accent-ink);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--text);
   }
   .rv-body {
     grid-template-columns: minmax(0, 1fr);
@@ -219,43 +220,56 @@
 }
 
 /* Rail: findings, fixes and files, one at a time */
+/* The rail's tabs are a segmented control inside its bar. */
 .rv-tabs {
-  display: flex;
-  border-bottom: 1px solid var(--rv-rule);
+  gap: var(--sp-0);
+  padding: 0 var(--sp-2);
 }
-.rv .rv-tabs button {
+.rv-tabs [role="tab"] {
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: 26px;
+  padding: 0 var(--sp-2);
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 9px 4px 7px;
-  font: 600 12px var(--sans);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  border-radius: var(--r-sm);
+  background: transparent;
   color: var(--rv-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
 }
-.rv .rv-tabs button.on {
-  color: var(--rv-ink);
-  border-bottom-color: var(--rv-red);
+.rv-tabs [role="tab"]:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.rv-tabs [role="tab"].on {
+  background: var(--panel-3);
+  color: var(--text);
 }
 .rv-count {
-  margin-left: 5px;
-  font: 11px var(--rv-mono);
-  color: var(--rv-red);
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--panel-2);
+  color: var(--dim);
+  font: var(--fs-2xs)/16px var(--rv-mono);
+  text-align: center;
 }
 .rv-rail-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 10px;
+  padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .rv-hint {
-  margin: 4px 2px;
+  margin: var(--sp-1) var(--sp-1);
   color: var(--rv-muted);
-  font: 13px/1.5 var(--sans);
+  font: var(--fs-sm)/1.5 var(--sans);
 }
 
 /* Findings: marginalia, ruled in the colour of their severity */
@@ -264,7 +278,7 @@
   background: var(--rv-paper);
   border: 1px solid var(--rv-rule);
   border-left: 4px solid var(--sev);
-  border-radius: 3px;
+  border-radius: var(--r-md);
   padding: 8px 10px;
 }
 .sev-high {
@@ -391,7 +405,7 @@
   padding: 8px 10px;
   background: var(--rv-paper);
   border: 1px solid var(--rv-rule);
-  border-radius: 3px;
+  border-radius: var(--r-md);
 }
 .rv-fix-top {
   display: flex;
@@ -440,7 +454,7 @@
   align-items: center;
   width: 100%;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--r-md);
   padding: 4px 6px;
   text-align: left;
   color: var(--rv-ink);
@@ -494,13 +508,9 @@
   flex-direction: column;
 }
 .rv-file-head {
-  display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--rv-rule);
-  background: var(--rv-card);
+  gap: var(--sp-3);
+  padding-left: var(--sp-4);
 }
 .rv-file-head code {
   font-size: 12px;
@@ -605,14 +615,6 @@
 }
 
 /* The reviewer's margin */
-.rv-margin h2 {
-  margin: 0;
-  padding: 9px 14px 7px;
-  font: 600 12px var(--sans);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--rv-muted);
-}
 .rv-notes {
   flex: 1;
   min-height: 0;
@@ -658,7 +660,7 @@
   background: var(--log-code-bg, var(--surface-2));
   color: var(--rv-ink);
   border: 1px solid var(--rv-rule);
-  border-radius: 3px;
+  border-radius: var(--r-md);
   padding: 8px 10px;
   overflow: auto;
 }
@@ -689,26 +691,26 @@
   padding: 0 14px 8px;
 }
 .rv-asks button {
-  font-size: 12px;
-  border-radius: 12px;
+  font-size: var(--fs-xs);
+  border-radius: var(--r-pill);
+  padding: 3px var(--sp-2);
 }
+/* The composer: the note fills the row and Send stands as tall as it. */
 .rv-ask {
   display: flex;
-  gap: 6px;
-  align-items: flex-end;
-  padding: 10px 14px 12px;
+  gap: var(--sp-2);
+  align-items: stretch;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--rv-rule);
+  background: var(--surface-1);
 }
 .rv-ask textarea {
   flex: 1;
+  min-width: 0;
+  min-height: 56px;
 }
 .rv-ask button {
-  background: var(--rv-pen);
-  border-color: var(--rv-pen);
-  color: var(--accent-ink);
-}
-.rv-ask button:hover:not(:disabled) {
-  background: var(--accent-2);
+  min-width: 64px;
 }
 .rv-batch {
   display: flex;

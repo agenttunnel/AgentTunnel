@@ -12,6 +12,8 @@ import { ReviewDiff } from "./ReviewDiff";
 
 /** The daemon refuses a fifth subthread; the button says so before it comes to that. */
 const MAX_SUBTHREADS = 4;
+/** How often the desk renews its watch on the review. The daemon drops a watch after 60s without one. */
+const REVIEW_BEAT_MS = 20_000;
 
 type Branch = { branch: string; base: string; url: string; clipped: boolean; diff: DiffLike };
 /** Where a fix runs: a subthread or the pipeline's build share this review's
@@ -96,6 +98,10 @@ export function ReviewWorkspace({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [spawning, setSpawning] = useState("");
   const [custom, setCustom] = useState("");
+  // Bumps whenever the desk should read the checkout again: the daemon saw it
+  // move, the socket came back, or the desk was just opened.
+  const [tick, setTick] = useState(0);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
   useEscapeClose(() => setExpanded(null), expanded !== null);
 
   const load = useCallback(() => {
@@ -106,6 +112,7 @@ export function ReviewWorkspace({
         if (!live) return;
         setBranch(b);
         setLoadError("");
+        setCheckedAt(Date.now());
       })
       .catch((e) => live && setLoadError(e instanceof Error ? e.message : String(e)));
     return () => {
@@ -113,13 +120,36 @@ export function ReviewWorkspace({
     };
   }, [rpc, thread.id]);
 
+  // The daemon watches the shown review's checkout and pushes review.changed
+  // when a commit or an edit moves it. The beat keeps that watch alive; the
+  // first beat also tells the desk to read, so the read follows the watch.
+  useEffect(() => {
+    let live = true;
+    const beat = () => rpc.call("review.watch", { threadId: thread.id }).catch(() => undefined);
+    void beat().finally(() => live && setTick((n) => n + 1));
+    const timer = window.setInterval(() => void beat(), REVIEW_BEAT_MS);
+    const offReconnect = rpc.onReconnect(() => setTick((n) => n + 1));
+    const offChanged = rpc.onNotification(({ method, params }) => {
+      if (method === "review.changed" && (params as { threadId?: string } | null)?.threadId === thread.id) {
+        setTick((n) => n + 1);
+      }
+    });
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      offReconnect();
+      offChanged();
+    };
+  }, [rpc, thread.id]);
+
   // The pipeline's build and fix subthreads edit this review's checkout. Read
-  // the diff again whenever the last of them, or a review pass, goes idle.
+  // the diff again whenever the last of them, or a review pass, goes idle, and
+  // whenever the daemon reports a change.
   const build = thread.pipelineFrom ? threads.find((t) => t.id === thread.pipelineFrom) : undefined;
   const editing =
     working ||
     threads.some((t) => (t.id === thread.pipelineFrom || t.parentThreadId === thread.id) && (t.runningAgents ?? 0) > 0);
-  useEffect(() => (editing ? undefined : load()), [editing, load]);
+  useEffect(() => (editing ? undefined : load()), [editing, load, tick]);
 
   const batch = useMemo(() => batchOf(threads, thread), [threads, thread.reviewBatch]);
 
@@ -236,7 +266,7 @@ export function ReviewWorkspace({
   const expandButton = (p: Pane) => (
     <button
       type="button"
-      className="rv-expand"
+      className="rv-expand ghost sm"
       aria-pressed={expanded === p}
       title={expanded === p ? "Back to three columns (Esc)" : `Read the ${PANE_LABEL[p]} at full width`}
       onClick={() => setExpanded(expanded === p ? null : p)}
@@ -244,6 +274,17 @@ export function ReviewWorkspace({
       {expanded === p ? "Collapse" : "Expand"}
     </button>
   );
+
+  // One word for the header: what the review is doing, or that it is current.
+  const fixing = subthreads.filter((t) => (t.runningAgents ?? 0) > 0).length + (build && (build.runningAgents ?? 0) > 0 ? 1 : 0);
+  const status = working
+    ? { label: "Reviewing", tone: "busy" }
+    : fixing > 0
+      ? { label: `Fixing in ${fixing}`, tone: "busy" }
+      : loadError
+        ? { label: "Checkout unreadable", tone: "err" }
+        : { label: "Up to date", tone: "" };
+  const readAt = checkedAt ? `Read at ${new Date(checkedAt).toLocaleTimeString()}` : "Reading the checkout";
 
   return (
     <div className="rv" data-pane={pane} data-expanded={expanded ?? undefined}>
@@ -260,6 +301,10 @@ export function ReviewWorkspace({
                 <b className="del">−{totals.del}</b>
               </span>
             )}
+            <span className={`rv-live-status ${status.tone}`} title={readAt} role="status">
+              <i aria-hidden="true" />
+              {status.label}
+            </span>
           </p>
         </div>
         <div className="rv-actions">
@@ -308,7 +353,7 @@ export function ReviewWorkspace({
 
       <div className="rv-body">
       <aside className="rv-rail">
-        <div className="rv-tabs" role="tablist" aria-label="Review index">
+        <div className="rv-tabs rv-bar" role="tablist" aria-label="Review index">
           {(
             [
               ["findings", "Findings", openList.length],
@@ -329,7 +374,7 @@ export function ReviewWorkspace({
             {picks.length === 0 ? (
               <>
                 <span>Tick findings to fix them together in one thread.</span>
-                <button type="button" className="quiet" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
+                <button type="button" className="ghost" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
                   Select all
                 </button>
               </>
@@ -347,7 +392,7 @@ export function ReviewWorkspace({
                     {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                   </button>
                 ))}
-                <button type="button" className="quiet" onClick={() => setSelected(new Set())}>
+                <button type="button" className="ghost" onClick={() => setSelected(new Set())}>
                   Clear
                 </button>
               </>
@@ -443,7 +488,7 @@ export function ReviewWorkspace({
                               {spawning === `${f.key}:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                             </button>
                           ))}
-                          <button type="button" className="quiet" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
+                          <button type="button" className="ghost" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
                             Set aside
                           </button>
                         </>
@@ -557,7 +602,7 @@ export function ReviewWorkspace({
           <div className="rv-empty">This branch has no changes against {branch.base}.</div>
         ) : (
           <>
-            <div className="rv-file-head">
+            <div className="rv-file-head rv-bar">
               <code>{file.path}</code>
               <span className="rv-delta">
                 <b className="add">+{file.additions}</b> <b className="del">−{file.deletions}</b>
@@ -716,7 +761,7 @@ function Margin({
 
   return (
     <section className="rv-margin" aria-label="Conversation with the reviewer">
-      <div className="rv-margin-head">
+      <div className="rv-margin-head rv-bar">
         <h2>Reviewer</h2>
         {expand}
       </div>
@@ -771,7 +816,7 @@ function Margin({
           onKeyDown={onKey}
           placeholder={working ? "Steer the reviewer…" : "Ask the reviewer, or request another pass…"}
         />
-        <button type="button" disabled={!draft.trim()} onClick={send}>
+        <button type="button" className="primary" disabled={!draft.trim()} onClick={send}>
           Send
         </button>
       </div>
