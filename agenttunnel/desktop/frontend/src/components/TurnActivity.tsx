@@ -5,7 +5,7 @@ import { LiveLog } from "./LiveLog";
 type Agents = Record<string, { status?: string } | undefined> | undefined;
 
 /** What the lead is doing now, read from its newest log line this turn. */
-type LeadStatus = { kind: "starting" | "thinking" | "writing" | "command" | "edit" | "tool"; detail: string };
+export type LeadStatus = { kind: "starting" | "thinking" | "writing" | "command" | "edit" | "tool"; detail: string };
 
 const EDIT_TOOL = /edit|write|patch|apply/i;
 
@@ -29,7 +29,7 @@ export function leadStatus(lines: LiveLine[], leads: ReadonlySet<string>, since:
   return { kind: "starting", detail: "" };
 }
 
-const KIND_LABEL: Record<LeadStatus["kind"], string> = {
+export const KIND_LABEL: Record<LeadStatus["kind"], string> = {
   starting: "Starting",
   thinking: "Thinking",
   writing: "Writing the reply",
@@ -44,7 +44,7 @@ function clip(s: string, n: number): string {
 }
 
 /** Ticks once a second; only this node re-renders. */
-function Elapsed({ since }: { since: number }) {
+export function Elapsed({ since }: { since: number }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => tick((n) => n + 1), 1000);
