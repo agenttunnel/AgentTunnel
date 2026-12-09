@@ -2506,6 +2506,24 @@ export default function App() {
   // A solo thread with no subagents has no team to show: the graph, peer
   // messages, Agents panel and Peer chat switch only render empty states.
   const soloOnly = !!thread?.soloRuntime && !agents.some((a) => a.parentAgentId);
+  // The solo agent's harness session, which the header button continues in the
+  // harness CLI. An interview or a thread that has not run has none.
+  const soloSessionAgent = soloOnly ? agents.find((a) => !a.parentAgentId && a.harnessSession) : undefined;
+  const [resumeCopied, setResumeCopied] = useState(false);
+  useEffect(() => {
+    if (!resumeCopied) return;
+    const t = setTimeout(() => setResumeCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [resumeCopied]);
+  const resumeSolo = useLatestCallback(async (agentId: string) => {
+    try {
+      const copied = await writeClipboard(await resumeAgent(agentId));
+      if (copied) setResumeCopied(true);
+      else setError("Could not copy the command.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  });
   useEffect(() => {
     if (soloOnly && (tab === "graph" || tab === "p2p" || (tab === "panel" && asideActive === "agents"))) setTab("chat");
   }, [soloOnly, tab, asideActive]);
@@ -5311,6 +5329,15 @@ export default function App() {
               >
                 <span className="sw" /> Peer chat
               </div>
+            )}
+            {minimal.shows("headerActions") && soloSessionAgent && (
+              <button
+                type="button"
+                onClick={() => void resumeSolo(soloSessionAgent.id)}
+                title="Copies a shell command that continues this session in its harness CLI"
+              >
+                {resumeCopied ? "Command copied" : "Resume in harness"}
+              </button>
             )}
             {minimal.shows("headerActions") && !!thread?.soloRuntime && (
               <div
