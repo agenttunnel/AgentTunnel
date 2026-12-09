@@ -10,6 +10,7 @@ import {
   overlayProgress,
   overlaySections,
   preferredProject,
+  projectSections,
   type LauncherActions,
   type OverlayThread,
 } from "../src/lib/overlay";
@@ -48,13 +49,25 @@ test("archived threads never show", () => {
   expect(keys("", [t("a", { archived: true }), t("b")])).toEqual(["thread:b"]);
 });
 
-test("a query leads with start rows, then the orchestrator, then the matching threads", () => {
+test("a query leads with one start row, then the orchestrator, then the matching threads", () => {
   const threads = [t("fix login", { projectId: "p2" }), t("add overlay")];
   const sections = overlaySections("overlay", projects, threads);
   expect(sections.map((s) => s.title)).toEqual(["Start a thread", "Orchestrator", "Threads"]);
-  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new:p2", "new:p1", "master", "thread:add overlay"]);
+  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new", "master", "thread:add overlay"]);
   const first = overlayItems(sections)[0];
   expect(first.kind === "new" && first.prompt).toBe("overlay");
+});
+
+test("the project picker lists projects with the preferred one first, narrowed by the typed filter", () => {
+  const threads = [t("fix login", { projectId: "p2" })];
+  expect(overlayItems(projectSections("", "ship it", projects, threads)).map((i) => i.key)).toEqual([
+    "project:p2",
+    "project:p1",
+  ]);
+  const narrowed = overlayItems(projectSections("SITE", "ship it", projects, threads));
+  expect(narrowed.map((i) => i.key)).toEqual(["project:p2"]);
+  expect(narrowed[0]).toMatchObject({ kind: "project", prompt: "ship it" });
+  expect(projectSections("nope", "ship it", projects, threads)).toEqual([]);
 });
 
 test("the preferred project is the newest live thread's, else the first project", () => {
@@ -129,6 +142,7 @@ const actions = (calls: string[]): LauncherActions => ({
   togglePeers: noop,
   btw: (q) => calls.push(`btw ${q}`),
   newThread: (p) => calls.push(`new ${p}`),
+  start: (mode, prompt) => calls.push(`start ${mode} ${prompt}`.trim()),
   rename: (title) => calls.push(`rename ${title}`),
   archive: noop,
   remove: noop,
@@ -147,6 +161,30 @@ test("the launcher offers every composer command, forwarding window ones to the 
   cmds.find((c) => c.name === "stop")!.run("");
   cmds.find((c) => c.name === "new")!.run("ship it");
   expect(calls).toEqual(["forward review", "forward split down", "stop", "new ship it"]);
+});
+
+test("/start takes a mode as its first word and the rest as the prompt", () => {
+  const calls: string[] = [];
+  const cmds = launcherCommands(() => actions(calls), true);
+  const start = cmds.find((c) => c.name === "start")!;
+  start.run("plan how do auth work");
+  start.run("design draw the pipeline");
+  start.run("review https://github.com/o/r/pull/9");
+  start.run("fix the flaky test");
+  // An unknown first word is the prompt, not a mode.
+  start.run("");
+  expect(calls).toEqual([
+    "start plan how do auth work",
+    "start design draw the pipeline",
+    "start review https://github.com/o/r/pull/9",
+    "start implement fix the flaky test",
+    "start implement",
+  ]);
+});
+
+test("the launcher offers /start even without a desktop window to forward to", () => {
+  // Starting a thread is a daemon call, not a window command.
+  expect(launcherCommands(() => actions([]), false).map((c) => c.name)).toContain("start");
 });
 
 test("without a desktop window the launcher drops the commands it cannot forward", () => {

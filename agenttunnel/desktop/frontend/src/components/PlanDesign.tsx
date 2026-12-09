@@ -3,6 +3,7 @@ import type { ThreadState } from "../App";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
 import { useEscapeClose } from "../lib/escape";
 import type { Rpc } from "../lib/rpc";
+import { DesignExport } from "./DesignExport";
 import { Markdown, MermaidDiagram } from "./Markdown";
 
 // Excalidraw is large: the canvas loads when a diagram is first drawn, not with the board.
@@ -83,19 +84,22 @@ export function PlanDesign({ rpc, thread, working, onSend, onError }: PlanDesign
             {edited && " · edited by you, the planner revises from your version"}
           </p>
         </div>
-        <div className="design-views" role="tablist" aria-label="Design view">
-          {(["board", "document"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="tab"
-              aria-selected={view === v}
-              className={`sm${view === v ? " on" : ""}`}
-              onClick={() => setView(v)}
-            >
-              {v === "board" ? "Diagrams" : "Document"}
-            </button>
-          ))}
+        <div className="design-tools">
+          <div className="design-views" role="tablist" aria-label="Design view">
+            {(["board", "document"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                className={`sm${view === v ? " on" : ""}`}
+                onClick={() => setView(v)}
+              >
+                {v === "board" ? "Diagrams" : "Document"}
+              </button>
+            ))}
+          </div>
+          <DesignExport text={plan} threadTitle={thread.title} onError={onError} />
         </div>
       </header>
       {working && <p className="design-note">The planner is revising the plan. Editing unlocks when it finishes.</p>}

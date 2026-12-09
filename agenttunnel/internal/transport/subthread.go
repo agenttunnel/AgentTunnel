@@ -14,8 +14,8 @@ import (
 // an agent id: the report comes from a thread, not from one of its agents.
 const subthreadSender = contracts.AgentID("subthread")
 
-// startSubthread opens a new thread for unrelated work the parent's lead wants
-// kept in its own context, and runs the task as that thread's first turn. The
+// startSubthread opens a new thread for a part of the parent's work that ships
+// on its own, and runs the task as that thread's first turn. The
 // subthread is a thread of its own with its own orchestrator, filed under the
 // parent's project, or under projectID when the lead names another project.
 // The turn runs in the background; the parent's tool call returns as soon as
@@ -42,9 +42,9 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 			return "", fmt.Errorf("%w: %v", domain.ErrInvalidCommand, err)
 		}
 	} else {
-		// The child shares the parent's worktree, so the parent's must be live
-		// first: re-cut if it vanished. If that cannot be done, no subthread is
-		// created.
+		// The child's branch is cut from the parent's, so the parent's worktree
+		// must be live first: re-cut if it vanished. If that cannot be done, no
+		// subthread is created.
 		if err := d.ensureWorktree(ctx, parent, ""); err != nil {
 			return "", err
 		}
@@ -64,17 +64,30 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 	}
 	create := contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
-		ProjectID: st.ProjectID, ParentThreadID: parent, Worktree: inheritWorktree(st.Worktree),
+		ProjectID: st.ProjectID, General: st.General, ParentThreadID: parent,
 		Owner: contracts.ThreadOwnerOrchestrator,
 	}
 	if foreign {
 		// A subthread in another project gets its own worktree there, so its
 		// agents never touch that project's checkout. A project that is not a
-		// repository runs on its path, as a top-level thread would.
+		// repository runs on its path, as a top-level thread would. It is no
+		// longer General: it belongs to that project.
 		create.ProjectID = projectID
+		create.General = false
 		create.Worktree = d.createWorktreeRef(ctx, projectID, subthreadTitle(task), child)
+	} else if st.Worktree != nil {
+		// A subthread in the parent's project is stacked on the parent: its own
+		// worktree, on a branch cut from the parent's committed work, whose pull
+		// request targets the parent's branch. A parent with no worktree (the
+		// project is not a repository) leaves the child on the project path too.
+		ref, err := d.stackedWorktree(ctx, st.ProjectID, subthreadTitle(task), child, st.Worktree.Branch)
+		if err != nil {
+			return "", err
+		}
+		create.Worktree = ref
 	}
 	if err := d.engine.Dispatch(ctx, create); err != nil {
+		d.dropWorktree(ctx, create.ProjectID, create.Worktree)
 		return "", err
 	}
 	// The first turn is what materializes the subthread in its own log.
@@ -97,8 +110,8 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 		// turn; the loop stops when the turn context ends.
 		stopReports := d.startStatusReports(turnCtx, child)
 		defer stopReports()
-		// The same gate as a user turn: if the shared directory vanished since the
-		// spawn, the child re-follows the parent's live worktree before any agent runs.
+		// The same gate as a user turn: if the worktree vanished since the spawn,
+		// it is cut again before any agent runs.
 		runErr := d.ensureWorktree(turnCtx, child, "")
 		if runErr == nil {
 			runErr = d.orch.RunTurn(turnCtx, child, task)
@@ -164,8 +177,8 @@ func (d *Dispatcher) reportSubthread(turnCtx context.Context, parent, child cont
 	})
 }
 
-// subthreadTitle names a cross-project subthread's worktree branch after the
-// first words of its task.
+// subthreadTitle names a subthread's worktree branch after the first words of
+// its task.
 func subthreadTitle(task string) string {
 	words := strings.Fields(task)
 	if len(words) > 6 {

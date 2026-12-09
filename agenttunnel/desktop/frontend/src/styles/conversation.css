@@ -205,6 +205,16 @@
 .md-mermaid-source {
   margin: 0;
 }
+/* A ```fluid page: a sandboxed frame sized to its content by FluidFrame. */
+.md-fluid {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.md-fluid-source {
+  margin: 0;
+}
 .md-code-head {
   display: flex;
   align-items: center;

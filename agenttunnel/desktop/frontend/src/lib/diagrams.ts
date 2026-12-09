@@ -11,12 +11,13 @@ export type Diagram = {
   end: number;
 };
 
-const FENCE = /^```mermaid[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
+/** A ```mermaid fence through its closing fence; group 1 is the source. */
+export const MERMAID_FENCE = /^```mermaid[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
 const HEADING = /^#{1,6}[ \t]+(.+?)[ \t#]*$/gm;
 
 export function diagramsOf(plan: string): Diagram[] {
   const out: Diagram[] = [];
-  for (const m of plan.matchAll(FENCE)) {
+  for (const m of plan.matchAll(MERMAID_FENCE)) {
     const start = (m.index ?? 0) + m[0].indexOf("\n") + 1;
     let title = "";
     for (const h of plan.slice(0, m.index).matchAll(HEADING)) title = h[1];

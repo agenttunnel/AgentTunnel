@@ -17,6 +17,7 @@ import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
+import { AutopilotSection } from "./AutopilotSection";
 import { BrowserNotifyToggle } from "./BrowserNotifyToggle";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { ThinkingPicker } from "./ThinkingPicker";
@@ -215,6 +216,13 @@ export const SettingsSheet = memo(function SettingsSheet({
     flashSaved();
   };
 
+  const toggleFluidUI = async (enabled: boolean) => {
+    if (!rpc) return;
+    const s = await rpc.call<SettingsView>("settings.set", { fluidUI: enabled });
+    setSettings(s);
+    flashSaved();
+  };
+
   useEscapeClose(onClose);
   const boxRef = useDialogFocus<HTMLDivElement>();
   return (
@@ -330,6 +338,17 @@ export const SettingsSheet = memo(function SettingsSheet({
               </button>
             </div>
           </section>
+          {settings.autopilot && (
+            <AutopilotSection
+              rpc={rpc}
+              saved={settings.autopilot}
+              setSettings={setSettings}
+              onSaved={flashSaved}
+              harnessOptionsFor={harnessOptionsFor}
+              modelOptions={modelOptions}
+              refreshModels={refreshModels}
+            />
+          )}
 
           <section className="set-section">
             <h4>Harnesses</h4>
@@ -450,6 +469,25 @@ export const SettingsSheet = memo(function SettingsSheet({
                 {depsBusy ? "Checking…" : "Recheck"}
               </button>
             </div>
+          </section>
+
+          <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} setSettings={setSettings} />
+
+          <section className="set-section">
+            <h4>
+              Fluid UI <span className="badge experimental">Experimental</span>
+            </h4>
+            <div
+              className={`toggle ${settings.fluidUI ? "on" : ""}`}
+              {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
+            >
+              <span className="sw" /> Agents can answer with HTML
+            </div>
+            <p className="hint">
+              The orchestrator, its subagents and solo agents may add a live HTML page to their reply
+              for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
+              no network access. Applies from the next turn.
+            </p>
           </section>
 
           <section className="set-section">
@@ -586,6 +624,57 @@ function MinimalSection() {
           })}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Review mode's standing rules: what every reviewer pass holds a change to. */
+function ReviewRulesSection({
+  rpc,
+  rules,
+  setSettings,
+}: {
+  rpc: Rpc | null;
+  rules: string;
+  setSettings: SetState<SettingsView | null>;
+}) {
+  const [draft, setDraft] = useState(rules);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setDraft(rules), [rules]);
+  const save = async () => {
+    if (!rpc) return;
+    try {
+      setSettings(await rpc.call<SettingsView>("settings.set", { reviewRules: draft }));
+      setError(null);
+      flashSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <section className="set-section">
+      <h4>Review rules</h4>
+      <p className="hint">
+        Standing rules for review mode. Every reviewer pass holds the change to them and files a
+        finding for each one it breaks. One rule per line works best.
+      </p>
+      <label className="field">
+        <span>Rules</span>
+        <textarea
+          className="review-rules"
+          value={draft}
+          rows={6}
+          maxLength={8000}
+          placeholder={"- Every new endpoint has a test.\n- No TODOs without an issue link.\n- Block on anything that writes to user state."}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+      </label>
+      {error && <p className="hint warn">{error}</p>}
+      <div className="sheet-actions">
+        <button disabled={draft.trim() === rules.trim()} onClick={() => void save()}>
+          Save review rules
+        </button>
+      </div>
     </section>
   );
 }

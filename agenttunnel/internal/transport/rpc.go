@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -392,6 +393,7 @@ type ThreadSummary struct {
 	ID        contracts.ThreadID `json:"id"`
 	Title     string             `json:"title"`
 	ProjectID string             `json:"projectId,omitempty"`
+	General   bool               `json:"general,omitempty"`
 	// FirstPrompt is the first human message, truncated so list search can
 	// match against what the thread was actually asked to do.
 	FirstPrompt string    `json:"firstPrompt,omitempty"`
@@ -416,6 +418,10 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// ReviewURL and ReviewBatch are the request a review opened on and the batch
+	// it belongs to; empty for a thread that is not a review or a single one.
+	ReviewURL   string `json:"reviewUrl,omitempty"`
+	ReviewBatch string `json:"reviewBatch,omitempty"`
 	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
@@ -441,6 +447,34 @@ type ThreadSummary struct {
 	// PendingQuestions counts agent questions still waiting on the human, so
 	// clients can flag a thread that needs an answer without loading it.
 	PendingQuestions int `json:"pendingQuestions,omitempty"`
+	// FixOf names the reviews that handed this thread findings to fix, so a
+	// fix thread links back to its review. Derived from each review's
+	// ReviewFixes; absent on threads no review started.
+	FixOf []ReviewFixOrigin `json:"fixOf,omitempty"`
+}
+
+// ReviewFixOrigin is one review a thread fixes findings for, with the
+// findings it was handed (every batch from that review, oldest first).
+type ReviewFixOrigin struct {
+	ReviewID contracts.ThreadID        `json:"reviewId"`
+	Findings []contracts.ReviewFinding `json:"findings"`
+}
+
+// fixOrigins indexes every review's fix links by the thread that fixes them.
+func fixOrigins(reviews []*domain.ThreadState) map[contracts.ThreadID][]ReviewFixOrigin {
+	out := map[contracts.ThreadID][]ReviewFixOrigin{}
+	for _, st := range reviews {
+		for _, fix := range st.ReviewFixes {
+			list := out[fix.ThreadID]
+			if n := len(list); n > 0 && list[n-1].ReviewID == st.ID {
+				list[n-1].Findings = append(list[n-1].Findings, fix.Findings...)
+			} else {
+				list = append(list, ReviewFixOrigin{ReviewID: st.ID, Findings: append([]contracts.ReviewFinding(nil), fix.Findings...)})
+			}
+			out[fix.ThreadID] = list
+		}
+	}
+	return out
 }
 
 // soleHarness names the harness of a thread's only agent, or "" when the
@@ -465,6 +499,9 @@ type (
 	createThreadParams struct {
 		Title     string `json:"title"`
 		ProjectID string `json:"projectId"`
+		// General creates a thread with no project: no worktree, home as its
+		// working directory. Sent without a projectId.
+		General bool `json:"general,omitempty"`
 		// Worktree cuts the thread's worktree up front instead of on its first turn.
 		Worktree bool `json:"worktree"`
 		// Draft creates a thread that waits for its first turn. Worktree is
@@ -542,6 +579,9 @@ type (
 	setInterviewParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Enabled  bool               `json:"enabled"`
+		// Agents is how many reviewers read the request in parallel; nil keeps
+		// the thread's current count.
+		Agents *int `json:"agents,omitempty"`
 	}
 	setRoleRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
@@ -1222,7 +1262,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: id,
-			Title: p.Title, ProjectID: p.ProjectID, Worktree: wt,
+			Title: p.Title, ProjectID: p.ProjectID, General: p.General, Worktree: wt,
 			Draft: p.Draft, Description: p.Description, Issue: p.Issue,
 			Owner: contracts.ThreadOwnerUser,
 		}); err != nil {
@@ -1255,10 +1295,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			createdAt time.Time
 		}
 		rows := make([]summaryRow, 0, len(ids))
+		var reviews []*domain.ThreadState
 		for _, id := range ids {
 			st, err := d.engine.State(ctx, id)
 			if err != nil {
 				return nil, err
+			}
+			if len(st.ReviewFixes) > 0 {
+				reviews = append(reviews, st)
 			}
 			// Master conversations are home-screen chat history, not work
 			// threads; they have their own list (master.history.list) and must
@@ -1281,13 +1325,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 				(st.LastSeenAt == nil || ended.After(*st.LastSeenAt))
 			rows = append(rows, summaryRow{
 				summary: ThreadSummary{
-					ID: id, Title: st.Title, ProjectID: st.ProjectID, UpdatedAt: st.UpdatedAt,
+					ID: id, Title: st.Title, ProjectID: st.ProjectID, General: st.General, UpdatedAt: st.UpdatedAt,
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
+					ReviewURL: st.ReviewURL, ReviewBatch: st.ReviewBatch,
 					DesignRuntime: st.DesignRuntime,
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -1306,9 +1351,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			}
 			return rows[i].createdAt.After(rows[j].createdAt)
 		})
+		origins := fixOrigins(reviews)
 		out := make([]ThreadSummary, len(rows))
 		for i, r := range rows {
 			out[i] = r.summary
+			out[i].FixOf = origins[r.summary.ID]
 		}
 		return out, nil
 
@@ -1974,6 +2021,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: p.ThreadID, Interview: &p.Enabled,
+			ReviewAgents: p.Agents,
 		}); err != nil {
 			return nil, err
 		}
@@ -2208,6 +2256,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			if d.isGeneral(ctx, p.ThreadID) {
+				return gitdiff.Diff{Files: []gitdiff.File{}, Empty: true}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		return gitdiff.WorkingTreeDiff(ctx, wd)
@@ -2222,6 +2273,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.reviewOpen(ctx, p.ThreadID, p.URL)
 
+	case "review.openMany":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			URLs     []string           `json:"urls"`
+			Prompt   string             `json:"prompt"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs, p.Prompt)
+
 	case "review.branch":
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
@@ -2232,16 +2294,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		return d.reviewBranch(ctx, p.ThreadID)
 
 	case "review.fix":
-		var p struct {
-			ThreadID  contracts.ThreadID `json:"threadId"`
-			Task      string             `json:"task"`
-			Title     string             `json:"title"`
-			Subthread bool               `json:"subthread"`
-		}
+		var p reviewFixParams
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return d.reviewFix(ctx, p.ThreadID, p.Task, p.Title, p.Subthread)
+		return d.reviewFix(ctx, p)
 
 	case "pipeline.advance":
 		var p pipelineParams
@@ -2329,6 +2386,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			// A General thread's home folder is too large to walk.
+			if d.isGeneral(ctx, p.ThreadID) {
+				return map[string]any{"root": d.threadWorkdir(ctx, p.ThreadID), "entries": []files.Entry{}, "status": map[string]gitdiff.StatusCode{}}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		entries, err := files.Tree(ctx, wd)
@@ -2354,6 +2415,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		wd := p.Workdir
 		if wd == "" {
+			// A General thread's home folder is too large to search.
+			if d.isGeneral(ctx, p.ThreadID) {
+				return map[string]any{"matches": []files.Match{}}, nil
+			}
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		matches, err := files.Search(ctx, wd, p.Query, p.Limit)
@@ -2464,6 +2529,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.Lead != nil && p.Lead.Harness != "" && !contracts.Harness(p.Lead.Harness).Valid() {
 			return nil, fmt.Errorf("unknown harness %q", p.Lead.Harness)
 		}
+		if p.Autopilot != nil {
+			switch p.Autopilot.Mode {
+			case contracts.AutopilotOff, contracts.AutopilotShadow, contracts.AutopilotOn:
+			default:
+				return nil, fmt.Errorf("unknown autopilot mode %q", p.Autopilot.Mode)
+			}
+			if u, err := url.Parse(strings.TrimSpace(p.Autopilot.Endpoint)); p.Autopilot.Endpoint != "" && (err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "") {
+				return nil, fmt.Errorf("autopilot server %q must be an http or https URL", p.Autopilot.Endpoint)
+			}
+			d.settings.SetAutopilot(*p.Autopilot)
+		}
 		if p.Workdir != nil {
 			d.settings.SetWorkdir(*p.Workdir)
 		}
@@ -2505,6 +2581,12 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if p.ExperimentalRoles != nil {
 			d.settings.SetExperimentalRoles(*p.ExperimentalRoles)
+		}
+		if p.FluidUI != nil {
+			d.settings.SetFluidUI(*p.FluidUI)
+		}
+		if p.ReviewRules != nil {
+			d.settings.SetReviewRules(*p.ReviewRules)
 		}
 		return d.settingsView(), nil
 
@@ -2914,6 +2996,13 @@ func (d *Dispatcher) threadWorkdir(ctx context.Context, id contracts.ThreadID) s
 	return d.stateWorkdir(st)
 }
 
+// isGeneral reports whether a thread is a General thread. The guarded RPCs
+// use it to skip scanning the home folder when a client sent no workdir.
+func (d *Dispatcher) isGeneral(ctx context.Context, id contracts.ThreadID) bool {
+	st, err := d.engine.State(ctx, id)
+	return err == nil && st.General
+}
+
 // threadRoot is threadWorkdir for callers that must not guess: an unknown
 // thread is an error, never the daemon default. engine.State returns an empty
 // state rather than failing for an id it has never seen, so Exists is the test.
@@ -2935,6 +3024,9 @@ func (d *Dispatcher) stateWorkdir(st *domain.ThreadState) string {
 		return ""
 	}
 	base := d.settings.Workdir()
+	if st.General {
+		base = orchestrator.GeneralWorkdir(base)
+	}
 	if st.ProjectID != "" {
 		if project, ok := d.settings.Project(st.ProjectID); ok && project.Path != "" {
 			base = project.Path
@@ -3158,7 +3250,7 @@ func (d *Dispatcher) forkThread(ctx context.Context, p forkThreadParams) (any, e
 	id := d.newThreadID()
 	if err := d.engine.Dispatch(ctx, contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadFork, ThreadID: id,
-		Title: src.Title + " (branch)", ProjectID: src.ProjectID, Transcript: transcript,
+		Title: src.Title + " (branch)", ProjectID: src.ProjectID, General: src.General, Transcript: transcript,
 	}); err != nil {
 		return nil, err
 	}
@@ -3277,6 +3369,12 @@ type SettingsView struct {
 	ConfigPath        string              `json:"configPath"`
 	StaleAfterMinutes int                 `json:"staleAfterMinutes"`
 	ExperimentalRoles bool                `json:"experimentalRoles"`
+	// FluidUI lets agents answer with HTML the desktop renders in the thread.
+	FluidUI bool `json:"fluidUI"`
+	// ReviewRules are the user's standing rules for every review-mode pass.
+	ReviewRules string `json:"reviewRules"`
+	// Autopilot is the experimental decision-model setup.
+	Autopilot contracts.AutopilotConfig `json:"autopilot"`
 }
 
 type settingsPatch struct {
@@ -3305,7 +3403,11 @@ type settingsPatch struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
 	} `json:"roleEnabled"`
-	ExperimentalRoles *bool `json:"experimentalRoles"`
+	ExperimentalRoles *bool   `json:"experimentalRoles"`
+	FluidUI           *bool   `json:"fluidUI"`
+	ReviewRules       *string `json:"reviewRules"`
+	// Autopilot replaces the whole setup.
+	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
 }
 
 func (d *Dispatcher) settingsView() SettingsView {
@@ -3316,6 +3418,9 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.ConfigPath = d.settings.Path()
 		view.StaleAfterMinutes = d.settings.StaleAfterMinutes()
 		view.ExperimentalRoles = d.settings.ExperimentalRoles()
+		view.FluidUI = d.settings.FluidUI()
+		view.ReviewRules = d.settings.ReviewRules()
+		view.Autopilot = d.settings.Autopilot()
 		for m := range d.settings.ApprovedModels() {
 			view.ApprovedModels = append(view.ApprovedModels, m)
 		}

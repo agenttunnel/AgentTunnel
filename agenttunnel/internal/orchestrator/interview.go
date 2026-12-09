@@ -13,6 +13,29 @@ import (
 // change is clipped and the agent reads the rest from the checkout with git.
 const interviewDiffBudget = 120_000
 
+// promptArgLimit keeps an interview prompt under Linux's limit on one argument
+// (MAX_ARG_STRLEN, 128 KiB): every driver passes the prompt as an argument. The
+// margin covers the Fluid UI and image notes solo.go appends after the build.
+const promptArgLimit = 120_000
+
+// clipSlack is the room left for the "diff was clipped" note when the diff is
+// shortened to fit promptArgLimit.
+const clipSlack = 512
+
+// clipLines cuts text to at most max bytes, at a line boundary when it can.
+func clipLines(text string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(text) <= max {
+		return text
+	}
+	if cut := strings.LastIndexByte(text[:max], '\n'); cut >= 0 {
+		return text[:cut+1]
+	}
+	return text[:max]
+}
+
 // ingesting reports whether the next interview turn is the ingestion turn: the
 // thread has no reply from the agent yet. A failed ingestion leaves none, so
 // the next turn ingests again.
@@ -32,34 +55,45 @@ Ground rules:
 - Stay honest. The code, the diff and the commit messages are your memory. Where they do not say why something was done, say that, and offer your best reading as a reading.
 - Cite what you rely on as file:line.`
 
+// reviewRulesSection renders the user's standing review rules for any agent that
+// reviews a change: the solo pass and every parallel reviewer share it. Blank
+// rules render nothing.
+func reviewRulesSection(rules string) string {
+	rules = strings.TrimSpace(rules)
+	if rules == "" {
+		return ""
+	}
+	return "\n\n## Review rules\nThe user's standing rules for every review. Hold the change to them, and file a finding for each one it breaks:\n" + rules
+}
+
 // BuildInterviewPrompt assembles the prompt of one PR-interview pass. The
 // branch view is the PR as the daemon saw it at the start of the turn; history
 // is the conversation so far. The ingestion turn asks for the PR's summary and
-// diagrams, and later turns answer the human's question.
-func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool) string {
+// diagrams, and later turns answer the human's question. Rules are the
+// user's own review rules from settings, applied to every pass. reviews carries
+// the parallel reviewers' notes (see reviewNotes) and is only read on ingestion.
+func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
+	prompt := buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+	over := len(prompt) - promptArgLimit
+	if over <= 0 || branch.Diff == "" {
+		return prompt
+	}
+	// The prompt is too long to pass as one argument. The diff gives way, since
+	// the agent can read the rest from the checkout; the notes and rules stay.
+	branch.Diff = clipLines(branch.Diff, len(branch.Diff)-over-clipSlack)
+	branch.Clipped = true
+	return buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+}
+
+// buildInterviewPrompt is BuildInterviewPrompt before the length check.
+func buildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
 	var b strings.Builder
 	b.WriteString(interviewHeader)
-	b.WriteString("\n\n## The pull request\n")
-	fmt.Fprintf(&b, "Branch %s, compared with %s", branch.Branch, branch.Base)
-	if ingest && !branch.Fetched {
-		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
-	}
-	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
-	if len(branch.Commits) > 0 {
-		b.WriteString("\n### Commits\n")
-		b.WriteString(strings.Join(branch.Commits, "\n"))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n### Files changed\n")
-	b.WriteString(strings.TrimSpace(branch.Stat))
-	b.WriteString("\n\n### Diff\n```diff\n")
-	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
-	b.WriteString("\n```\n")
-	if branch.Clipped {
-		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
-	}
+	b.WriteString(reviewRulesSection(rules))
+	writePullRequest(&b, branch, ingest)
 
 	if ingest {
+		b.WriteString(reviews)
 		b.WriteString(interviewIngest)
 	} else if strings.TrimSpace(history) != "" {
 		b.WriteString("\n## Conversation so far\n")
@@ -79,6 +113,30 @@ func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userM
 		fmt.Fprintf(&b, interviewSubthreads, contracts.MaxSubthreads)
 	}
 	return b.String()
+}
+
+// writePullRequest writes the PR section every interview and reviewer prompt
+// shares: the branch's commits, its stat and its diff, clipped when large.
+func writePullRequest(b *strings.Builder, branch gitdiff.BranchView, ingest bool) {
+	b.WriteString("\n\n## The pull request\n")
+	fmt.Fprintf(b, "Branch %s, compared with %s", branch.Branch, branch.Base)
+	if ingest && !branch.Fetched {
+		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
+	}
+	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
+	if len(branch.Commits) > 0 {
+		b.WriteString("\n### Commits\n")
+		b.WriteString(strings.Join(branch.Commits, "\n"))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n### Files changed\n")
+	b.WriteString(strings.TrimSpace(branch.Stat))
+	b.WriteString("\n\n### Diff\n```diff\n")
+	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
+	b.WriteString("\n```\n")
+	if branch.Clipped {
+		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
+	}
 }
 
 const interviewIngest = `

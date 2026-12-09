@@ -291,7 +291,7 @@ func TestMasterThreadReadIsClippedToNewest(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		st.Messages = append(st.Messages, domain.Message{ID: fmt.Sprint(i), Author: "user", Text: fmt.Sprintf("msg-%02d %s", i, strings.Repeat("y", 900))})
 	}
-	read := masterThreadRead("th-a", st)
+	read := masterThreadRead("th-a", st, masterReadBytes, masterReadMessageClip)
 	if len(read) > masterReadBytes+200 {
 		t.Fatalf("read is %d bytes, want at most about %d", len(read), masterReadBytes)
 	}

@@ -104,6 +104,9 @@ const (
 	// card is on screen and in teammates' next prompts without waiting for a
 	// pass to end; see Runner.SaveContext.
 	KindContext Kind = "context"
+	// KindThreadRead reads one thread's recent transcript for an agent on a
+	// General thread. Answered at once with the text; see handleThreadRead.
+	KindThreadRead Kind = "thread-read"
 )
 
 // IsReview reports whether a kind is a review-thread call.

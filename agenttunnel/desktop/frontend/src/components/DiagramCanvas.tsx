@@ -133,14 +133,16 @@ export function DiagramCanvas({ source, onSave, onClose }: DiagramCanvasProps) {
       <div className="diagram-canvas-body">
         {!scene && <div className="dg-empty">Loading canvas…</div>}
         {scene && "elements" in scene && Canvas && (
-          <Canvas
-            key={source}
-            initialData={{ elements: scene.elements }}
-            excalidrawAPI={(next) => {
-              api.current = next;
-            }}
-            theme={theme}
-          />
+          <div className="diagram-canvas-scene">
+            <Canvas
+              key={source}
+              initialData={{ elements: scene.elements }}
+              excalidrawAPI={(next) => {
+                api.current = next;
+              }}
+              theme={theme}
+            />
+          </div>
         )}
         {review && (
           <div className="diagram-canvas-confirm">
