@@ -43,7 +43,8 @@ export function WorktreesPage({
   onOpenThread: (projectId: string, threadId: string) => void;
   onRemove: (projectId: string, path: string, force: boolean) => Promise<void>;
   onPrune: (projectId: string) => Promise<void>;
-  onPruneMerged: (targets: { projectId: string; path: string }[]) => Promise<unknown>;
+  /** Starts removing in the background; the page does not wait on it. */
+  onPruneMerged: (targets: { projectId: string; path: string }[]) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -90,8 +91,12 @@ export function WorktreesPage({
     }
   };
 
-  const pruneAll = () =>
-    run(() => onPruneMerged(ready.map((r) => ({ projectId: r.project.id, path: r.worktree.path }))));
+  // Background: the bulk prune returns at once, so the page stays usable while
+  // checkouts are removed and the list reloads when they are done.
+  const pruneAll = () => {
+    onPruneMerged(ready.map((r) => ({ projectId: r.project.id, path: r.worktree.path })));
+    setBulkConfirm(false);
+  };
 
   const stats: { id: Filter; label: string; count: number; ready?: boolean }[] = [
     { id: "all", label: "Worktrees", count: total },

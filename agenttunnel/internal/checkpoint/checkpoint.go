@@ -103,6 +103,15 @@ func (s *Store) Stats(ctx context.Context, workdir, baseTree, tree string) (Stat
 	return ParseNumstat(out), nil
 }
 
+// Paths lists the files that differ between two trees.
+func (s *Store) Paths(ctx context.Context, workdir, baseTree, tree string) ([]string, error) {
+	out, err := git(ctx, workdir, nil, "diff", "--name-only", "-z", "--no-renames", baseTree, tree)
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), nil
+}
+
 // ParseNumstat reads `git diff --numstat -z` output: "adds\tdels\tpath\0" per
 // file, with "-" for both counts on binary files.
 func ParseNumstat(out string) Stats {

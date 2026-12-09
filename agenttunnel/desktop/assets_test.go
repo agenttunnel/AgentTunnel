@@ -45,3 +45,23 @@ func TestClientAssetsProxiesDaemonRoutesWithBearer(t *testing.T) {
 		t.Fatalf("daemon saw path %q", got)
 	}
 }
+
+// The webview streams an upload with no Content-Length, so the request arrives
+// with ContentLength 0. The bytes must still reach the daemon, not an empty body.
+func TestClientAssetsForwardsStreamedUploadBody(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(body)
+	}))
+	defer daemon.Close()
+
+	h := clientAssets(daemon.URL, "tok", func() map[string]string { return nil })
+	req := httptest.NewRequest("POST", "/attachments?threadId=th_x&name=a.png", nil)
+	req.Body = io.NopCloser(strings.NewReader("streamed bytes"))
+	req.ContentLength = 0
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Body.String() != "streamed bytes" {
+		t.Fatalf("daemon received %q, want the streamed upload", rec.Body.String())
+	}
+}

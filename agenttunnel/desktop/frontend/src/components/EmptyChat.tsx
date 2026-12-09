@@ -15,6 +15,12 @@ const PLAN_STARTERS = [
   "Plan a migration to a newer version of our main dependency, with a rollback path.",
 ];
 
+const DESIGN_STARTERS = [
+  "Diagram how the main parts of this project fit together.",
+  "Draw the request path from the UI to the daemon and back.",
+  "Sketch the data model behind threads and turns.",
+];
+
 const INTERVIEW_STARTERS = [
   "Take in this PR, then walk me through it.",
   "What is the riskiest part of this change?",
@@ -23,20 +29,34 @@ const INTERVIEW_STARTERS = [
 
 /**
  * The empty chat: what to do first. A starter fills the composer (it never
- * sends); the keys are the few worth knowing on day one.
+ * sends); the keys are the few worth knowing on day one. The summary says how
+ * the thread is set up, with a way back to the setup.
  */
 export const EmptyChat = memo(function EmptyChat({
   mode,
+  summary,
+  onChangeSetup,
   onStarter,
 }: {
-  mode: "team" | "solo" | "plan" | "interview";
+  mode: "team" | "solo" | "plan" | "design" | "interview";
+  summary: string;
+  onChangeSetup: () => void;
   onStarter: (text: string) => void;
 }) {
-  const starters = mode === "interview" ? INTERVIEW_STARTERS : mode === "plan" ? PLAN_STARTERS : STARTERS;
+  const starters =
+    mode === "interview"
+      ? INTERVIEW_STARTERS
+      : mode === "plan"
+        ? PLAN_STARTERS
+        : mode === "design"
+          ? DESIGN_STARTERS
+          : STARTERS;
   return (
     <div className="stream-empty empty-chat">
       <img src="/brand-mark.svg" alt="" />
-      <div className="stream-empty-title">{mode === "plan" ? "What should we plan?" : "What should we work on?"}</div>
+      <div className="stream-empty-title">
+        {mode === "plan" ? "What should we plan?" : mode === "design" ? "What should we design?" : "What should we work on?"}
+      </div>
       <div className="stream-empty-sub">
         {mode === "interview"
           ? "Ask the PR anything: why it was done this way, what it risks, what it left out."
@@ -44,7 +64,15 @@ export const EmptyChat = memo(function EmptyChat({
           ? "Describe the task. One agent runs the whole turn."
           : mode === "plan"
             ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
-            : "Describe the task. The orchestrator plans it and dispatches your team."}
+            : mode === "design"
+              ? "Describe the system. A designer draws it as diagrams you can edit; nothing is changed."
+              : "Describe the task. The orchestrator plans it and dispatches your team."}
+      </div>
+      <div className="empty-setup">
+        <span>{summary}</span>
+        <button type="button" onClick={onChangeSetup}>
+          Change setup
+        </button>
       </div>
       <div className="starters" role="list" aria-label="Starter prompts">
         {starters.map((s) => (

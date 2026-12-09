@@ -36,6 +36,7 @@ func newOpenFixture(t *testing.T) (*Dispatcher, *Server, string) {
 		Engine:   eng,
 		Logs:     logstore.New(t.TempDir()),
 		Settings: settings.New(t.TempDir()),
+		Roles:    contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 	})
 	srv := NewServer(disp, eng, nil, "", toolbox.New(), nil)
 	httpSrv := httptest.NewServer(srv.Handler())

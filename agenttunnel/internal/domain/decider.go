@@ -29,6 +29,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if s.Exists {
 			return nil, ErrThreadExists
 		}
+		if err := validateCreate(cmd); err != nil {
+			return nil, err
+		}
 		title := strings.TrimSpace(cmd.Title)
 		if title == "" {
 			title = contracts.DefaultThreadTitle
@@ -41,7 +44,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// explicit value; an empty owner reads as the user.
 		return []contracts.EventPayload{
 			contracts.ThreadCreated{
-				Title: title, ProjectID: cmd.ProjectID, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
+				Title: title, ProjectID: cmd.ProjectID, General: cmd.General, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
 				Worktree: cmd.Worktree,
 				Draft:    cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
 				Owner: cmd.Owner.Normalized(),
@@ -59,12 +62,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if len(cmd.Transcript) == 0 {
 			return nil, fmt.Errorf("%w: a fork needs at least one message", ErrInvalidCommand)
 		}
+		if err := validateCreate(cmd); err != nil {
+			return nil, err
+		}
 		title := strings.TrimSpace(cmd.Title)
 		if title == "" {
 			title = contracts.DefaultThreadTitle
 		}
 		payloads := []contracts.EventPayload{
-			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, Owner: cmd.Owner.Normalized()},
+			contracts.ThreadCreated{Title: title, ProjectID: cmd.ProjectID, General: cmd.General, Owner: cmd.Owner.Normalized()},
 			contracts.PeerMailboxSet{Enabled: true},
 			contracts.StatusPeriodSet{PeriodSeconds: contracts.DefaultStatusPeriodSeconds},
 		}
@@ -77,19 +83,22 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if !s.Exists {
 			return nil, ErrThreadNotFound
 		}
+		if s.General {
+			return nil, fmt.Errorf("%w: a General thread has no worktree", ErrInvalidCommand)
+		}
 		if cmd.Worktree == nil || cmd.Worktree.Path == "" {
 			return nil, fmt.Errorf("%w: worktree path is required", ErrInvalidCommand)
 		}
-		// A subthread (or a pipeline review) only ever holds a worktree it shares,
-		// so it may attach (or refresh) an inherited ref and nothing else. A
-		// top-level thread owns at most one worktree, fixed once attached.
+		// A thread that shares a worktree (a pipeline review, or a subthread from
+		// before subthreads owned theirs) may only refresh that inherited ref. A
+		// thread owns at most one worktree, fixed once attached.
 		if s.sharesWorktree() {
 			if !cmd.Worktree.Inherited {
-				return nil, fmt.Errorf("%w: a subthread shares its parent's worktree", ErrInvalidCommand)
+				return nil, fmt.Errorf("%w: thread shares another thread's worktree", ErrInvalidCommand)
 			}
 		} else {
-			if cmd.Worktree.Inherited {
-				return nil, fmt.Errorf("%w: only a subthread inherits a worktree", ErrInvalidCommand)
+			if cmd.Worktree.Inherited && s.ParentThreadID == "" && s.PipelineFrom == "" {
+				return nil, fmt.Errorf("%w: only a subthread or pipeline stage inherits a worktree", ErrInvalidCommand)
 			}
 			if s.Worktree != nil {
 				return nil, fmt.Errorf("%w: thread already has a worktree", ErrInvalidCommand)
@@ -116,8 +125,8 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if s.Worktree == nil {
 			return nil, fmt.Errorf("%w: thread has no worktree to replace", ErrInvalidCommand)
 		}
-		// Same ownership rules as attach: a subthread swaps in an inherited ref,
-		// a top-level thread swaps in one it owns.
+		// Same ownership rules as attach: a shared ref swaps for a shared one, an
+		// owned ref for an owned one.
 		if s.sharesWorktree() != cmd.Worktree.Inherited {
 			return nil, fmt.Errorf("%w: replacement must match the thread's worktree ownership", ErrInvalidCommand)
 		}
@@ -497,10 +506,31 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		if cmd.Interview == nil {
 			return nil, fmt.Errorf("%w: interview value is required", ErrInvalidCommand)
 		}
+		if s.General {
+			return nil, fmt.Errorf("%w: a General thread has no PR to interview", ErrInvalidCommand)
+		}
 		if *cmd.Interview && !s.Solo() {
 			return nil, fmt.Errorf("%w: a PR interview needs solo mode", ErrInvalidCommand)
 		}
-		return []contracts.EventPayload{contracts.InterviewSet{Enabled: *cmd.Interview, URL: cmd.ReviewURL}}, nil
+		if !*cmd.Interview {
+			return []contracts.EventPayload{contracts.InterviewSet{Enabled: false}}, nil
+		}
+		// Omitted fields keep what the thread already has: a setInterview that
+		// only flips reviewer count must not forget the request it reviews.
+		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Batch: s.ReviewBatch, Agents: s.ReviewAgents}
+		if cmd.ReviewURL != "" {
+			set.URL = cmd.ReviewURL
+		}
+		if cmd.ReviewBatch != "" {
+			set.Batch = cmd.ReviewBatch
+		}
+		if cmd.ReviewAgents != nil {
+			if *cmd.ReviewAgents < 0 || *cmd.ReviewAgents > contracts.MaxReviewAgents {
+				return nil, fmt.Errorf("%w: a review takes 0 to %d reviewers", ErrInvalidCommand, contracts.MaxReviewAgents)
+			}
+			set.Agents = *cmd.ReviewAgents
+		}
+		return []contracts.EventPayload{set}, nil
 
 	case contracts.CmdRalphSet:
 		if !s.Exists {
@@ -871,6 +901,33 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{*st}, nil
 
+	case contracts.CmdReviewFixLink:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		fix := cmd.ReviewFix
+		if fix == nil {
+			return nil, fmt.Errorf("%w: review fix is required", ErrInvalidCommand)
+		}
+		if !s.Interview {
+			return nil, fmt.Errorf("%w: only a review links fixes", ErrInvalidCommand)
+		}
+		if fix.ThreadID == "" || !fix.Kind.Valid() {
+			return nil, fmt.Errorf("%w: a review fix needs a thread and a kind", ErrInvalidCommand)
+		}
+		if len(fix.Findings) == 0 || len(fix.Findings) > maxFixFindings {
+			return nil, fmt.Errorf("%w: a fix covers 1 to %d findings", ErrInvalidCommand, maxFixFindings)
+		}
+		for _, f := range fix.Findings {
+			if strings.TrimSpace(f.Key) == "" {
+				return nil, fmt.Errorf("%w: every finding needs a key", ErrInvalidCommand)
+			}
+		}
+		if len(s.ReviewFixes) >= maxReviewFixes {
+			return nil, fmt.Errorf("%w: a review links at most %d fixes", ErrInvalidCommand, maxReviewFixes)
+		}
+		return []contracts.EventPayload{*fix}, nil
+
 	case contracts.CmdQuestionAsk:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -999,6 +1056,18 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 // id/mime shapes. The store already validated them at upload; this is the
 // decisive gate before a turn records them, so a replayed or foreign command
 // cannot smuggle more than the caps allow.
+// validateCreate rejects the project-bound fields on a General thread: it has
+// no project, worktree or forge issue to bind to.
+func validateCreate(cmd contracts.Command) error {
+	if !cmd.General {
+		return nil
+	}
+	if cmd.ProjectID != "" || cmd.Worktree != nil || cmd.Issue != nil {
+		return fmt.Errorf("%w: a General thread takes no project, worktree or issue", ErrInvalidCommand)
+	}
+	return nil
+}
+
 func validateImages(images []contracts.ImageRef) ([]contracts.ImageRef, error) {
 	if len(images) == 0 {
 		return nil, nil

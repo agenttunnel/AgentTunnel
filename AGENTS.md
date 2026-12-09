@@ -97,9 +97,13 @@ Everything is Go plus one TypeScript frontend. Layout (all under
 - Per-thread worktrees are the default workflow (`internal/worktree/`). Each
   project's worktrees live in a sibling `<repo>.worktrees/<slug>-<id8>` on
   branch `agenttunnel/<slug>-<id8>`. Every top-level thread in a git project
-  gets one on its first turn; subthreads inherit their parent's. The Worktrees
+  gets one on its first turn. A subthread in the same project gets its own,
+  cut from its parent's branch, and its PR targets that branch. The Worktrees
   aside tab manages them. `thread.delete` keeps one unless `removeWorktree` is
   set. A declared worktree never resolves back to the project checkout.
+  A General thread (`general` flag, no project) has no worktree: it runs in the
+  user's home folder, and `files.tree`, `files.search` and `review.diff` skip
+  the walk unless the client names a workdir.
 
 Taste:
 

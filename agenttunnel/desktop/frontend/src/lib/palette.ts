@@ -6,6 +6,7 @@
 
 import type { CenterTab, SlashCommand } from "./commands";
 import { fuzzyScore } from "./fuzzy";
+import { placeOf } from "./threads";
 import { ALT, MOD } from "./navKeys";
 import { STATUS_LABEL, threadStatus } from "./threadStatus";
 
@@ -50,8 +51,8 @@ export type PaletteActions<P extends string> = {
   togglePeerMailbox: () => void;
   toggleRalph: () => void;
   toggleCompact: () => void;
-  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Stats or Knowledge. */
-  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
+  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Deliverables, Stats or Knowledge. */
+  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge") => void;
   openHelp: () => void;
 };
 
@@ -70,6 +71,7 @@ const PAGES = [
   { page: "inherited", label: "Go to Inherited context" },
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
+  { page: "deliverables", label: "Go to Deliverables" },
   { page: "stats", label: "Go to Stats" },
   { page: "knowledge", label: "Go to Knowledge" },
 ] as const;
@@ -149,7 +151,7 @@ export function composerItems(a: {
   return out;
 }
 
-export type ThreadLike = Parameters<typeof threadStatus>[0] & { id: string; title: string; projectId?: string };
+export type ThreadLike = Parameters<typeof threadStatus>[0] & { id: string; title: string; projectId?: string; general?: boolean };
 
 /** Every thread, the current project's first; the detail names the project
  * (outside the current one) and any status worth a glance. */
@@ -159,11 +161,12 @@ export function threadItems(
   currentProject: string | null,
   goTo: (t: ThreadLike) => void,
 ): PaletteItem[] {
-  const here = list.filter((t) => t.projectId === currentProject);
-  const there = list.filter((t) => t.projectId !== currentProject);
+  const here = list.filter((t) => placeOf(t) === currentProject);
+  const there = list.filter((t) => placeOf(t) !== currentProject);
   return [...here, ...there].map((t) => {
     const status = STATUS_LABEL[threadStatus(t)];
-    const project = t.projectId !== currentProject && t.projectId ? projectNames.get(t.projectId) : undefined;
+    const place = placeOf(t);
+    const project = place !== currentProject && place ? projectNames.get(place) : undefined;
     return {
       id: `thread:${t.id}`,
       kind: "thread",

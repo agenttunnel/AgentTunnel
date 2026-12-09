@@ -5,6 +5,9 @@
 # Agent state and worktrees
 .agenttunnel/
 
+# Per-turn markdown deliverables, readable in the desktop markdown reader
+.deliverables/
+
 # Node (desktop frontend uses its own lockfile under agenttunnel/desktop/frontend)
 node_modules/
 
@@ -17,3 +20,6 @@ agenttunnel/internal/webui/dist/*
 .DS_Store
 *.log
 .idea/
+
+# Agent deliverables: per-turn markdown written into each thread's checkout
+.deliverables/

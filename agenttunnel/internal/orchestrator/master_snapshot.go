@@ -290,20 +290,20 @@ func (m *Master) readThreads(ctx context.Context, wanted []MasterAction) string 
 			fmt.Fprintf(&b, "### Thread %s\n(not found)\n", w.ThreadID)
 			continue
 		}
-		b.WriteString(masterThreadRead(w.ThreadID, st))
+		b.WriteString(masterThreadRead(w.ThreadID, st, masterReadBytes, masterReadMessageClip))
 	}
 	return b.String()
 }
 
 // masterThreadRead is the thread's recent messages, newest kept when the budget
 // runs out, oldest first in the output.
-func masterThreadRead(id contracts.ThreadID, st *domain.ThreadState) string {
+func masterThreadRead(id contracts.ThreadID, st *domain.ThreadState, budget, clip int) string {
 	var rows []string
 	used := 0
 	for i := len(st.Messages) - 1; i >= 0; i-- {
 		msg := st.Messages[i]
-		row := fmt.Sprintf("- %s: %s\n", msg.Author, clipTitle(oneLine(msg.Text), masterReadMessageClip))
-		if used+len(row) > masterReadBytes {
+		row := fmt.Sprintf("- %s: %s\n", msg.Author, clipTitle(oneLine(msg.Text), clip))
+		if used+len(row) > budget {
 			break
 		}
 		used += len(row)

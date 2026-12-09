@@ -6,7 +6,8 @@
 // looked, then what is still running.
 
 import { ASIDE_META, buildCommands, matchCommands, type AsideTabId, type SlashCommand } from "./commands";
-import { threadSearchScore } from "./threads";
+import type { LaunchMode } from "./launch";
+import { GENERAL_PROJECT, threadSearchScore } from "./threads";
 import { threadStatus, type ThreadStatus } from "./threadStatus";
 
 /** The thread.list fields the launcher reads. */
@@ -14,6 +15,7 @@ export type OverlayThread = {
   id: string;
   title: string;
   projectId?: string;
+  general?: boolean;
   firstPrompt?: string;
   archived?: boolean;
   messages: number;
@@ -39,7 +41,8 @@ export type ThreadItem = {
 };
 
 export type OverlayItem =
-  | { kind: "new"; key: string; project: OverlayProject; prompt: string }
+  | { kind: "new"; key: string; prompt: string }
+  | { kind: "project"; key: string; project: OverlayProject; prompt: string }
   | { kind: "master"; key: string; prompt: string }
   | { kind: "command"; key: string; command: SlashCommand; arg: string }
   | ThreadItem;
@@ -73,11 +76,17 @@ export function preferredProject(threads: OverlayThread[], projects: OverlayProj
   return projects[0];
 }
 
+/** The projects a prompt can start in, the preferred one first. */
+function projectsFor(projects: OverlayProject[], threads: OverlayThread[]): OverlayProject[] {
+  const preferred = preferredProject(threads, projects);
+  return [...(preferred ? [preferred] : []), ...projects.filter((p) => p !== preferred)];
+}
+
 /**
  * The launcher's rows, grouped for rendering. An empty query is one untitled
- * section of live threads. A query leads with the "start a thread" rows (the
- * preferred project first, then every other project) and follows with the
- * threads it matches, best match first.
+ * section of live threads. A query leads with one "start a thread" row, then
+ * the orchestrator, then the threads it matches, best match first. Choosing
+ * the start row opens the project picker (see projectSections).
  */
 export function overlaySections(
   query: string,
@@ -90,7 +99,7 @@ export function overlaySections(
     kind: "thread",
     key: `thread:${t.id}`,
     thread: t,
-    project: t.projectId ? byId.get(t.projectId) : undefined,
+    project: t.general ? GENERAL_PROJECT : t.projectId ? byId.get(t.projectId) : undefined,
     status: threadStatus(t),
   });
   const live = threads.filter((t) => !t.archived);
@@ -105,9 +114,6 @@ export function overlaySections(
     return items.length > 0 ? [{ key: "threads", items }] : [];
   }
 
-  const preferred = preferredProject(threads, projects);
-  const start = (p: OverlayProject): OverlayItem => ({ kind: "new", key: `new:${p.id}`, project: p, prompt });
-  const starts = [...(preferred ? [preferred] : []), ...projects.filter((p) => p !== preferred)].map(start);
   const matches = live
     .flatMap((t) => {
       const project = t.projectId ? byId.get(t.projectId) : undefined;
@@ -119,10 +125,9 @@ export function overlaySections(
 
   const sections: OverlaySection[] = [];
   let left = limit;
-  if (starts.length > 0 && left > 0) {
-    const items = starts.slice(0, left);
-    left -= items.length;
-    sections.push({ key: "start", title: "Start a thread", items });
+  if (projects.length > 0 && left > 0) {
+    left--;
+    sections.push({ key: "start", title: "Start a thread", items: [{ kind: "new", key: "new", prompt }] });
   }
   if (left > 0) {
     left--;
@@ -132,6 +137,23 @@ export function overlaySections(
     sections.push({ key: "matches", title: "Threads", items: matches.slice(0, left) });
   }
   return sections;
+}
+
+/**
+ * The project picker, shown once a prompt is started: the projects it can land
+ * in, narrowed by `filter` (what is typed now), the preferred project first.
+ */
+export function projectSections(
+  filter: string,
+  prompt: string,
+  projects: OverlayProject[],
+  threads: OverlayThread[],
+): OverlaySection[] {
+  const needle = filter.trim().toLowerCase();
+  const items = projectsFor(projects, threads)
+    .filter((p) => p.name.toLowerCase().includes(needle))
+    .map<OverlayItem>((project) => ({ kind: "project", key: `project:${project.id}`, project, prompt }));
+  return items.length > 0 ? [{ key: "projects", title: `Start “${prompt}” in`, items }] : [];
 }
 
 /**
@@ -168,6 +190,9 @@ export type LauncherActions = {
   toggleRalph: () => void;
   btw: (question: string) => void;
   newThread: (prompt: string) => void;
+  /** Opens the start view with a mode preselected and the prompt carried in;
+   * no project picks one yet. */
+  start: (mode: LaunchMode, prompt: string) => void;
   rename: (title: string) => void;
   archive: () => void;
   remove: () => void;
@@ -176,6 +201,22 @@ export type LauncherActions = {
 
 /** Commands the launcher runs itself; every other composer command is forwarded. */
 const LOCAL = new Set(["btw", "auto", "peers", "stop", "new"]);
+
+/**
+ * What a `/start` line asks for: an optional mode as its first word, and the
+ * rest as the first prompt. `/start` cannot delegate to `/plan`, `/design` or
+ * `/review` because those are the composer's own panel and tab commands, so a
+ * mode travels as its argument instead. A first word that names no mode is the
+ * prompt, so `/start fix the build` still works.
+ */
+export function parseStartArg(arg: string): { mode: LaunchMode; prompt: string } {
+  const trimmed = arg.trim();
+  const [word = "", ...rest] = trimmed.split(/\s+/);
+  if (word === "implement" || word === "plan" || word === "design" || word === "review") {
+    return { mode: word, prompt: rest.join(" ") };
+  }
+  return { mode: "implement", prompt: trimmed };
+}
 
 /**
  * The launcher's slash commands: every composer command, so "/" means the same
@@ -204,12 +245,23 @@ export function launcherCommands(a: () => LauncherActions, canForward: boolean):
     closePane: fwd("close-pane"),
   }).flatMap<SlashCommand>((c) => {
     if (c.name === "new") {
-      return [{ ...c, description: "Start a thread with this prompt", args: "<prompt>", run: (p) => a().newThread(p) }];
+      // Runs on Enter with no argument: it opens the start view, which is where
+      // the prompt is typed anyway.
+      return [{ ...c, description: "Start a thread with this prompt", args: "prompt", run: (p) => a().newThread(p) }];
     }
     if (LOCAL.has(c.name)) return [c];
     return canForward ? [{ ...c, hint: "app" }] : [];
   });
   return [
+    {
+      name: "start",
+      description: "Start a thread: pick a project, a mode and its model config",
+      args: "[mode] prompt",
+      run: (arg) => {
+        const { mode, prompt } = parseStartArg(arg);
+        a().start(mode, prompt);
+      },
+    },
     {
       name: "master",
       description: "Ask the master orchestrator: it can start, steer, stop and rename threads",

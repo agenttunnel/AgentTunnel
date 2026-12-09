@@ -461,6 +461,9 @@ type turn struct {
 	// final marks the closing round: leads read the finished work and report,
 	// and nothing they print is dispatched.
 	final bool
+	// failed names the tasks the previous round's wave left failed, so the
+	// leads retry or route around them instead of reporting them.
+	failed []string
 }
 
 // RunTurn executes one user turn end to end. The thread's team of leads takes a
@@ -482,6 +485,17 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	}
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
+		return err
+	}
+
+	// Autopilot, when on, picks this turn's flow and model by setting the
+	// thread's runtimes, so the turn shapes below need not know about it.
+	o.runner.routeTurn(ctx, threadID, userMessage)
+	defer o.runner.forgetMoves(threadID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if state, err = o.runner.engine.State(ctx, threadID); err != nil {
 		return err
 	}
 
@@ -570,10 +584,19 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	leadTexts := make([]string, len(t.leads))
 	var dispatched []contracts.DispatchTask
 	rounds, lastDispatched := 0, false
-	// Steering that arrives during the last budgeted pass earns one more round:
-	// the user typed it into this turn, and a queued steer would otherwise
-	// surface in an unrelated later turn. Each extra round needs a new steer.
-	for pass := 0; pass < o.runner.maxPasses() || o.runner.HasSteering(threadID); pass++ {
+	recovered := false
+	for pass := 0; ; pass++ {
+		// Steering that arrives during the last budgeted pass earns one more
+		// round: the user typed it into this turn, and a queued steer would
+		// otherwise surface in an unrelated later turn. Each extra round needs
+		// a new steer. A last wave that failed earns one recovery round too, so
+		// the turn does not end on a failure no lead got to retry.
+		if pass >= o.runner.maxPasses() && !o.runner.HasSteering(threadID) {
+			if recovered || len(t.failed) == 0 {
+				break
+			}
+			recovered = true
+		}
 		// Steering is drained once per round so every lead weighs it, not just
 		// the first one to speak. Draining is the moment the pass takes it:
 		// record that in the transcript so the client can retire its pending
@@ -614,18 +637,18 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		if err != nil {
 			return err
 		}
-		dispatchedThisRound := false
+		var wave []contracts.DispatchTask
 		rounds++
 		for i, p := range passes {
 			if strings.TrimSpace(p.text) != "" {
 				leadTexts[i] = p.text
 			}
-			if len(p.tasks) > 0 {
-				dispatchedThisRound = true
-				dispatched = append(dispatched, p.tasks...)
-			}
+			wave = append(wave, p.tasks...)
 		}
+		dispatched = append(dispatched, wave...)
+		dispatchedThisRound := len(wave) > 0
 		lastDispatched = dispatchedThisRound
+		t.failed = o.retryable(ctx, threadID, wave)
 		// A round that dispatched nothing still earns another round if the user
 		// steered while it was running, a spawn request is still undecided, or
 		// a peer is waiting on a lead's reply.
@@ -644,20 +667,34 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// Work dispatched in the last round, or a re-check that just ran, has
 	// results no lead has read. One closing pass reads them and writes the
 	// report; whatever it prints is not dispatched.
+	var closingErr error
 	if lastDispatched || rechecked {
 		closing := t
 		closing.final = true
 		passes, err := o.runLeadRound(ctx, closing, rounds, nil, nil)
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
 			return err
-		}
-		for i, p := range passes {
-			if strings.TrimSpace(p.text) != "" {
-				leadTexts[i] = p.text
+		case err != nil:
+			// The team's work is done and recorded. A closing report that
+			// failed must not fail the turn with it: the leads' earlier
+			// reports stand, and the note says what is missing.
+			closingErr = err
+		default:
+			for i, p := range passes {
+				if strings.TrimSpace(p.text) != "" {
+					leadTexts[i] = p.text
+				}
 			}
 		}
 	}
 	finalText := joinLeadTexts(leadTexts)
+	if closingErr != nil {
+		if strings.TrimSpace(finalText) != "" {
+			finalText += "\n\n"
+		}
+		finalText += "Note: the closing report failed (" + closingErr.Error() + "); each task's result is in the shared notebook and its agent's log."
+	}
 
 	// Late peer messages have no next pass to land in. Drain once more so they
 	// surface in the final summary instead of being lost.
@@ -701,6 +738,9 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// a terminal lead is the thread scheduler's "this turn is finished"
 	// signal, and everything the turn left behind must be durable by then or
 	// a dependent schedule compiles its results a beat too early.
+	if o.runner.fluidUI() && strings.TrimSpace(finalText) != "" && !hasFluidBlock(finalText) {
+		finalText = o.addFluidBlock(ctx, t, finalText)
+	}
 	if strings.TrimSpace(finalText) != "" {
 		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 			ID:       o.runner.nextID(),
@@ -725,6 +765,23 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		}()
 	}
 	return nil
+}
+
+// addFluidBlock asks the first lead for the ```fluid block a report owes when
+// fluid UI is on and the report has none, and appends its reply. A failed ask
+// keeps the report and says so, rather than failing a turn whose work is done.
+func (o *Orchestrator) addFluidBlock(ctx context.Context, t turn, report string) string {
+	harness, model, variant := o.runner.leadRuntime(ctx, t.threadID, 0, t.role)
+	rt := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0)
+	if err == nil && hasFluidBlock(text) {
+		return report + "\n\n" + strings.TrimSpace(text)
+	}
+	note := "Note: Fluid UI is on, but the report has no ```fluid block and one could not be added"
+	if err != nil {
+		note += " (" + err.Error() + ")"
+	}
+	return report + "\n\n" + note + "."
 }
 
 // reviewsNeedRecheck reports whether recheckReviews has a reviewer to re-run.
@@ -785,6 +842,32 @@ func (o *Orchestrator) outcomeNote(ctx context.Context, threadID contracts.Threa
 		lines = append(lines, fmt.Sprintf("Note: %d spawn request(s) were not decided", n))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// retryable names the tasks of a finished wave a lead should retry: those that
+// failed, and those cancelled for a reason other than a stop (a broken
+// dependency, a blocked chain). A task the user stopped stays stopped.
+func (o *Orchestrator) retryable(ctx context.Context, threadID contracts.ThreadID, wave []contracts.DispatchTask) []string {
+	if len(wave) == 0 {
+		return nil
+	}
+	state, err := o.runner.engine.State(ctx, threadID)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, task := range wave {
+		a := state.Agents[task.AgentID]
+		if a.Status == contracts.AgentFailed || a.Status == contracts.AgentCancelled && !stopReason(a.Reason) {
+			names = append(names, task.Name)
+		}
+	}
+	return names
+}
+
+// stopReason reports whether a cancelled agent's reason is a deliberate stop.
+func stopReason(reason string) bool {
+	return reason == "stopped" || reason == "turn stopped"
 }
 
 // priorMessages returns the thread's conversation before the current turn. The
@@ -902,6 +985,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
 		Wildcard:          o.runner.experimentalRoles(),
+		FluidUI:           o.runner.fluidUI(),
 		Role:              t.role,
 		UserMessage:       t.message,
 		History:           renderHistory(priorMessages(state, t.message)),
@@ -914,9 +998,11 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
 		Subthreads:        subthreadsOffered(state),
+		PRBase:            stackedBase(state),
 		Projects:          o.runner.projectChoices(),
 		Team:              teamBrief(t.leads, i, peerMailbox),
 		Pass:              pass,
+		Failed:            t.failed,
 		Steering:          steering,
 		Steer:             hasSubagents(state),
 		AgentLogs:         hasSubagents(state),
@@ -1009,6 +1095,7 @@ func (o *Orchestrator) settlePass(ctx context.Context, t turn, orchID contracts.
 	if len(tasks) == 0 {
 		return nil, nil
 	}
+	o.runner.routeTasks(ctx, t.threadID, tasks)
 	if err := o.runner.Dispatch(ctx, t.threadID, tasks); err != nil {
 		return nil, err
 	}
@@ -1036,6 +1123,16 @@ func (o *Orchestrator) leadsHaveMail(t turn) bool {
 // decider would reject, so offering the tool there would only earn an error.
 func subthreadsOffered(state *domain.ThreadState) bool {
 	return state.ParentThreadID == "" && len(state.Subthreads) < contracts.MaxSubthreads && (state.PeerMailbox || state.Solo())
+}
+
+// stackedBase is the branch a subthread's pull request targets: the parent's
+// branch its own worktree was cut from. A thread that is not a subthread, or a
+// subthread sharing its parent's checkout, has none.
+func stackedBase(state *domain.ThreadState) string {
+	if state.ParentThreadID == "" || state.Worktree == nil || state.Worktree.Inherited {
+		return ""
+	}
+	return state.Worktree.Base
 }
 
 // teamBrief tells lead i how its team is organized and what it must agree on

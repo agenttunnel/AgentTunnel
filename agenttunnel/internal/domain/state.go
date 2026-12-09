@@ -41,6 +41,16 @@ type TurnUsage struct {
 	EndedAt time.Time `json:"endedAt,omitempty"`
 	// Failed is set when a lead ended failed or cancelled in this turn.
 	Failed bool `json:"failed,omitempty"`
+	// Runs is when each agent ran in this turn. A lead is dispatched again every
+	// turn, so its Agent record only keeps the latest run; this keeps each turn's.
+	Runs map[contracts.AgentID]AgentRun `json:"runs,omitempty"`
+}
+
+// AgentRun is one agent's run within a turn: when it was dispatched and when it
+// reached a terminal status. EndedAt is zero while the run is still going.
+type AgentRun struct {
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt,omitempty"`
 }
 
 // MailboxMessage is one peer message in a thread's read model: the durable
@@ -90,6 +100,9 @@ type ThreadState struct {
 	Archived  bool   `json:"archived"`
 	Title     string `json:"title"`
 	ProjectID string `json:"projectId,omitempty"`
+	// General is a thread with no project: no worktree, working directory at
+	// home. Set only by thread.create or a fork of a General thread.
+	General bool `json:"general,omitempty"`
 	// LastSeenAt is when a user last saw the thread (opened it, or had it open
 	// when a turn ended). A pointer so "never" is key-absent on the wire, the
 	// same sentinel thread.list's summary uses; the unseen derivation
@@ -142,6 +155,12 @@ type ThreadState struct {
 	// ReviewURL is the pull or merge request an interview was opened on; its
 	// head is checked out in the thread's worktree. Empty for the project's branch.
 	ReviewURL string `json:"reviewUrl,omitempty"`
+	// ReviewBatch is the first thread's id when this review was opened with
+	// others in a multi-MR batch; empty for a single review.
+	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// ReviewAgents is how many reviewers read the request in parallel before the
+	// solo agent merges their notes. 0 and 1 both mean one reviewer.
+	ReviewAgents int `json:"reviewAgents,omitempty"`
 	// RoleRuntimes holds thread-scoped runtime overrides keyed by role id. They
 	// win over the daemon-wide settings.RoleConfig for this thread only, so two
 	// concurrent turns can run different runtimes. Read through RoleRuntimeFor.
@@ -152,6 +171,10 @@ type ThreadState struct {
 	// PipelineFrom is the previous stage of a plan → build → review pipeline:
 	// the thread whose output this one carries on. Fixed at creation.
 	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
+	// AutopilotPick is the runtime Autopilot last applied to this thread's
+	// turns. While the thread still runs on it, Autopilot may pick again; once
+	// the user changes it, their choice stands.
+	AutopilotPick *contracts.LeadRuntime `json:"autopilotPick,omitempty"`
 	// Owner records who started the thread: the user or an orchestrator. It
 	// is fixed at creation. Empty means the user — logs recorded before
 	// owners existed carry no value.
@@ -197,6 +220,10 @@ type ThreadState struct {
 	ReviewComments []ReviewComment `json:"reviewComments"`
 	// ReviewThreads are reviewer comment threads with agent replies, oldest first.
 	ReviewThreads []ReviewThread `json:"reviewThreads"`
+	// ReviewFixes are the fixes a review handed off, oldest first: which
+	// findings went to which thread. A finding handed off again appears again;
+	// the newest entry is its current fix.
+	ReviewFixes []contracts.ReviewFixLinked `json:"reviewFixes,omitempty"`
 
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
@@ -309,9 +336,10 @@ func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
 func (s *ThreadState) Designing() bool { return s.DesignRuntime != nil }
 
 // sharesWorktree reports whether the thread's checkout belongs to another
-// thread: a subthread's parent, or the build a pipeline review reads.
+// thread: the build a pipeline review reads, or the parent of a subthread
+// started before subthreads owned their worktree.
 func (s *ThreadState) sharesWorktree() bool {
-	return s.ParentThreadID != "" || (s.Worktree != nil && s.Worktree.Inherited)
+	return s.Worktree != nil && s.Worktree.Inherited
 }
 
 // Mode is what the thread is for, read from its runtimes, so a thread that
@@ -372,6 +400,21 @@ func (s *ThreadState) turnFor(turn int) *TurnUsage {
 	return &s.Turns[len(s.Turns)-1]
 }
 
+// endRun stamps the end of an agent's latest run. The run belongs to the turn
+// that dispatched it, which is not always the current one: a subagent can finish
+// after a later turn has opened.
+func (s *ThreadState) endRun(agent contracts.AgentID, at time.Time) {
+	for i := len(s.Turns) - 1; i >= 0; i-- {
+		run, ok := s.Turns[i].Runs[agent]
+		if !ok {
+			continue
+		}
+		run.EndedAt = at
+		s.Turns[i].Runs[agent] = run
+		return
+	}
+}
+
 // HasPullRequest reports whether the thread already tracks the request at url.
 func (s *ThreadState) HasPullRequest(url string) bool {
 	for _, ref := range s.PullRequests {
@@ -415,6 +458,11 @@ func (s *ThreadState) Clone() *ThreadState {
 		c.ReviewThreads[i] = t
 		c.ReviewThreads[i].Replies = append([]ReviewReply(nil), t.Replies...)
 	}
+	c.ReviewFixes = make([]contracts.ReviewFixLinked, len(s.ReviewFixes))
+	for i, f := range s.ReviewFixes {
+		c.ReviewFixes[i] = f
+		c.ReviewFixes[i].Findings = append([]contracts.ReviewFinding(nil), f.Findings...)
+	}
 	c.Questions = append([]Question(nil), s.Questions...)
 	c.Subthreads = append([]contracts.ThreadID(nil), s.Subthreads...)
 	if s.Waiting != nil {
@@ -425,6 +473,10 @@ func (s *ThreadState) Clone() *ThreadState {
 	c.TriggeredFrom = append([]contracts.ThreadID(nil), s.TriggeredFrom...)
 	c.PullRequests = append([]contracts.PullRequestRef(nil), s.PullRequests...)
 	c.LeadRuntimes = append([]contracts.LeadRuntime(nil), s.LeadRuntimes...)
+	if s.AutopilotPick != nil {
+		rt := *s.AutopilotPick
+		c.AutopilotPick = &rt
+	}
 	if s.SoloRuntime != nil {
 		rt := *s.SoloRuntime
 		c.SoloRuntime = &rt
@@ -451,6 +503,12 @@ func (s *ThreadState) Clone() *ThreadState {
 		}
 		for k, v := range t.Agents {
 			c.Turns[i].Agents[k] = v
+		}
+		if t.Runs != nil {
+			c.Turns[i].Runs = make(map[contracts.AgentID]AgentRun, len(t.Runs))
+			for k, v := range t.Runs {
+				c.Turns[i].Runs[k] = v
+			}
 		}
 	}
 	c.Steps = make(map[contracts.AgentID][]UsageStep, len(s.Steps))
