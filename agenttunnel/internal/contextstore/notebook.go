@@ -94,6 +94,35 @@ func (n *Notebook) Edit(key string, index int, value, author string) error {
 	return nil
 }
 
+// Insert puts an entry back at index, shifting the later ones down. It undoes a
+// Remove: index may equal the entry count, which appends.
+func (n *Notebook) Insert(key string, index int, value, author string) error {
+	value, author = clean(value), clean(author)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entries := n.entries[key]
+	if index < 0 || index > len(entries) {
+		return ErrNoEntry
+	}
+	order := n.order
+	e := Entry{Author: author, Value: value, At: n.clock()}
+	grown := slices.Insert(slices.Clone(entries), index, e)
+	if _, ok := n.entries[key]; !ok {
+		n.order = append(slices.Clone(n.order), key)
+	}
+	n.entries[key] = grown
+	if err := n.rewrite(); err != nil {
+		if len(entries) == 0 {
+			delete(n.entries, key)
+		} else {
+			n.entries[key] = entries
+		}
+		n.order = order
+		return err
+	}
+	return nil
+}
+
 // Remove drops one entry. A key left with no entries leaves Keys as well.
 func (n *Notebook) Remove(key string, index int) error {
 	n.mu.Lock()

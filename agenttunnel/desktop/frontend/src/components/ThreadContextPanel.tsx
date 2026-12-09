@@ -1,9 +1,11 @@
 import { memo, useEffect, useState } from "react";
 import type { Rpc } from "../lib/rpc";
+import type { HistoryEntry } from "../lib/history";
 
 /** One entry of the thread's shared notebook, in the order the orchestrator reads it. */
 type ContextEntry = { index: number; author: string; at: string; value: string };
-type ContextKey = { key: string; entries: ContextEntry[] };
+/** `card` is set when the key is a shared card, so deleting an entry also changes the card. */
+type ContextKey = { key: string; card?: boolean; entries: ContextEntry[] };
 
 /**
  * The Context view (a center tab): the thread's shared notebook, which the orchestrator, the
@@ -21,6 +23,7 @@ export const ThreadContextPanel = memo(function ThreadContextPanel({
   busy,
   shared,
   onError: setError,
+  record,
 }: {
   rpcRef: { readonly current: Rpc | null };
   activeId: string;
@@ -28,6 +31,8 @@ export const ThreadContextPanel = memo(function ThreadContextPanel({
   /** Identity changes whenever the thread's shared context changes. */
   shared: unknown;
   onError: (message: string) => void;
+  /** Adds a change to the app's undo history. */
+  record: (entry: HistoryEntry) => void;
 }) {
   const [keys, setKeys] = useState<ContextKey[] | null>(null);
   const [reload, setReload] = useState(0);
@@ -49,22 +54,54 @@ export const ThreadContextPanel = memo(function ThreadContextPanel({
     };
   }, [rpcRef, activeId, busy, shared, reload, setError]);
 
-  const saveEntry = async (key: string, index: number, value: string) => {
+  /** Calls the daemon on the live connection, so a history step after a reconnect uses the new one. */
+  const call = (method: string, params: object): Promise<void> => {
     const rpc = rpcRef.current;
-    if (!rpc) return;
+    if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
+    return rpc.call(method, params).then(() => undefined);
+  };
+
+  const saveEntry = async (key: string, index: number, value: string) => {
+    if (!keys) return;
+    const threadId = activeId;
+    const before = keys.find((k) => k.key === key)?.entries[index]?.value;
+    if (before === undefined || before === value) return;
+    const params = (text: string) => ({ threadId, key, index, value: text });
     try {
-      await rpc.call("thread.context.entry.save", { threadId: activeId, key, index, value });
+      await call("thread.context.entry.save", params(value));
+      record({
+        label: "edit context",
+        threadIds: [threadId],
+        undo: () => call("thread.context.entry.save", params(before)),
+        redo: () => call("thread.context.entry.save", params(value)),
+      });
       setReload((n) => n + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const deleteEntry = async (key: string, index: number) => {
-    const rpc = rpcRef.current;
-    if (!rpc) return;
+  const deleteEntry = async (k: ContextKey, entry: ContextEntry) => {
+    const threadId = activeId;
+    const key = k.key;
+    const index = entry.index;
     try {
-      await rpc.call("thread.context.entry.delete", { threadId: activeId, key, index });
+      await call("thread.context.entry.delete", { threadId, key, index });
+      // Undo puts the entry back at its index with its author; a card is shared again.
+      record({
+        label: "remove context entry",
+        threadIds: [threadId],
+        undo: () =>
+          call("thread.context.entry.insert", {
+            threadId,
+            key,
+            index,
+            value: entry.value,
+            author: entry.author,
+            card: !!k.card,
+          }),
+        redo: () => call("thread.context.entry.delete", { threadId, key, index }),
+      });
       setReload((n) => n + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -100,7 +137,7 @@ export const ThreadContextPanel = memo(function ThreadContextPanel({
                   <button
                     className="cm-remove"
                     title="Remove this entry"
-                    onClick={() => deleteEntry(k.key, entry.index)}
+                    onClick={() => deleteEntry(k, entry)}
                   >
                     ×
                   </button>

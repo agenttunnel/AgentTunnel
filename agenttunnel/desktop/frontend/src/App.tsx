@@ -11,7 +11,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Window } from "@wailsio/runtime";
+import { Events, Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
@@ -109,7 +109,7 @@ import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
-import { useHistory } from "./lib/history";
+import { useHistory, type HistoryChange } from "./lib/history";
 import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
@@ -1809,6 +1809,18 @@ export default function App() {
     if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
     return rpc.call(method, params).then(() => undefined);
   };
+  /** Adds a change made in the Overlay palette, a separate window, to this history. */
+  const recordChange = useLatestCallback((change: HistoryChange) => {
+    history.record({
+      label: change.label,
+      threadIds: [change.threadId],
+      undo: () => callDaemon(change.undo.method, change.undo.params),
+      redo: () => callDaemon(change.redo.method, change.redo.params),
+    });
+  });
+  useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
+    if (event.data) recordChange(event.data);
+  }), [recordChange]);
   /** Records a change to one thread's setting: undo restores `before`, redo
    * reapplies `after`, both through the same RPC. */
   const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
@@ -1818,6 +1830,18 @@ export default function App() {
       undo: () => callDaemon(method, { threadId, ...before }),
       redo: () => callDaemon(method, { threadId, ...after }),
     });
+
+  /** The last value this window wrote for each thread setting. A quick repeat click
+   * reads it before the rendered thread catches up, so undo returns to the value
+   * the daemon actually had. The rendered value is the fallback. */
+  const settled = useRef(new Map<string, unknown>());
+  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
+    const key = `${threadId}\u0000${field}`;
+    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
+  };
+  const settle = (threadId: string, field: string, value: unknown) => {
+    settled.current.set(`${threadId}\u0000${field}`, value);
+  };
 
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
@@ -3133,15 +3157,19 @@ export default function App() {
     if (!rpc || !activeId) return;
     const threadId = activeId;
     const method = field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox";
-    await rpc.call(method, { threadId, enabled: value });
     // Callers flip the current value, so the previous one is its negation.
+    const before = settledValue(threadId, field, !value);
+    await rpc.call(method, { threadId, enabled: value });
+    settle(threadId, field, value);
     const name = field === "autoMode" ? "auto mode" : "peer messages";
-    history.record({
-      label: `${name} ${value ? "on" : "off"}`,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, enabled: !value }),
-      redo: () => callDaemon(method, { threadId, enabled: value }),
-    });
+    if (before !== value) {
+      history.record({
+        label: `${name} ${value ? "on" : "off"}`,
+        threadIds: [threadId],
+        undo: () => callDaemon(method, { threadId, enabled: before }),
+        redo: () => callDaemon(method, { threadId, enabled: value }),
+      });
+    }
     refresh(activeId).catch(() => undefined);
   };
 
@@ -3150,10 +3178,13 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const before = thread?.id === activeId ? (thread.autoApprovedModels ?? {}) : null;
+    const threadId = activeId;
+    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
+    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
     try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", activeId, { models: before }, { models });
+      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
+      settle(threadId, "autoApprovedModels", models);
+      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3164,10 +3195,13 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const before = thread?.id === activeId ? (thread.statusPeriodSeconds ?? 0) : null;
+    const threadId = activeId;
+    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
+    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
     try {
-      await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", activeId, { seconds: before }, { seconds });
+      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
+      settle(threadId, "statusPeriod", seconds);
+      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3295,11 +3329,13 @@ export default function App() {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const threadId = activeId;
-    const before = thread?.id === threadId ? !!thread.interview : null;
+    const shown = thread?.id === threadId ? !!thread.interview : null;
+    const before = settledValue<boolean | null>(threadId, "interview", shown);
     try {
       const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
       await rpc.call("thread.setInterview", args);
-      if (before !== null) {
+      settle(threadId, "interview", enabled);
+      if (before !== null && before !== enabled) {
         history.record({
           label: enabled ? "interview on" : "interview off",
           threadIds: [threadId],
@@ -3323,9 +3359,11 @@ export default function App() {
       threadId,
       runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
     });
-    const before = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
+    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
+    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
     try {
       await rpc.call("thread.setPlan", planParams(rts));
+      settle(threadId, "planRuntimes", rts ?? []);
       if (before !== null) {
         history.record({
           label: rts ? "plan mode" : "plan mode off",
@@ -4488,7 +4526,7 @@ export default function App() {
               </p>
             </div>
           </div>
-          <InheritedPage rpc={rpcRef.current} />
+          <InheritedPage rpc={rpcRef.current} record={history.record} />
         </div>
         {overlays}
       </div>
@@ -5393,6 +5431,7 @@ export default function App() {
               rpcRef={rpcRef}
               activeId={activeId}
               busy={busy}
+              record={history.record}
               shared={thread?.shared}
               sharedOrder={thread?.sharedOrder}
               sharedAuthors={thread?.sharedAuthors}
@@ -5743,7 +5782,7 @@ export default function App() {
               )}
             </>
           ) : asideActive === "inherited" ? (
-            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} record={history.record} />
           ) : asideActive === "stats" ? (
             <div className="section stats-section">
               <HarnessStatsView
