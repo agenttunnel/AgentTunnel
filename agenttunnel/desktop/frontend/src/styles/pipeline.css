@@ -83,15 +83,32 @@
   gap: var(--sp-1);
   flex: none;
 }
+/* The note form sits under the strip as one panel: the note fills the width, and
+   its actions share a single footer row aligned to the right edge. */
 .pl-form {
   display: flex;
-  align-items: flex-end;
-  gap: var(--sp-1);
+  flex-direction: column;
+  gap: var(--sp-2);
   flex-basis: 100%;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2, var(--surface-1));
 }
 .pl-form textarea {
-  flex: 1;
+  width: 100%;
+  min-height: 56px;
   resize: none;
+}
+.pl-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.pl-form-foot button {
+  min-width: 96px;
+  height: 28px;
 }
 @media (max-width: 900px) {
   .pl-title {

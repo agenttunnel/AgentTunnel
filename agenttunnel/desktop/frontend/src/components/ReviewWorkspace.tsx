@@ -236,7 +236,7 @@ export function ReviewWorkspace({
   const expandButton = (p: Pane) => (
     <button
       type="button"
-      className="rv-expand"
+      className="rv-expand ghost sm"
       aria-pressed={expanded === p}
       title={expanded === p ? "Back to three columns (Esc)" : `Read the ${PANE_LABEL[p]} at full width`}
       onClick={() => setExpanded(expanded === p ? null : p)}
@@ -308,7 +308,7 @@ export function ReviewWorkspace({
 
       <div className="rv-body">
       <aside className="rv-rail">
-        <div className="rv-tabs" role="tablist" aria-label="Review index">
+        <div className="rv-tabs rv-bar" role="tablist" aria-label="Review index">
           {(
             [
               ["findings", "Findings", openList.length],
@@ -329,7 +329,7 @@ export function ReviewWorkspace({
             {picks.length === 0 ? (
               <>
                 <span>Tick findings to fix them together in one thread.</span>
-                <button type="button" className="quiet" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
+                <button type="button" className="ghost" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
                   Select all
                 </button>
               </>
@@ -347,7 +347,7 @@ export function ReviewWorkspace({
                     {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                   </button>
                 ))}
-                <button type="button" className="quiet" onClick={() => setSelected(new Set())}>
+                <button type="button" className="ghost" onClick={() => setSelected(new Set())}>
                   Clear
                 </button>
               </>
@@ -443,7 +443,7 @@ export function ReviewWorkspace({
                               {spawning === `${f.key}:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                             </button>
                           ))}
-                          <button type="button" className="quiet" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
+                          <button type="button" className="ghost" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
                             Set aside
                           </button>
                         </>
@@ -557,7 +557,7 @@ export function ReviewWorkspace({
           <div className="rv-empty">This branch has no changes against {branch.base}.</div>
         ) : (
           <>
-            <div className="rv-file-head">
+            <div className="rv-file-head rv-bar">
               <code>{file.path}</code>
               <span className="rv-delta">
                 <b className="add">+{file.additions}</b> <b className="del">−{file.deletions}</b>
@@ -716,7 +716,7 @@ function Margin({
 
   return (
     <section className="rv-margin" aria-label="Conversation with the reviewer">
-      <div className="rv-margin-head">
+      <div className="rv-margin-head rv-bar">
         <h2>Reviewer</h2>
         {expand}
       </div>
@@ -771,7 +771,7 @@ function Margin({
           onKeyDown={onKey}
           placeholder={working ? "Steer the reviewer…" : "Ask the reviewer, or request another pass…"}
         />
-        <button type="button" disabled={!draft.trim()} onClick={send}>
+        <button type="button" className="primary" disabled={!draft.trim()} onClick={send}>
           Send
         </button>
       </div>
