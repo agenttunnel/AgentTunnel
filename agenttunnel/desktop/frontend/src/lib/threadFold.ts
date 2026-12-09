@@ -8,7 +8,7 @@
 // version folds; one at or below it is a duplicate; anything further ahead
 // means frames were dropped, and the caller refetches.
 
-import type { ThreadState } from "../App";
+import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "../App";
 import type { AgentQuestion } from "./questions";
 import { addUsage, zeroUsage, type TokenUsage } from "./usage";
 
@@ -301,6 +301,16 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     }
     case "thread.subthread-spawned":
       n.subthreads = [...(s.subthreads ?? []), str(p.threadId)];
+      return n;
+    case "review.fix-linked":
+      n.reviewFixes = [
+        ...(s.reviewFixes ?? []),
+        {
+          threadId: str(p.threadId),
+          kind: str(p.kind) as ReviewFixKind,
+          findings: Array.isArray(p.findings) ? (p.findings as ReviewFindingRef[]) : [],
+        },
+      ];
       return n;
     default:
       // Rare events (worktrees, schedules, reviews, runtimes, creation and

@@ -31,7 +31,7 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-read|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
@@ -61,7 +61,7 @@ func Run(args []string) int {
 	side := fs.String("side", "", "old or new: which side of the diff a review comment is on (for review-comment)")
 	thread := fs.String("thread", "", "review thread id (for review-reply and review-resolve); the target thread (for thread-relaunch and thread-results)")
 	reopen := fs.Bool("reopen", false, "move a resolved review thread back to open (for review-resolve)")
-	threadID := fs.String("id", "", "thread to delete (for thread-delete)")
+	threadID := fs.String("id", "", "thread to delete (for thread-delete); thread to read (for thread-read)")
 	removeWorktree := fs.Bool("remove-worktree", false, "also remove the deleted thread's worktree (for thread-delete)")
 	filePath := fs.String("path", "", "file, relative to the thread's worktree (for read-file and write-file)")
 	command := fs.String("command", "", "shell command to run in the worktree (for shell)")
@@ -232,7 +232,7 @@ func Run(args []string) int {
 	if kind == "shell" {
 		return printShell(resp.Body)
 	}
-	if strings.HasPrefix(kind, "kg-") {
+	if kind == "thread-read" || strings.HasPrefix(kind, "kg-") {
 		return printKnowledge(resp.Body)
 	}
 	if kind == "subthread" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -470,5 +471,7 @@ func finalTurnMessages(st *domain.ThreadState) []domain.Message {
 	if last == -1 {
 		return nil
 	}
-	return st.Messages[last+1:]
+	return slices.DeleteFunc(slices.Clone(st.Messages[last+1:]), func(m domain.Message) bool {
+		return m.Author == contracts.AuthorAutopilot
+	})
 }

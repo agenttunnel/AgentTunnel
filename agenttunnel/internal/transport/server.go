@@ -212,6 +212,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindContext:
 		s.handleContextCall(w, r, req)
 		return
+	case toolbox.KindThreadRead:
+		s.handleThreadRead(w, r, req)
+		return
 	case toolbox.KindSteer:
 		s.handleSteerCall(w, r, req)
 		return
@@ -832,6 +835,9 @@ func (s *Server) handleAppOpen(c *conn, req Request) {
 		}
 		params["threadId"] = p.ThreadID
 		params["projectId"] = st.ProjectID
+		if st.General {
+			params["general"] = true
+		}
 	}
 	s.NotifyAll("app.open", params)
 	c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})

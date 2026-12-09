@@ -78,7 +78,7 @@ func TestOrchestratorPromptWarnsOnLaterPasses(t *testing.T) {
 		Roster:      "- explore (planner): x [succeeded]\n",
 		Pass:        1,
 	})
-	if !strings.Contains(prompt, "pass 2") || !strings.Contains(prompt, "do not dispatch the same work again") {
+	if !strings.Contains(prompt, "pass 2") || !strings.Contains(prompt, "do not dispatch work that succeeded again") {
 		t.Fatalf("later pass should warn against re-dispatching:\n%s", prompt)
 	}
 }

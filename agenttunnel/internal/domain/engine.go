@@ -177,6 +177,9 @@ func (e *Engine) process(ctx context.Context, cmd contracts.Command) error {
 	// which rejects it. A draft is never provisional: it is the user's work to
 	// keep across a restart, so it is written at once.
 	if cmd.Type == contracts.CmdThreadCreate && !state.Exists && !cmd.Draft {
+		if err := validateCreate(cmd); err != nil {
+			return err
+		}
 		e.mu.Lock()
 		state.Exists = true
 		state.Provisional = true
@@ -187,6 +190,7 @@ func (e *Engine) process(ctx context.Context, cmd contracts.Command) error {
 			state.Title = contracts.DefaultThreadTitle
 		}
 		state.ProjectID = cmd.ProjectID
+		state.General = cmd.General
 		state.ParentThreadID = cmd.ParentThreadID
 		state.PipelineFrom = cmd.PipelineFrom
 		// Same normalization as the decider, so the materialized creation
@@ -268,7 +272,7 @@ func (e *Engine) process(ctx context.Context, cmd contracts.Command) error {
 func (e *Engine) materialize(ctx context.Context, id contracts.ThreadID, state *ThreadState) error {
 	payloads := []contracts.EventPayload{
 		contracts.ThreadCreated{
-			Title: state.Title, ProjectID: state.ProjectID, ParentThreadID: state.ParentThreadID, PipelineFrom: state.PipelineFrom,
+			Title: state.Title, ProjectID: state.ProjectID, General: state.General, ParentThreadID: state.ParentThreadID, PipelineFrom: state.PipelineFrom,
 			Worktree:    state.Worktree,
 			Description: state.Description, Issue: state.Issue,
 			Owner: state.Owner,

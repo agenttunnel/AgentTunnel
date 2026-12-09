@@ -85,3 +85,22 @@ func TestExperimentalRolesFlagPersists(t *testing.T) {
 		t.Fatal("cleared experimental flag did not persist across reopen")
 	}
 }
+
+func TestFluidUIFlagPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(path, "/tmp/work")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if s.FluidUI() {
+		t.Fatal("fluid UI should be off by default")
+	}
+	s.SetFluidUI(true)
+	reopened, err := Open(path, "/tmp/work")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if !reopened.FluidUI() {
+		t.Fatal("fluid UI did not persist across reopen")
+	}
+}

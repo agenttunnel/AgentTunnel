@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "../lib/clipboard";
+import { FluidFrame, FluidUIContext } from "./FluidFrame";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -51,10 +52,39 @@ let mermaidSeq = 0;
 // Streamed text re-renders the block on every chunk; wait for a pause before drawing.
 const MERMAID_SETTLE_MS = 250;
 
+// mermaid keeps one global theme: initialize and render must run as a pair, so
+// renders queue behind each other. An export pinned to the light theme cannot then
+// swap a diagram's theme mid-render, and an on-screen render cannot swap the export's.
+let mermaidQueue: Promise<unknown> = Promise.resolve();
+
 /**
- * MermaidDiagram draws a ```mermaid fence as SVG. Mermaid runs in strict mode, which
- * sanitizes its output. While the source is unsettled it shows the source; a source
- * that does not parse keeps showing the source with a note, never a stale drawing.
+ * renderMermaid draws one mermaid source to SVG in strict mode, which sanitizes the
+ * output. The theme follows the app unless a caller pins one (an export pins the
+ * light theme so its drawings read on a white page).
+ */
+export function renderMermaid(source: string, theme?: "default" | "dark"): Promise<string> {
+  const run = mermaidQueue.then(async () => {
+    // mermaid's sanitizer binds to the DOM when it loads; loaded without one, it stays
+    // broken for the whole process. Fail here instead, and the caller keeps the source.
+    if (typeof document === "undefined") throw new Error("mermaid needs a DOM");
+    const mermaid = await loadMermaid();
+    // solarized-light is the only light theme; every other one is dark.
+    const light = document.documentElement.dataset.theme === "solarized-light";
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: theme ?? (light ? "default" : "dark"),
+    });
+    return (await mermaid.render(`at-mermaid-${++mermaidSeq}`, source)).svg;
+  });
+  mermaidQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * MermaidDiagram draws a ```mermaid fence as SVG. While the source is unsettled it
+ * shows the source; a source that does not parse keeps showing the source with a
+ * note, never a stale drawing.
  */
 export function MermaidDiagram({ source }: { source: string }) {
   const [state, setState] = useState<{ svg?: string; error?: boolean }>({});
@@ -62,11 +92,7 @@ export function MermaidDiagram({ source }: { source: string }) {
     let live = true;
     const timer = window.setTimeout(async () => {
       try {
-        const mermaid = await loadMermaid();
-        // solarized-light is the only light theme; every other one is dark.
-        const light = document.documentElement.dataset.theme === "solarized-light";
-        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: light ? "default" : "dark" });
-        const { svg } = await mermaid.render(`at-mermaid-${++mermaidSeq}`, source);
+        const svg = await renderMermaid(source);
         if (live) setState({ svg });
       } catch {
         if (live) setState({ error: true });
@@ -88,7 +114,8 @@ export function MermaidDiagram({ source }: { source: string }) {
 
 /** A fenced block: language label and copy button over a scrolling body. The
  * label reads the fence's hint; unlabeled blocks show only the button. A
- * ```mermaid fence draws a diagram in the body instead of its source. */
+ * ```mermaid fence draws a diagram in the body instead of its source, and with
+ * the fluid UI on a ```fluid fence renders as a page (see FluidFrame). */
 function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
   const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
   const cls = code?.properties?.className;
@@ -96,6 +123,7 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
     .map(String)
     .find((c) => c.startsWith("language-"))
     ?.slice("language-".length);
+  const fluid = useContext(FluidUIContext) && lang === "fluid";
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -118,7 +146,13 @@ function CodeBlock({ node, children }: ComponentProps<"pre"> & ExtraProps) {
           {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
         </button>
       </div>
-      {lang === "mermaid" ? <MermaidDiagram source={hastText(code).replace(/\n$/, "")} /> : <pre>{children}</pre>}
+      {lang === "mermaid" ? (
+        <MermaidDiagram source={hastText(code).replace(/\n$/, "")} />
+      ) : fluid ? (
+        <FluidFrame source={hastText(code)} />
+      ) : (
+        <pre>{children}</pre>
+      )}
     </div>
   );
 }

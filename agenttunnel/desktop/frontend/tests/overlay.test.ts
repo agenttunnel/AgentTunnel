@@ -142,6 +142,7 @@ const actions = (calls: string[]): LauncherActions => ({
   togglePeers: noop,
   btw: (q) => calls.push(`btw ${q}`),
   newThread: (p) => calls.push(`new ${p}`),
+  start: (mode, prompt) => calls.push(`start ${mode} ${prompt}`.trim()),
   rename: (title) => calls.push(`rename ${title}`),
   archive: noop,
   remove: noop,
@@ -160,6 +161,30 @@ test("the launcher offers every composer command, forwarding window ones to the 
   cmds.find((c) => c.name === "stop")!.run("");
   cmds.find((c) => c.name === "new")!.run("ship it");
   expect(calls).toEqual(["forward review", "forward split down", "stop", "new ship it"]);
+});
+
+test("/start takes a mode as its first word and the rest as the prompt", () => {
+  const calls: string[] = [];
+  const cmds = launcherCommands(() => actions(calls), true);
+  const start = cmds.find((c) => c.name === "start")!;
+  start.run("plan how do auth work");
+  start.run("design draw the pipeline");
+  start.run("review https://github.com/o/r/pull/9");
+  start.run("fix the flaky test");
+  // An unknown first word is the prompt, not a mode.
+  start.run("");
+  expect(calls).toEqual([
+    "start plan how do auth work",
+    "start design draw the pipeline",
+    "start review https://github.com/o/r/pull/9",
+    "start implement fix the flaky test",
+    "start implement",
+  ]);
+});
+
+test("the launcher offers /start even without a desktop window to forward to", () => {
+  // Starting a thread is a daemon call, not a window command.
+  expect(launcherCommands(() => actions([]), false).map((c) => c.name)).toContain("start");
 });
 
 test("without a desktop window the launcher drops the commands it cannot forward", () => {

@@ -6,7 +6,8 @@
 // looked, then what is still running.
 
 import { ASIDE_META, buildCommands, matchCommands, type AsideTabId, type SlashCommand } from "./commands";
-import { threadSearchScore } from "./threads";
+import type { LaunchMode } from "./launch";
+import { GENERAL_PROJECT, threadSearchScore } from "./threads";
 import { threadStatus, type ThreadStatus } from "./threadStatus";
 
 /** The thread.list fields the launcher reads. */
@@ -14,6 +15,7 @@ export type OverlayThread = {
   id: string;
   title: string;
   projectId?: string;
+  general?: boolean;
   firstPrompt?: string;
   archived?: boolean;
   messages: number;
@@ -97,7 +99,7 @@ export function overlaySections(
     kind: "thread",
     key: `thread:${t.id}`,
     thread: t,
-    project: t.projectId ? byId.get(t.projectId) : undefined,
+    project: t.general ? GENERAL_PROJECT : t.projectId ? byId.get(t.projectId) : undefined,
     status: threadStatus(t),
   });
   const live = threads.filter((t) => !t.archived);
@@ -187,6 +189,9 @@ export type LauncherActions = {
   togglePeers: () => void;
   btw: (question: string) => void;
   newThread: (prompt: string) => void;
+  /** Opens the start view with a mode preselected and the prompt carried in;
+   * no project picks one yet. */
+  start: (mode: LaunchMode, prompt: string) => void;
   rename: (title: string) => void;
   archive: () => void;
   remove: () => void;
@@ -195,6 +200,22 @@ export type LauncherActions = {
 
 /** Commands the launcher runs itself; every other composer command is forwarded. */
 const LOCAL = new Set(["btw", "auto", "peers", "stop", "new"]);
+
+/**
+ * What a `/start` line asks for: an optional mode as its first word, and the
+ * rest as the first prompt. `/start` cannot delegate to `/plan`, `/design` or
+ * `/review` because those are the composer's own panel and tab commands, so a
+ * mode travels as its argument instead. A first word that names no mode is the
+ * prompt, so `/start fix the build` still works.
+ */
+export function parseStartArg(arg: string): { mode: LaunchMode; prompt: string } {
+  const trimmed = arg.trim();
+  const [word = "", ...rest] = trimmed.split(/\s+/);
+  if (word === "implement" || word === "plan" || word === "design" || word === "review") {
+    return { mode: word, prompt: rest.join(" ") };
+  }
+  return { mode: "implement", prompt: trimmed };
+}
 
 /**
  * The launcher's slash commands: every composer command, so "/" means the same
@@ -222,12 +243,23 @@ export function launcherCommands(a: () => LauncherActions, canForward: boolean):
     closePane: fwd("close-pane"),
   }).flatMap<SlashCommand>((c) => {
     if (c.name === "new") {
-      return [{ ...c, description: "Start a thread with this prompt", args: "<prompt>", run: (p) => a().newThread(p) }];
+      // Runs on Enter with no argument: it opens the start view, which is where
+      // the prompt is typed anyway.
+      return [{ ...c, description: "Start a thread with this prompt", args: "prompt", run: (p) => a().newThread(p) }];
     }
     if (LOCAL.has(c.name)) return [c];
     return canForward ? [{ ...c, hint: "app" }] : [];
   });
   return [
+    {
+      name: "start",
+      description: "Start a thread: pick a project, a mode and its model config",
+      args: "[mode] prompt",
+      run: (arg) => {
+        const { mode, prompt } = parseStartArg(arg);
+        a().start(mode, prompt);
+      },
+    },
     {
       name: "master",
       description: "Ask the master orchestrator: it can start, steer, stop and rename threads",
