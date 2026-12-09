@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project, ThreadSummary } from "../App";
-import { threadSearchScore } from "../lib/threads";
+import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
 import { useDialogFocus } from "../lib/dialogFocus";
 
 /** One group of the super view: threads sharing a lifecycle state. */
@@ -144,7 +144,10 @@ export function SuperView({
   const [pickedProject, setPickedProject] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const boxRef = useDialogFocus<HTMLDivElement>();
-  const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+  const names = useMemo(
+    () => new Map<string, string>([[GENERAL_ID, GENERAL_PROJECT.name], ...projects.map((p): [string, string] => [p.id, p.name])]),
+    [projects],
+  );
   const query = search.trim();
   // A picked project that was removed falls back to the default.
   const newProjectId = pickedProject && names.has(pickedProject)
@@ -155,7 +158,8 @@ export function SuperView({
     if (!query) return threads;
     const ranked: { thread: ThreadSummary; score: number }[] = [];
     for (const t of threads) {
-      const project = t.projectId ? names.get(t.projectId) : undefined;
+      const place = placeOf(t);
+      const project = place ? names.get(place) : undefined;
       const score = threadSearchScore(t, query, project);
       if (score !== null) ranked.push({ thread: t, score });
     }
@@ -294,8 +298,8 @@ export function SuperView({
                     >
                       <span className={`dot ${g.dot}`} aria-hidden="true" />
                       <span className="super-name">{t.title || "Untitled thread"}</span>
-                      {t.projectId && (
-                        <span className="super-project">{names.get(t.projectId) ?? t.projectId}</span>
+                      {placeOf(t) && (
+                        <span className="super-project">{names.get(placeOf(t) ?? "") ?? placeOf(t)}</span>
                       )}
                       {t.parentThreadId && <span className="super-parent">subthread</span>}
                       <ThreadState t={t} />

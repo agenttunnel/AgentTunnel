@@ -739,3 +739,51 @@ func TestFirstWorktreeNamedFromPromptWhileTitleIsPlaceholder(t *testing.T) {
 		t.Fatalf("titled branch = %q, want the title to name it", got)
 	}
 }
+
+// A subthread in its parent's project gets its own worktree, stacked on the
+// parent: cut from the parent's committed work, landing on the parent's branch.
+// Losing it, by hand or through worktree.remove, re-cuts it stacked again.
+func TestSubthreadWorktreeIsStackedOnItsParent(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.withTurns()
+	parent := f.createThread("parent", true)
+	pref := *f.state(parent).Worktree
+	commitIn(t, pref.Path, "parent.txt")
+
+	child, err := f.disp.startSubthread(f.ctx, parent, "write the release notes", "")
+	if err != nil {
+		t.Fatalf("startSubthread: %v", err)
+	}
+	f.received(parent, "Subthread")
+
+	stacked := func(when string) contracts.WorktreeRef {
+		t.Helper()
+		ref := f.state(child).Worktree
+		if ref == nil || ref.Inherited || worktree.SamePath(ref.Path, pref.Path) || ref.Base != pref.Branch {
+			t.Fatalf("%s: subthread worktree = %+v, want its own based on %q", when, ref, pref.Branch)
+		}
+		if !f.exists(filepath.Join(ref.Path, "parent.txt")) {
+			t.Fatalf("%s: subthread worktree misses the parent's commit", when)
+		}
+		return *ref
+	}
+	first := stacked("spawn")
+	commitIn(t, first.Path, "child.txt")
+
+	if err := os.RemoveAll(first.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.disp.ensureWorktree(f.ctx, child, ""); err != nil {
+		t.Fatalf("gate after the directory vanished: %v", err)
+	}
+	second := stacked("recut")
+	if second.Path == first.Path {
+		t.Fatal("recut reused the lost path")
+	}
+
+	f.mustCall("worktree.remove", map[string]any{"projectId": f.projectID, "path": second.Path})
+	if err := f.disp.ensureWorktree(f.ctx, child, ""); err != nil {
+		t.Fatalf("gate after worktree.remove: %v", err)
+	}
+	stacked("remove")
+}

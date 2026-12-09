@@ -114,6 +114,28 @@ func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (
 	return contracts.WorktreeRef{Path: path, Branch: branch, Base: base}, nil
 }
 
+// CreateStacked cuts a worktree whose branch starts at parent's tip and lands
+// on parent: a subthread's part of its parent's work. The branch records parent
+// as its gh-merge-base, so `gh pr create` there targets the parent's branch.
+func CreateStacked(ctx context.Context, repo, text, threadID, parent string) (contracts.WorktreeRef, error) {
+	if !exists(ctx, repo, parent) {
+		return contracts.WorktreeRef{}, fmt.Errorf("branch %q does not exist", parent)
+	}
+	ref, err := CreateFrom(ctx, repo, text, threadID, parent, parent)
+	if err != nil {
+		return ref, err
+	}
+	if _, err := git(ctx, repo, "config", "branch."+ref.Branch+"."+mergeBaseKey, parent); err != nil {
+		_ = Remove(context.WithoutCancel(ctx), repo, ref.Path, true)
+		return contracts.WorktreeRef{}, err
+	}
+	return ref, nil
+}
+
+// mergeBaseKey is the per-branch git config gh reads as a pull request's base.
+// A stacked branch's Base is read back from it.
+const mergeBaseKey = "gh-merge-base"
+
 // List reports every worktree of the project that lives in Dir(repo), with
 // live git facts. Worktrees git knows about but that sit elsewhere are left
 // alone: they are not ours to show or remove. A project that is not a
@@ -127,6 +149,7 @@ func List(ctx context.Context, repo string) ([]Info, error) {
 		return nil, err
 	}
 	base, _, _ := defaultBase(ctx, repo)
+	stacked := mergeBases(ctx, repo)
 	dir := canonical(Dir(repo))
 
 	var infos []Info
@@ -135,6 +158,9 @@ func List(ctx context.Context, repo string) ([]Info, error) {
 			continue
 		}
 		info := Info{Path: rec.path, Branch: rec.branch, Base: base, Prunable: rec.prunable}
+		if b := stacked[rec.branch]; b != "" {
+			info.Base = b
+		}
 		if fi, err := os.Stat(rec.path); err == nil && fi.IsDir() {
 			info.Exists = true
 		} else {
@@ -160,6 +186,25 @@ func List(ctx context.Context, repo string) ([]Info, error) {
 	}
 	wg.Wait()
 	return infos, nil
+}
+
+// mergeBases maps each branch with a recorded gh-merge-base to it, in one git
+// process. A repository with none maps nothing.
+func mergeBases(ctx context.Context, repo string) map[string]string {
+	out, err := git(ctx, repo, "config", "--get-regexp", `^branch\..*\.`+mergeBaseKey+`$`)
+	if err != nil {
+		return nil
+	}
+	bases := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		key, val, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		branch := strings.TrimSuffix(strings.TrimPrefix(key, "branch."), "."+mergeBaseKey)
+		bases[branch] = strings.TrimSpace(val)
+	}
+	return bases
 }
 
 // listWorkers bounds the git processes List runs at once, so a project with many

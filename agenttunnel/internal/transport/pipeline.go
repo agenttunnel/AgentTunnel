@@ -258,7 +258,7 @@ func (d *Dispatcher) createStage(ctx context.Context, from *domain.ThreadState, 
 	child := d.newThreadID()
 	create := contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
-		Title: prefix + from.Title, ProjectID: from.ProjectID, PipelineFrom: from.ID,
+		Title: prefix + from.Title, ProjectID: from.ProjectID, General: from.General, PipelineFrom: from.ID,
 		Owner: contracts.ThreadOwnerUser,
 	}
 	if sharesCheckout {

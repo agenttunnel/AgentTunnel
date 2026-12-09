@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { getPref, onPrefsChanged, removePref, setPref } from "./prefs";
 
 /**
  * Vimium-style keys, opt-in with /vim. They work in the desktop app and the
@@ -29,20 +30,20 @@ const HINT_SELECTOR = [
 ].join(",");
 
 export function loadVimKeys(): boolean {
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
+  return getPref(STORAGE_KEY) === "1";
 }
 
+/** saveVimKeys turns /vim on or off for every client of the daemon. */
 export function saveVimKeys(on: boolean) {
-  try {
-    if (on) window.localStorage.setItem(STORAGE_KEY, "1");
-    else window.localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* private mode: the setting lasts only for this launch */
-  }
+  if (on) setPref(STORAGE_KEY, "1");
+  else removePref(STORAGE_KEY);
+}
+
+/** onVimKeysChanged calls back when another client turns /vim on or off. */
+export function onVimKeysChanged(fn: (on: boolean) => void): () => void {
+  return onPrefsChanged((keys) => {
+    if (keys.includes(STORAGE_KEY)) fn(loadVimKeys());
+  });
 }
 
 /**

@@ -43,6 +43,7 @@ type Store struct {
 	disabled      map[contracts.Harness]bool
 	disabledRoles map[contracts.RoleID]bool
 	experimental  bool
+	fluidUI       bool
 	custom        map[contracts.Harness][]string
 	projects      []Project
 	staleAfterMin int
@@ -51,6 +52,10 @@ type Store struct {
 	// separately from the Orchestrator role's runtime that thread leads use.
 	masterRuntime  *RoleConfig
 	masterReporter bool
+	// reviewRules are the user's standing rules for review mode, placed in
+	// every reviewer prompt.
+	reviewRules string
+	autopilot   contracts.AutopilotConfig
 }
 
 // Relay is the outbound relay configuration. The zero value is off: the daemon
@@ -77,12 +82,16 @@ type fileConfig struct {
 	DisabledHarnesses []string                  `json:"disabledHarnesses"`
 	DisabledRoles     []string                  `json:"disabledRoles"`
 	ExperimentalRoles bool                      `json:"experimentalRoles"`
+	FluidUI           bool                      `json:"fluidUI,omitempty"`
 	CustomModels      map[string][]string       `json:"customModels"`
 	Projects          []Project                 `json:"projects"`
 	StaleAfterMinutes int                       `json:"staleAfterMinutes"`
 	Relay             Relay                     `json:"relay"`
 	MasterRuntime     *fileMasterRuntimeConfig  `json:"masterRuntime,omitempty"`
 	MasterReporter    bool                      `json:"masterReporter,omitempty"`
+	ReviewRules       string                    `json:"reviewRules,omitempty"`
+
+	Autopilot *contracts.AutopilotConfig `json:"autopilot,omitempty"`
 }
 
 type fileRoleConfig struct {
@@ -179,6 +188,7 @@ func (s *Store) apply(fc fileConfig) {
 		s.disabledRoles[contracts.RoleID(id)] = true
 	}
 	s.experimental = fc.ExperimentalRoles
+	s.fluidUI = fc.FluidUI
 
 	s.custom = make(map[contracts.Harness][]string, len(fc.CustomModels))
 	for h, list := range fc.CustomModels {
@@ -196,6 +206,10 @@ func (s *Store) apply(fc fileConfig) {
 		s.masterRuntime = &rc
 	}
 	s.masterReporter = fc.MasterReporter
+	s.reviewRules = fc.ReviewRules
+	if fc.Autopilot != nil {
+		s.autopilot = *fc.Autopilot
+	}
 }
 
 // --- reads ---
@@ -437,6 +451,22 @@ func (s *Store) SetExperimentalRoles(v bool) {
 	s.persistLocked()
 }
 
+// FluidUI reports whether the experimental fluid UI is on: agents may answer
+// with self-contained HTML that the desktop renders in the thread.
+func (s *Store) FluidUI() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.fluidUI
+}
+
+// SetFluidUI toggles the experimental fluid UI.
+func (s *Store) SetFluidUI(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fluidUI = v
+	s.persistLocked()
+}
+
 // AddModel records a user-provided model for a harness, ignoring duplicates.
 func (s *Store) AddModel(h contracts.Harness, model string) {
 	model = strings.TrimSpace(model)
@@ -533,6 +563,86 @@ func (s *Store) SetMasterReporter(enabled bool) {
 	s.persistLocked()
 }
 
+// --- review mode ---
+
+// maxReviewRules caps the rules text: it rides in every reviewer prompt.
+const maxReviewRules = 8000
+
+// ReviewRules are the user's standing rules for review mode.
+func (s *Store) ReviewRules() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.reviewRules
+}
+
+// SetReviewRules replaces the review rules, trimmed and capped.
+func (s *Store) SetReviewRules(rules string) {
+	rules = strings.TrimSpace(rules)
+	if r := []rune(rules); len(r) > maxReviewRules {
+		rules = string(r[:maxReviewRules])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviewRules = rules
+	s.persistLocked()
+}
+
+// --- autopilot (experimental) ---
+
+// The decision server Autopilot talks to when none is configured: vLLM's
+// default address, serving Liquid's d1.
+const (
+	DefaultAutopilotEndpoint = "http://127.0.0.1:8000"
+	DefaultAutopilotModel    = "LiquidAI/d1-3B"
+)
+
+// Autopilot returns the Autopilot setup with its defaults filled in: off,
+// the default decision server, and Claude's three sizes as the models to pick
+// from.
+func (s *Store) Autopilot() contracts.AutopilotConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.autopilot
+	if c.Mode == "" {
+		c.Mode = contracts.AutopilotOff
+	}
+	if c.Endpoint == "" {
+		c.Endpoint = DefaultAutopilotEndpoint
+	}
+	if c.DecisionModel == "" {
+		c.DecisionModel = DefaultAutopilotModel
+	}
+	c.Models = slices.Clone(c.Models)
+	if len(c.Models) == 0 {
+		c.Models = []contracts.AutopilotModel{
+			{Harness: contracts.HarnessClaude, Model: "haiku", Note: "small and fast: questions, typos, one-line or mechanical changes"},
+			{Harness: contracts.HarnessClaude, Model: "sonnet", Note: "everyday features and bug fixes"},
+			{Harness: contracts.HarnessClaude, Model: "opus", Note: "largest: hard debugging, design, changes across many files"},
+		}
+	}
+	return c
+}
+
+// SetAutopilot replaces the Autopilot setup. Entries without a known harness
+// are dropped.
+func (s *Store) SetAutopilot(c contracts.AutopilotConfig) {
+	c.Endpoint = strings.TrimRight(strings.TrimSpace(c.Endpoint), "/")
+	c.DecisionModel = strings.TrimSpace(c.DecisionModel)
+	c.Rules = strings.TrimSpace(c.Rules)
+	models := make([]contracts.AutopilotModel, 0, len(c.Models))
+	for _, m := range c.Models {
+		m.Model, m.Note = strings.TrimSpace(m.Model), strings.TrimSpace(m.Note)
+		if m.Harness.Valid() {
+			models = append(models, m)
+		}
+	}
+	c.Models = models
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autopilot = c
+	s.persistLocked()
+}
+
 // --- persistence ---
 
 func (s *Store) snapshotLocked() fileConfig {
@@ -544,6 +654,7 @@ func (s *Store) snapshotLocked() fileConfig {
 		DisabledHarnesses: make([]string, 0, len(s.disabled)),
 		DisabledRoles:     make([]string, 0, len(s.disabledRoles)),
 		ExperimentalRoles: s.experimental,
+		FluidUI:           s.fluidUI,
 		CustomModels:      make(map[string][]string, len(s.custom)),
 		Projects:          append([]Project(nil), s.projects...),
 		StaleAfterMinutes: s.staleAfterMin,
@@ -577,6 +688,10 @@ func (s *Store) snapshotLocked() fileConfig {
 		}
 	}
 	fc.MasterReporter = s.masterReporter
+	fc.ReviewRules = s.reviewRules
+	if c := s.autopilot; c.Mode != "" || len(c.Models) > 0 || c.Rules != "" || c.Endpoint != "" {
+		fc.Autopilot = &c
+	}
 	return fc
 }
 
