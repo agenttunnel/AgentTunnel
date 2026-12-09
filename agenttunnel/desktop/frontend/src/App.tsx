@@ -3934,6 +3934,7 @@ export default function App() {
           ? "plan"
           : "team"
       : "";
+  const composerModel = (thread?.id === activeId && thread?.soloRuntime?.model) || "";
   const composerHarnessOptions = useMemo(
     () => harnessOptionsFor(composerHarness),
     [harnessOptionsFor, composerHarness],
@@ -5746,6 +5747,7 @@ export default function App() {
               onToggleModels={composerToggleModels}
               soloHarness={composerHarness}
               teamLabel={composerTeamLabel}
+              soloModel={composerModel}
               harnessOptions={composerHarnessOptions}
               onSwitchHarness={composerSwitchHarness}
               onSend={composerSend}

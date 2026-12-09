@@ -84,6 +84,8 @@ export type ComposerProps = {
   /** Shown in place of a harness on a thread with turns that runs more than
    * one agent ("team", "plan" or "design"); empty otherwise. */
   teamLabel: string;
+  /** The solo agent's model; empty when the harness default runs. */
+  soloModel: string;
   /** Memoized by App, like the callbacks below. */
   harnessOptions: DropdownOption[];
   /** Saved workflows the message can run as; empty while the experiment is off. */
@@ -137,6 +139,7 @@ export const Composer = memo(function Composer({
   workflowOptions,
   workflowPick,
   onPickWorkflow,
+  soloModel,
   harnessOptions,
   onSwitchHarness,
   onSend: send,
@@ -724,6 +727,11 @@ export const Composer = memo(function Composer({
           >
             <Dropdown value={soloHarness} placeholder={teamLabel} options={harnessOptions} onChange={onSwitchHarness} />
           </div>
+        )}
+        {soloHarness && soloModel && (
+          <span className="composer-model" title={`Model: ${soloModel}`}>
+            {soloModel}
+          </span>
         )}
         {imageCount >= MAX_TURN_IMAGES - 2 && (
           <span className={`composer-limit${imageCount >= MAX_TURN_IMAGES ? " full" : ""}`}>
