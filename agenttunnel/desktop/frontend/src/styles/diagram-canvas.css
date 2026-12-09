@@ -25,10 +25,13 @@
   min-height: 0;
 }
 
-/* Excalidraw sizes to its parent, so the scene gets an absolute box that is exactly the body. */
+/* Excalidraw sizes to its parent, so the scene gets an absolute box that is exactly the body.
+   isolation keeps its z-indexed layers (canvas, toolbar) inside the box, so the save preview
+   below, which has no z-index, paints and takes clicks above them. */
 .diagram-canvas-scene {
   position: absolute;
   inset: 0;
+  isolation: isolate;
 }
 .diagram-canvas-scene > *,
 .diagram-canvas-scene .excalidraw {
