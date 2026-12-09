@@ -1802,6 +1802,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		d.runMaster(ctx, &result)
 		return result, nil
 
+	case "master.summary":
+		// The home-screen digest of the current business week. It is read-only:
+		// the model writes prose and no action runs from it.
+		if d.master == nil {
+			return nil, errors.New("master chat is unavailable")
+		}
+		return d.master.Summarize(ctx, time.Now())
+
 	case "master.runtime.get":
 		return d.masterRuntimeView(), nil
 

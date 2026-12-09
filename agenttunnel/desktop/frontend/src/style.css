@@ -9426,6 +9426,30 @@ textarea.review-rules {
   color: var(--muted);
   font-size: 12.5px;
 }
+.home-summary {
+  margin-bottom: 14px;
+  animation-delay: 80ms;
+}
+.home-summary-body {
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.home-summary-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.home-summary-error {
+  color: var(--err);
+}
+.home-summary-refresh {
+  margin-left: auto;
+}
 .home-tip-action {
   margin-left: 8px;
   background: none;
