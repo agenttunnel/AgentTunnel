@@ -46,8 +46,9 @@ func (d *Dispatcher) projectPath(projectID string) (string, error) {
 //
 //   - no worktree, top-level, git project: cut and attach the first one
 //     (a PR interview stays on the project checkout).
-//   - own worktree, directory gone: cut a fresh one and attach it in its place.
-//   - inherited worktree, directory gone: re-point at the parent's live worktree.
+//   - own worktree, directory gone: cut a fresh one and attach it in its place
+//     (a subthread's is stacked on its parent's branch again).
+//   - inherited worktree, directory gone: re-point at the owner's live worktree.
 //   - live worktree: nothing to do.
 //
 // hint is the text of the turn about to run. The first cut names the worktree
@@ -72,7 +73,8 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 	case dirExists(st.Worktree.Path):
 		return nil
 	case st.Worktree.Inherited:
-		// A subthread shares its parent's checkout; a pipeline review its build's.
+		// A pipeline review shares its build's checkout; so does a subthread
+		// started before subthreads owned their worktree.
 		owner := st.ParentThreadID
 		if owner == "" {
 			owner = st.PipelineFrom
@@ -83,13 +85,16 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 	}
 }
 
-// cutFirstWorktree gives a top-level thread its first worktree. A subthread with
-// no ref sits in a parent that never got one, so it stays on the project path.
-// A failed cut is retried on the next turn, so a project that became a repository
-// since is picked up without any restart.
+// cutFirstWorktree gives a thread with none its worktree: a top-level thread's
+// first, or a subthread's whose worktree was removed. A subthread in a parent
+// with no worktree stays on the project path, as its parent does. A failed cut
+// is retried on the next turn, so a project that became a repository since is
+// picked up without any restart.
 func (d *Dispatcher) cutFirstWorktree(ctx context.Context, id contracts.ThreadID, parent contracts.ThreadID, hint string) {
 	if parent != "" {
-		return
+		if pst, err := d.engine.State(ctx, parent); err != nil || pst.Worktree == nil {
+			return
+		}
 	}
 	if _, err := d.attachWorktree(ctx, id, hint); err != nil {
 		d.noteWorktreeFailure(id, err)
@@ -112,7 +117,7 @@ func (d *Dispatcher) replaceWorktree(ctx context.Context, id contracts.ThreadID,
 	if err != nil {
 		return fmt.Errorf("worktree %s is missing and thread %s has no project to recut it from: %w", lost, id, err)
 	}
-	ref, err := worktree.Create(ctx, repo, worktreeText(st.Title, hint), string(id))
+	ref, err := recut(ctx, repo, worktreeText(st.Title, hint), string(id), st.ParentThreadID != "", st.Worktree.Base)
 	if err != nil {
 		return fmt.Errorf("worktree %s is missing and a new one could not be cut for thread %s: %w", lost, id, err)
 	}
@@ -123,6 +128,18 @@ func (d *Dispatcher) replaceWorktree(ctx context.Context, id contracts.ThreadID,
 	}
 	d.auditLog("worktree.replaced", map[string]any{"threadId": string(id), "lost": lost, "path": ref.Path})
 	return nil
+}
+
+// recut cuts the replacement for a lost worktree. A subthread's is stacked on
+// its parent's branch again, so its pull request keeps the same target; if that
+// branch is gone (merged and deleted), it is cut from the default branch.
+func recut(ctx context.Context, repo, text, id string, subthread bool, base string) (contracts.WorktreeRef, error) {
+	if subthread && base != "" {
+		if ref, err := worktree.CreateStacked(ctx, repo, text, id, base); err == nil {
+			return ref, nil
+		}
+	}
+	return worktree.Create(ctx, repo, text, id)
 }
 
 // refollowParent re-points a subthread at its parent's live worktree. Subthreads
@@ -210,7 +227,21 @@ func (d *Dispatcher) attachWorktree(ctx context.Context, id contracts.ThreadID, 
 	if err != nil {
 		return contracts.WorktreeRef{}, err
 	}
-	ref, err := worktree.Create(ctx, repo, worktreeText(st.Title, hint), string(id))
+	text := worktreeText(st.Title, hint)
+	var ref contracts.WorktreeRef
+	if st.ParentThreadID != "" {
+		// A subthread is stacked on its parent's branch.
+		parent, err := d.engine.State(ctx, st.ParentThreadID)
+		if err != nil {
+			return contracts.WorktreeRef{}, err
+		}
+		if parent.Worktree == nil {
+			return contracts.WorktreeRef{}, fmt.Errorf("subthread %q has no worktree because its parent thread has none", id)
+		}
+		ref, err = worktree.CreateStacked(ctx, repo, text, string(id), parent.Worktree.Branch)
+	} else {
+		ref, err = worktree.Create(ctx, repo, text, string(id))
+	}
 	if err != nil {
 		return contracts.WorktreeRef{}, err
 	}
@@ -246,6 +277,31 @@ func (d *Dispatcher) createWorktreeRef(ctx context.Context, projectID, title str
 	return &ref
 }
 
+// stackedWorktree cuts a subthread's worktree for a thread that does not exist
+// yet: a branch off the parent's branch, whose pull request targets it.
+func (d *Dispatcher) stackedWorktree(ctx context.Context, projectID, title string, id contracts.ThreadID, parentBranch string) (*contracts.WorktreeRef, error) {
+	repo, err := d.projectPath(projectID)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := worktree.CreateStacked(ctx, repo, title, string(id), parentBranch)
+	if err != nil {
+		return nil, fmt.Errorf("subthread worktree could not be cut from %s: %w", parentBranch, err)
+	}
+	return &ref, nil
+}
+
+// dropWorktree removes a worktree cut for a thread whose creation was then
+// refused. A clean, just-cut worktree removes without force.
+func (d *Dispatcher) dropWorktree(ctx context.Context, projectID string, ref *contracts.WorktreeRef) {
+	if ref == nil {
+		return
+	}
+	if repo, err := d.projectPath(projectID); err == nil {
+		_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
+	}
+}
+
 // inheritWorktree is the parent's worktree as a subthread sees it: the same
 // directory, never owned by the subthread.
 func inheritWorktree(parent *contracts.WorktreeRef) *contracts.WorktreeRef {
@@ -274,9 +330,6 @@ func (d *Dispatcher) worktreeCreate(ctx context.Context, id contracts.ThreadID) 
 	}
 	if st.Worktree != nil {
 		return nil, fmt.Errorf("thread %q already has a worktree", id)
-	}
-	if st.ParentThreadID != "" {
-		return nil, fmt.Errorf("subthread %q shares its parent's worktree", id)
 	}
 	ref, err := d.attachWorktree(ctx, id, "")
 	if err != nil {

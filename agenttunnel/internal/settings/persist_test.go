@@ -33,6 +33,7 @@ func TestSettingsPersistAcrossReopen(t *testing.T) {
 	s.SetRoleConfig(contracts.RoleExecutor, RoleConfig{Harness: contracts.HarnessClaude, Model: "sonnet"})
 	s.SetHarnessEnabled(contracts.HarnessCodex, false)
 	s.AddModel(contracts.HarnessOpenCode, "my/model")
+	s.SetReviewRules("  - Block on missing tests.\n")
 
 	again, err := Open(path, "ignored")
 	if err != nil {
@@ -57,5 +58,8 @@ func TestSettingsPersistAcrossReopen(t *testing.T) {
 	}
 	if got := again.CustomModels(contracts.HarnessOpenCode); len(got) != 1 || got[0] != "my/model" {
 		t.Errorf("custom models not persisted: %v", got)
+	}
+	if got := again.ReviewRules(); got != "- Block on missing tests." {
+		t.Errorf("review rules = %q, want them trimmed and persisted", got)
 	}
 }

@@ -1,0 +1,81 @@
+package contracts
+
+// Autopilot is the experimental mode that asks a decision model which flow and
+// which model should take a piece of work. These are its wire types.
+
+// AutopilotMode says what Autopilot does with a decision.
+type AutopilotMode string
+
+const (
+	// AutopilotOff asks nothing. It is the default.
+	AutopilotOff AutopilotMode = "off"
+	// AutopilotShadow records what it would have picked and changes nothing.
+	AutopilotShadow AutopilotMode = "shadow"
+	// AutopilotOn applies its picks.
+	AutopilotOn AutopilotMode = "on"
+)
+
+// AutopilotModel is one runtime Autopilot may pick, with the user's note on
+// what it is good for. An empty Model is the harness default.
+type AutopilotModel struct {
+	Harness Harness `json:"harness"`
+	Model   string  `json:"model,omitempty"`
+	Note    string  `json:"note,omitempty"`
+}
+
+// AutopilotConfig is the user's Autopilot setup. Rules is free text, one rule
+// per line, handed to the decision model as written. Endpoint is the base URL
+// of a server that answers POST /v1/systemone, and DecisionModel the model name
+// sent to it.
+type AutopilotConfig struct {
+	Mode          AutopilotMode    `json:"mode"`
+	Endpoint      string           `json:"endpoint"`
+	DecisionModel string           `json:"decisionModel"`
+	Rules         string           `json:"rules"`
+	Models        []AutopilotModel `json:"models"`
+}
+
+// Autopilot flows: who takes a new thread's first turn.
+const (
+	FlowSolo = "solo"
+	FlowTeam = "team"
+	FlowPlan = "plan"
+)
+
+// Autopilot decision kinds.
+const (
+	// DecisionRoute picks the flow and model of a user turn.
+	DecisionRoute = "route"
+	// DecisionTask picks the model of one dispatched task.
+	DecisionTask = "task"
+	// DecisionRecovery says what to do about a failed run.
+	DecisionRecovery = "recovery"
+	// DecisionReview advises a review of what a turn changed. It is advice in
+	// every mode; Autopilot never starts a review itself.
+	DecisionReview = "review"
+)
+
+// Autopilot recovery actions.
+const (
+	RecoverResume = "resume"
+	RecoverSwitch = "switch"
+	RecoverStop   = "stop"
+)
+
+// AuthorAutopilot marks Autopilot's notes in a transcript. It is not a user
+// message, so recording one never opens a turn, and it is left out of the
+// history agents are shown.
+const AuthorAutopilot = "autopilot"
+
+// AutopilotDecision is the structured side of an Autopilot note. Applied is
+// false for a shadow decision and for one that changed nothing.
+type AutopilotDecision struct {
+	Kind       string  `json:"kind"`
+	Applied    bool    `json:"applied,omitempty"`
+	Flow       string  `json:"flow,omitempty"`
+	Harness    Harness `json:"harness,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	Action     string  `json:"action,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	AgentID    AgentID `json:"agentId,omitempty"`
+}

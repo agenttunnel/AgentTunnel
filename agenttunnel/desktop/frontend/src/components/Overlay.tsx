@@ -14,13 +14,28 @@ import {
   overlayProgress,
   overlaySections,
   preferredProject,
+  projectSections,
   type LauncherActions,
   type OverlayItem,
   type OverlayProject,
   type OverlayThread,
 } from "../lib/overlay";
 import { matchCommands, parseSlash, slashQuery, type SlashCommand } from "../lib/commands";
+import { GENERAL_PROJECT } from "../lib/threads";
+import {
+  INTERVIEW_OPENER,
+  LAST_LAUNCH_KEY,
+  initialConfig,
+  launchCalls,
+  nextLastLaunch,
+  parseLastLaunch,
+} from "../lib/launch";
+import type { LaunchConfig, LaunchMode } from "../lib/launch";
+import type { HarnessInfo, SettingsView } from "../App";
+import { getPref, setPref } from "../lib/prefs";
 import { chatTitle, newMasterThread, sendMaster, type MasterMessage } from "../lib/master";
+import { LaunchPanel } from "./LaunchPanel";
+import { type DropdownOption } from "./Dropdown";
 import { SlashMenu } from "./SlashMenu";
 import { fmtAge } from "../components/ThreadClock";
 import type { AgentQuestion } from "../lib/questions";
@@ -75,6 +90,8 @@ export default function Overlay() {
   const [projects, setProjects] = useState<OverlayProject[]>([]);
   const [threads, setThreads] = useState<OverlayThread[]>([]);
   const [query, setQuery] = useState("");
+  /** The prompt waiting for a project: set once "Start a thread" is chosen. */
+  const [startPrompt, setStartPrompt] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -95,6 +112,14 @@ export default function Overlay() {
   const [masterOpen, setMasterOpen] = useState(false);
   const [masterEntries, setMasterEntries] = useState<MasterEntry[]>([]);
   const masterThreadRef = useRef<string | null>(null);
+  // The start view: open while launchOpen, with the project still to pick and
+  // the config Start will pin. The prompt is carried in from the search box.
+  const [launchOpen, setLaunchOpen] = useState(false);
+  const [launchProject, setLaunchProject] = useState<OverlayProject | null>(null);
+  const [launchConfig, setLaunchConfig] = useState<LaunchConfig | null>(null);
+  const [launchPrompt, setLaunchPrompt] = useState("");
+  const [launchReviewUrl, setLaunchReviewUrl] = useState("");
+  const [harnessInfo, setHarnessInfo] = useState<HarnessInfo>({ all: [], available: [], enabled: null, models: null });
   /** The thread /delete armed; a second /delete on it deletes. */
   const armedDeleteRef = useRef<string | null>(null);
   /** The last thread highlighted in the list: what "/" commands act on once
@@ -128,6 +153,67 @@ export default function Overlay() {
     if (openIdRef.current === id) setDetail(d);
     if (previewIdRef.current === id) setPreview(d);
   }, []);
+
+  /** Loads the harnesses and roles, and answers the harness a fresh launch
+   * should pin: the Orchestrator's, else the first enabled one. */
+  const loadHarnesses = useCallback(async (): Promise<string> => {
+    const rpc = rpcRef.current;
+    if (!rpc) return "";
+    const [info, settings] = await Promise.all([
+      rpc.call<HarnessInfo>("harness.list"),
+      rpc.call<SettingsView>("settings.get").catch(() => null),
+    ]);
+    if (info) setHarnessInfo(info);
+    const enabled = info?.enabled ?? info?.all ?? [];
+    return settings?.roles.find((r) => r.id === "orchestrator")?.harness || enabled[0] || "";
+  }, []);
+
+  /** Discovers a harness's models and keeps them for the start view's pickers. */
+  const refreshModels = useCallback(async (harness: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !harness) return;
+    const res = await rpc.call<{ harness: string; models: string[] | null }>("models.refresh", { harness });
+    setHarnessInfo((prev) => ({
+      ...prev,
+      models: { ...(prev.models ?? {}), [res.harness]: res.models ?? [] },
+    }));
+  }, []);
+
+  const addModel = useCallback(async (harness: string, model: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc) return;
+    const res = await rpc.call<{ harness: string; models: string[] | null }>("models.add", { harness, model });
+    setHarnessInfo((prev) => ({
+      ...prev,
+      models: { ...(prev.models ?? {}), [res.harness]: res.models ?? [] },
+    }));
+  }, []);
+
+  const enabledHarnesses = harnessInfo.enabled ?? harnessInfo.all;
+
+  /** The harnesses a mode may pin: enabled ones, plus the current value so a
+   * disabled harness stays visible instead of silently jumping. */
+  const harnessOptionsFor = useCallback(
+    (current: string): DropdownOption[] =>
+      harnessInfo.all
+        .filter((h) => enabledHarnesses.includes(h) || h === current)
+        .map((h) => ({ value: h, label: enabledHarnesses.includes(h) ? h : `${h} (disabled)` })),
+    [harnessInfo, enabledHarnesses],
+  );
+
+  const modelOptions = useCallback(
+    (harness: string, current: string): DropdownOption[] => {
+      const opts: DropdownOption[] = [{ value: "", label: "model (default)", group: "Default" }];
+      const list = harnessInfo.models?.[harness] ?? [];
+      const merged = current && !list.includes(current) ? [current, ...list] : list;
+      for (const m of merged) {
+        const slash = m.indexOf("/");
+        opts.push({ value: m, label: m, group: slash > 0 ? m.slice(0, slash) : "Other" });
+      }
+      return opts;
+    },
+    [harnessInfo],
+  );
 
   // Connect once; refetch on pushes only while the launcher is on screen.
   useEffect(() => {
@@ -203,6 +289,7 @@ export default function Overlay() {
       setPreviewId(null);
       setPreview(null);
       setQuery("");
+      setStartPrompt(null);
       setReply("");
       setSelected(0);
       setError(null);
@@ -211,6 +298,11 @@ export default function Overlay() {
       setMasterOpen(false);
       setMasterEntries([]);
       masterThreadRef.current = null;
+      setLaunchOpen(false);
+      setLaunchProject(null);
+      setLaunchConfig(null);
+      setLaunchPrompt("");
+      setLaunchReviewUrl("");
       armedDeleteRef.current = null;
       lastThreadRef.current = null;
       inputRef.current?.focus();
@@ -249,8 +341,12 @@ export default function Overlay() {
   const targetTitle = targetId ? threads.find((t) => t.id === targetId)?.title : undefined;
   const sections = useMemo(
     () =>
-      slashMode ? commandSections(query, commands, targetTitle) : overlaySections(query, projects, threads),
-    [slashMode, query, commands, targetTitle, projects, threads],
+      startPrompt !== null
+        ? projectSections(query, startPrompt, projects, threads)
+        : slashMode
+          ? commandSections(query, commands, targetTitle)
+          : overlaySections(query, projects, threads),
+    [startPrompt, slashMode, query, commands, targetTitle, projects, threads],
   );
   const items = useMemo(() => overlayItems(sections), [sections]);
   /** Key → flat position, so each row renders in O(1). */
@@ -338,11 +434,62 @@ export default function Overlay() {
     hide();
   };
 
-  const startThread = (projectId: string, prompt: string) =>
+  /** Opens the start view for a project, carrying the mode and prompt in from
+   * the search box or a `/start` line. The config derives from what the last
+   * launch ran on, so the common case is one Enter away. */
+  const openLaunch = (project: OverlayProject | null, mode: LaunchMode, prompt = "") => {
+    setLaunchProject(project);
+    setLaunchPrompt(prompt);
+    setLaunchReviewUrl("");
+    setLaunchConfig(null);
+    setLaunchOpen(true);
+    setMasterOpen(false);
+    setOpenId(null);
+    setQuery("");
+    // The panel waits on the harness list: a config built from a guess would
+    // pin the wrong harness on a machine whose first isn't the Orchestrator's.
+    loadHarnesses()
+      .then((harness) => setLaunchConfig({ ...initialConfig(parseLastLaunch(getPref(LAST_LAUNCH_KEY)), harness), mode }))
+      .catch((e) => {
+        setError(errText(e));
+        setLaunchOpen(false);
+      });
+  };
+
+  /** launch pins the picked config on a fresh thread before its first turn, so
+   * the turn runs what the start view shows instead of the roles' defaults. */
+  const launch = (projectId: string, cfg: LaunchConfig) =>
     run(async (rpc) => {
       const { threadId } = await rpc.call<{ threadId: string }>("thread.create", { projectId });
-      // Detached: the turn belongs to the daemon, not to this launcher.
-      await rpc.call("thread.turn.start", { threadId, text: prompt, detach: true });
+      let turned = false;
+      try {
+        for (const call of launchCalls(threadId, cfg)) await rpc.call(call.method, call.params);
+        // A review opens its request before the first message: the daemon fetches
+        // the head into the thread's own worktree and records the link.
+        const reviewUrl = launchReviewUrl.trim();
+        if (cfg.mode === "review" && reviewUrl !== "") {
+          await rpc.call("review.open", { threadId, url: reviewUrl });
+        }
+        const prompt = launchPrompt.trim() || (cfg.mode === "review" ? INTERVIEW_OPENER : "");
+        // Detached: the turn belongs to the daemon, not to this launcher.
+        if (prompt !== "") {
+          await rpc.call("thread.turn.start", { threadId, text: prompt, detach: true });
+          turned = true;
+        }
+      } catch (e) {
+        // Nothing ran, so the thread is an empty misconfigured shell: remove it
+        // rather than leave it in the list. Once a turn started, the thread is
+        // real work and stays; the reason is shown either way.
+        if (!turned) await rpc.call("thread.delete", { threadId }).catch(() => undefined);
+        await loadList().catch(() => undefined);
+        throw e;
+      }
+      setPref(LAST_LAUNCH_KEY, JSON.stringify(nextLastLaunch(parseLastLaunch(getPref(LAST_LAUNCH_KEY)), cfg)));
+      setLaunchOpen(false);
+      setLaunchProject(null);
+      setLaunchConfig(null);
+      setLaunchPrompt("");
+      setLaunchReviewUrl("");
       await loadList();
       openThread(threadId);
     });
@@ -431,8 +578,9 @@ export default function Overlay() {
     newThread: (prompt) => {
       const p = preferredProject(threads, projects);
       if (!p) setError("Add a project in AgentTunnel first.");
-      else void startThread(p.id, prompt);
+      else openLaunch(p, "implement", prompt);
     },
+    start: (mode, prompt) => openLaunch(preferredProject(threads, projects) ?? null, mode, prompt),
     rename: (title) =>
       onThread(async (rpc, id) => {
         await rpc.call("thread.rename", { threadId: id, title });
@@ -508,7 +656,15 @@ export default function Overlay() {
     if (!item) return;
     if (item.kind === "command") runCommand(item.command, item.arg, setQuery);
     else if (item.kind === "master") void askMaster(item.prompt);
-    else if (item.kind === "new") void startThread(item.project.id, item.prompt);
+    else if (item.kind === "new") {
+      setStartPrompt(item.prompt);
+      setQuery("");
+      setSelected(0);
+    } else if (item.kind === "project") {
+      // The prompt has its project: the start view takes over from here.
+      setStartPrompt(null);
+      openLaunch(item.project, "implement", item.prompt);
+    }
     else if (inApp && shell) void openInApp(item.thread.id);
     else if (inApp && webUrl) openInWeb(item.thread.id);
     else openThread(item.thread.id);
@@ -520,6 +676,7 @@ export default function Overlay() {
     setError(null);
     setBtw(null);
     setMasterOpen(false);
+    setLaunchOpen(false);
     setReply("");
     requestAnimationFrame(() => inputRef.current?.focus());
   };
@@ -545,7 +702,12 @@ export default function Overlay() {
       setQuery(`/${currentItem.command.name}${currentItem.command.args ? " " : ""}`);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      if (query) {
+      if (startPrompt !== null) {
+        // Back to the prompt, so it can still be searched or re-chosen.
+        setQuery(startPrompt);
+        setStartPrompt(null);
+        setSelected(0);
+      } else if (query) {
         setQuery("");
         setSelected(0);
       } else hide();
@@ -641,7 +803,10 @@ export default function Overlay() {
             <span className="ql-head-title">
               <span>{row?.title ?? "Thread"}</span>
               <span className="ql-head-sub">
-                {[row ? projects.find((p) => p.id === row.projectId)?.name : undefined, row ? STATUS_LABEL[threadStatus(row)] : ""]
+                {[
+                  row ? (row.general ? GENERAL_PROJECT.name : projects.find((p) => p.id === row.projectId)?.name) : undefined,
+                  row ? STATUS_LABEL[threadStatus(row)] : "",
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
@@ -699,6 +864,30 @@ export default function Overlay() {
           </div>
           {replyBox}
         </section>
+      ) : launchOpen && !launchConfig ? (
+        <p className="ql-empty">Loading harnesses…</p>
+      ) : launchOpen && launchConfig ? (
+        <LaunchPanel
+          config={launchConfig}
+          setConfig={setLaunchConfig}
+          // Enabled harnesses validate; the config already pins one, so this is
+          // the list a launch may send, not every key the daemon knows.
+          harnesses={enabledHarnesses}
+          projects={projects}
+          project={launchProject}
+          setProject={setLaunchProject}
+          prompt={launchPrompt}
+          setPrompt={setLaunchPrompt}
+          reviewUrl={launchReviewUrl}
+          setReviewUrl={setLaunchReviewUrl}
+          onLaunch={() => launchProject && void launch(launchProject.id, launchConfig)}
+          onCancel={back}
+          busy={busy}
+          refreshModels={refreshModels}
+          addModel={addModel}
+          modelOptions={modelOptions}
+          harnessOptionsFor={harnessOptionsFor}
+        />
       ) : masterOpen ? (
         <section className="ql-thread" onKeyDown={onThreadKey}>
           <header className="ql-head">
@@ -743,7 +932,13 @@ export default function Overlay() {
               ref={inputRef}
               autoFocus
               spellCheck={false}
-              placeholder={online ? "Ask an agent, find a thread, or / for commands…" : "Connecting to the daemon…"}
+              placeholder={
+                startPrompt !== null
+                  ? "Pick a project…"
+                  : online
+                    ? "Ask an agent, find a thread, or / for commands…"
+                    : "Connecting to the daemon…"
+              }
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -783,11 +978,13 @@ export default function Overlay() {
                 <p className="ql-empty">
                   {projects.length === 0
                     ? "Add a project in AgentTunnel first."
-                    : slashMode
-                      ? "No such command."
-                      : query.trim()
-                        ? "No matching threads. Press Enter to start one."
-                        : "No threads yet. Type to start one."}
+                    : startPrompt !== null
+                      ? "No project matches."
+                      : slashMode
+                        ? "No such command."
+                        : query.trim()
+                          ? "No matching threads. Press Enter to start one."
+                          : "No threads yet. Type to start one."}
                 </p>
               )}
             </div>
@@ -884,7 +1081,8 @@ export default function Overlay() {
 /** What Enter does on the highlighted row, for the footer. */
 const ENTER_LABEL: Record<OverlayItem["kind"], string> = {
   thread: "open",
-  new: "start",
+  new: "choose",
+  project: "start",
   master: "ask",
   command: "run",
 };
@@ -958,9 +1156,27 @@ function LauncherRow({
       >
         <span className="ql-row-main">
           <span className="ql-row-title">
-            Start <em>“{item.prompt}”</em>
+            Start a thread <em>“{item.prompt}”</em>
           </span>
-          <span className="ql-row-sub">{item.project.name}</span>
+          <span className="ql-row-sub">Choose a project next</span>
+        </span>
+        <span className="ql-new-label">↵ choose</span>
+      </div>
+    );
+  }
+  if (item.kind === "project") {
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row new${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">{item.project.name}</span>
+          <span className="ql-row-sub">{item.project.path ?? ""}</span>
         </span>
         <span className="ql-new-label">↵ start</span>
       </div>

@@ -11,9 +11,10 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
-// A subthread shares its parent's worktree. When the parent's directory has
-// vanished, the spawn re-cuts it first, so the subthread's agents run in a live
-// checkout rather than a dead path.
+// A subthread's worktree is stacked on its parent's branch. When the parent's
+// directory has vanished, the spawn re-cuts it first, so the subthread is cut
+// from the parent's live branch, and its agents run in the subthread's own
+// checkout, never the parent's or the project's.
 func TestSubthreadSpawnRecutsVanishedParentWorktree(t *testing.T) {
 	d, c, logPath := newWorktreeDaemon(t)
 	repo := newWorktreeRepo(t)
@@ -53,12 +54,13 @@ func TestSubthreadSpawnRecutsVanishedParentWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Worktree == nil || !st.Worktree.Inherited || st.Worktree.Path != fresh.Path {
-		t.Fatalf("subthread ref = %+v, want inherited %q", st.Worktree, fresh.Path)
+	own := st.Worktree
+	if own == nil || own.Inherited || own.Path == fresh.Path || own.Base != fresh.Branch {
+		t.Fatalf("subthread ref = %+v, want its own worktree based on %q", own, fresh.Branch)
 	}
 	cwds := recordedCwds(t, logPath)
-	if last := cwds[len(cwds)-1]; !worktree.SamePath(last, fresh.Path) {
-		t.Fatalf("subthread ran in %q, want live parent worktree %q", last, fresh.Path)
+	if last := cwds[len(cwds)-1]; !worktree.SamePath(last, own.Path) {
+		t.Fatalf("subthread ran in %q, want its own worktree %q", last, own.Path)
 	}
 	assertProjectUntouched(t, repo)
 }
