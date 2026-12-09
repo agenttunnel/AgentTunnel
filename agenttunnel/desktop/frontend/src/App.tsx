@@ -15,6 +15,7 @@ import { Events, Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
+  fetchImageBlob,
   inDesktopShell,
   pickFolder,
   rediscover,
@@ -54,7 +55,10 @@ import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { groupBoard } from "./lib/board";
 import type { TaskItem } from "./lib/tasks";
-import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
+import { DiffView, lineRange, type DiffLike, type DraftLike } from "./components/DiffView";
+import { RewindDialog, TurnChangesDialog } from "./components/RewindDialogs";
+import { checkpointAnchors, rewindNotice, type Checkpoint, type RewindResult } from "./lib/rewind";
+import type { DraftImage } from "./lib/composerStore";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
 import { ReviewLive } from "./components/ReviewLive";
 import type { DropdownOption } from "./components/Dropdown";
@@ -168,7 +172,7 @@ import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
 import { modeOf } from "./lib/pipeline";
 import type { ToolCall } from "./lib/toolCalls";
-import { Composer } from "./components/Composer";
+import { Composer, nextImageId } from "./components/Composer";
 import {
   composerStore,
   draftKeyOf,
@@ -1297,6 +1301,98 @@ export default function App() {
     setTab("chat");
   });
   const openReview = useLatestCallback(() => setTab("review"));
+
+  // Rewind: one checkpoint list per thread (the list is stale for any other
+  // thread), the open rewind choice and changes sheet, and the notice a finished
+  // rewind leaves on its thread.
+  const [checkpoints, setCheckpoints] = useState<{ threadId: string; list: Checkpoint[] } | null>(null);
+  const [rewindAsk, setRewindAsk] = useState<{ threadId: string; messageId: string } | null>(null);
+  const [changesOpen, setChangesOpen] = useState<{ threadId: string; checkpointId: string } | null>(null);
+  const [rewindNote, setRewindNote] = useState<{ threadId: string; text: string } | null>(null);
+  const loadCheckpoints = useCallback(
+    async (id: string) => {
+      const rpc = rpcRef.current;
+      if (!rpc) return;
+      try {
+        const list = await rpc.call<Checkpoint[]>("thread.checkpoints", { threadId: id });
+        // A list that lands after the user left its thread is dropped.
+        if (activeIdRef.current === id) setCheckpoints({ threadId: id, list });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e), id);
+      }
+    },
+    [setError],
+  );
+  // Rewinds the thread on screen to before a turn's prompt. The prompt and its
+  // images go back into the composer, as edit-and-resend does; an error stays on
+  // the thread, and a rewind that landed names its safety ref in the notice.
+  const rewindTo = useLatestCallback(async (messageId: string, restoreFiles: boolean) => {
+    const rpc = rpcRef.current;
+    const id = activeIdRef.current;
+    if (!rpc || !id) return;
+    let res: RewindResult;
+    try {
+      res = await rpc.call<RewindResult>("thread.rewind", { threadId: id, toMessageId: messageId, restoreFiles });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), id);
+      return;
+    }
+    // The composer holds this thread's draft only while the thread is on screen.
+    const onScreen = activeIdRef.current === id;
+    const key = draftKeyRef.current;
+    const text = res.prompt?.text ?? "";
+    const images = res.prompt?.images ?? [];
+    if (onScreen && text) {
+      setDrafts((prev) => ({ ...prev, [key]: text }));
+      pendingCaret.current = text.length;
+      taRef.current?.focus();
+    }
+    if (onScreen && images.length > 0 && conn) {
+      try {
+        const restored: DraftImage[] = await Promise.all(
+          images.map(async (ref) => {
+            const file = await fetchImageBlob(conn.httpUrl, conn.token, id, ref.id);
+            return {
+              localId: nextImageId(),
+              name: ref.name ?? "image",
+              file,
+              previewUrl: URL.createObjectURL(file),
+              uploading: false,
+              ref,
+            };
+          }),
+        );
+        setDraftImages((prev) => ({ ...prev, [key]: [...(prev[key] ?? []), ...restored] }));
+      } catch (e) {
+        setError(`Could not restore the images: ${e instanceof Error ? e.message : String(e)}`, id);
+      }
+    }
+    let notice = rewindNotice(res);
+    if (!onScreen && (text || images.length > 0)) notice += " The prompt was not restored: you switched threads.";
+    setRewindNote({ threadId: id, text: notice });
+    try {
+      await Promise.all([refresh(id), loadCheckpoints(id)]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), id);
+    }
+  });
+  const askRewind = useLatestCallback((messageId: string) => {
+    const id = activeIdRef.current;
+    if (id) setRewindAsk({ threadId: id, messageId });
+  });
+  const openChanges = useLatestCallback((checkpointId: string) => {
+    const id = activeIdRef.current;
+    if (id) setChangesOpen({ threadId: id, checkpointId });
+  });
+  // A diff read for a thread the user has since left resolves to null, so it
+  // never reaches another thread's sheet.
+  const loadTurnDiff = useCallback(async (threadId: string, checkpointId: string): Promise<DiffLike | null> => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected to the daemon.");
+    const diff = await rpc.call<DiffLike>("thread.checkpoint.diff", { threadId, checkpointId });
+    return activeIdRef.current === threadId ? diff : null;
+  }, []);
+
   const messageActions = useMemo<MessageActions>(
     () => ({
       copyText: (text) => writeClipboard(text),
@@ -1304,8 +1400,10 @@ export default function App() {
       scrollToMessage,
       editPrompt,
       openReview,
+      askRewind,
+      openChanges,
     }),
-    [forkFromMessage, scrollToMessage, editPrompt, openReview],
+    [forkFromMessage, scrollToMessage, editPrompt, openReview, askRewind, openChanges],
   );
 
   // Flat DOM position and total of the rendered messages, so each row knows
@@ -3999,6 +4097,27 @@ export default function App() {
   // Only a transition seen on this thread sends it; a queued draft found on an
   // idle thread (after switching back) just becomes a plain draft again.
   const turnIdle = running.length === 0 && !busy;
+  // Checkpoints are read when the thread changes and when a turn ends, not per
+  // event. A rewind or a turn that never ended leaves the list as it was.
+  useEffect(() => {
+    setRewindAsk(null);
+    setChangesOpen(null);
+  }, [activeId]);
+  useEffect(() => {
+    if (activeId && conn) void loadCheckpoints(activeId);
+  }, [activeId, conn, loadCheckpoints]);
+  const turnWasIdle = useRef(turnIdle);
+  useEffect(() => {
+    const ended = turnIdle && !turnWasIdle.current;
+    turnWasIdle.current = turnIdle;
+    if (ended && activeIdRef.current && conn) void loadCheckpoints(activeIdRef.current);
+  }, [turnIdle, conn, loadCheckpoints]);
+  const checkpointByAnchor = useMemo(
+    () => (checkpoints?.threadId === activeId ? checkpointAnchors(checkpoints.list) : new Map<string, string>()),
+    [checkpoints, activeId],
+  );
+  // Rewind waits for the running turn (and a shell command) to end.
+  const rewindLocked = !turnIdle || shellThread === activeId;
   const idleSeen = useRef({ key: draftKey, idle: turnIdle });
   useEffect(() => {
     const prev = idleSeen.current;
@@ -4349,6 +4468,23 @@ export default function App() {
           onDescribe={(description) => saveDraftDescription(draftEdit.id, description)}
           onStart={() => startDraft(draftEdit.id).catch(() => undefined)}
           onClose={() => setDraftEdit(null)}
+        />
+      )}
+      {rewindAsk && rewindAsk.threadId === activeId && (
+        <RewindDialog
+          onRewind={(restoreFiles) => {
+            const { messageId } = rewindAsk;
+            setRewindAsk(null);
+            void rewindTo(messageId, restoreFiles);
+          }}
+          onCancel={() => setRewindAsk(null)}
+        />
+      )}
+      {changesOpen && changesOpen.threadId === activeId && (
+        <TurnChangesDialog
+          key={changesOpen.checkpointId}
+          load={() => loadTurnDiff(changesOpen.threadId, changesOpen.checkpointId)}
+          onClose={() => setChangesOpen(null)}
         />
       )}
       {renameTarget && (
@@ -5717,6 +5853,8 @@ export default function App() {
                       onStreamGrow={followStream}
                       changes={i === turnBlocks.length - 1 && running.length === 0 && !busy}
                       outcome={i === turnBlocks.length - 1 ? turnOutcome : undefined}
+                      checkpointId={checkpointByAnchor.get(turn[0].id)}
+                      rewindLocked={rewindLocked}
                     />
                   ))}
                 </MessageImageContext.Provider>
@@ -5782,6 +5920,11 @@ export default function App() {
                 </div>
               )}
               {error && <div className="empty-state err-text">Something went wrong: {error}</div>}
+              {rewindNote?.threadId === activeId && (
+                <div className="empty-state hint" role="status">
+                  {rewindNote.text}
+                </div>
+              )}
               {!atBottom && !setupMode && (
                 <button
                   type="button"
