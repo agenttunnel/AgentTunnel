@@ -11,4 +11,8 @@ describe("matchesQuery", () => {
     expect(matchesQuery(node("Rate limit the login endpoint"), "LOGIN rate")).toBe(true);
     expect(matchesQuery(node("Rate limit the login endpoint"), "login sso")).toBe(false);
   });
+  test("a card's summary is searched with its title", () => {
+    const card = { ...node("Queue design"), summary: "One worker drains it in order" };
+    expect(matchesQuery(card, "queue worker")).toBe(true);
+  });
 });

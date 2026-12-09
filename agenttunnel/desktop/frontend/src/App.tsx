@@ -4646,7 +4646,7 @@ export default function App() {
           <div className="screen-head">
             <div className="screen-title">
               <h2>Knowledge</h2>
-              <p className="screen-sub">Requirements, findings and decisions filed by every project's threads</p>
+              <p className="screen-sub">Requirements, findings, decisions, designs, plans and deliverables filed by every project's threads</p>
             </div>
           </div>
           <KnowledgePage

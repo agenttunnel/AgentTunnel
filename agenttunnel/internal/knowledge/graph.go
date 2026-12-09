@@ -31,10 +31,16 @@ const (
 	KindFinding     = "finding"
 	KindDecision    = "decision"
 	KindContext     = "context"
+	// KindDesign, KindPlan and KindDeliverable are what a turn produced, filed
+	// by the orchestrator when the turn ends: a design or plan thread's
+	// document, and any other thread's closing report.
+	KindDesign      = "design"
+	KindPlan        = "plan"
+	KindDeliverable = "deliverable"
 )
 
 // Kinds lists every node kind, in the order the client shows them.
-var Kinds = []string{KindNotes, KindRequirement, KindFinding, KindDecision, KindContext}
+var Kinds = []string{KindNotes, KindRequirement, KindFinding, KindDecision, KindDesign, KindPlan, KindDeliverable, KindContext}
 
 // RelRelatesTo is the link name used when the caller does not give one.
 const RelRelatesTo = "relates_to"
@@ -45,6 +51,8 @@ const (
 	MaxTitle = 200
 	MaxBody  = 64 << 10
 	MaxRel   = 40
+	// MaxSummary bounds the card text a node carries in every snapshot.
+	MaxSummary = 280
 )
 
 // ErrInvalid marks a node or link the graph refuses.
@@ -52,9 +60,12 @@ var ErrInvalid = errors.New("invalid knowledge")
 
 // Node is one fact in the graph, attributed to the thread and agent that filed it.
 type Node struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Title     string    `json:"title"`
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	// Summary is the node's card text: a few lines drawn from the body, kept
+	// with the node so the whole graph can be drawn as cards without bodies.
+	Summary   string    `json:"summary,omitempty"`
 	Body      string    `json:"body,omitempty"`
 	ProjectID string    `json:"projectId,omitempty"`
 	ThreadID  string    `json:"threadId,omitempty"`
@@ -62,8 +73,8 @@ type Node struct {
 	At        time.Time `json:"at"`
 }
 
-// Summary is the node without its body, cheap to send for a whole graph.
-func (n Node) Summary() Node {
+// WithoutBody is the node without its body, cheap to send for a whole graph.
+func (n Node) WithoutBody() Node {
 	n.Body = ""
 	return n
 }
@@ -155,6 +166,10 @@ func (g *Graph) Add(n Node, links ...Edge) (Node, error) {
 	}
 	if len(n.Body) > MaxBody {
 		return Node{}, fmt.Errorf("%w: body is over %d bytes", ErrInvalid, MaxBody)
+	}
+	n.Summary = Summarize(n.Summary)
+	if n.Summary == "" {
+		n.Summary = Summarize(n.Body)
 	}
 	n.ID = newID()
 
@@ -259,7 +274,7 @@ func (g *Graph) Snapshot(projectID string) ([]Node, []Edge) {
 			continue
 		}
 		keep[id] = true
-		nodes = append(nodes, n.Summary())
+		nodes = append(nodes, n.WithoutBody())
 	}
 	edges := make([]Edge, 0, len(g.edges))
 	for _, e := range g.edges {
@@ -314,6 +329,9 @@ func (g *Graph) Neighbors(ids ...string) []Edge {
 
 // place adds a replayed or new node to memory. Caller holds g.mu (or owns g).
 func (g *Graph) place(n Node) {
+	if n.Summary == "" {
+		n.Summary = Summarize(n.Body)
+	}
 	if _, ok := g.nodes[n.ID]; !ok {
 		g.order = append(g.order, n.ID)
 	}
@@ -380,6 +398,36 @@ func normalizeRel(rel string) string {
 		return RelRelatesTo
 	}
 	return rel
+}
+
+// Summarize draws a card's text from a markdown body: its prose with headings,
+// fences, tables and markup dropped, joined into one paragraph and clipped to
+// MaxSummary at a word boundary.
+func Summarize(body string) string {
+	var words []string
+	size := 0
+	fenced := false
+	for _, line := range strings.Split(body, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, "<") ||
+			strings.Trim(t, "-*_= ") == "" {
+			continue
+		}
+		t = strings.TrimLeft(t, "-*+> ")
+		t = strings.NewReplacer("**", "", "__", "", "`", "").Replace(t)
+		for _, w := range strings.Fields(strings.ToValidUTF8(t, "�")) {
+			if size+len(w)+1 > MaxSummary {
+				return strings.Join(words, " ") + "…"
+			}
+			words = append(words, w)
+			size += len(w) + 1
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // clean makes a one-line, valid UTF-8 title.

@@ -119,6 +119,7 @@ func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.Threa
 	}); err != nil {
 		return err
 	}
+	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
 	retitle(final)
 	return nil
 }
