@@ -87,6 +87,68 @@ func TestRalphOffRunsOnePass(t *testing.T) {
 	}
 }
 
+// runRalphPasses runs a ralph turn that finishes on its second pass and
+// returns the solo passes' specs in order. With a session the harness names
+// one, so the second pass resumes it; without one each pass is a fresh process.
+func runRalphPasses(t *testing.T, session bool) []providers.SessionSpec {
+	t.Helper()
+	rec := &specRecorder{}
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		rec.add(spec)
+		if spec.Role != contracts.RoleOrchestrator || strings.Contains(spec.Prompt, "Name this coding session") {
+			return shRun(doneScript), nil
+		}
+		reply := "first pass reply"
+		if len(rec.leads()) > 1 {
+			reply = "finished " + ralphDoneMarker
+		}
+		frame := `printf '{"type":"text","text":%q}\n'` + "\n"
+		if session {
+			frame = `printf '{"type":"text","sessionID":"ses_solo","text":%q}\n'` + "\n"
+		}
+		return shRun(fmt.Sprintf(frame, reply)), nil
+	})
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode})
+	setRalph(t, eng, ctx, true)
+	beginTurn(t, eng, ctx, "turn", "do the thing")
+	if err := New(r).RunTurn(ctx, "t1", "do the thing"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	passes := rec.leads()
+	if len(passes) != 2 {
+		t.Fatalf("solo passes = %d, want 2", len(passes))
+	}
+	return passes
+}
+
+// A fresh pass knows nothing about the one before, so it is handed that reply.
+func TestRalphFreshPassCarriesThePreviousReply(t *testing.T) {
+	passes := runRalphPasses(t, false)
+	first, second := passes[0], passes[1]
+	if first.Resume || strings.Contains(first.Prompt, "The previous pass ended with") {
+		t.Fatalf("first pass should start fresh: resume=%v\n%s", first.Resume, first.Prompt)
+	}
+	if !strings.Contains(second.Prompt, "first pass reply") || !strings.Contains(second.Prompt, "This is pass 2") {
+		t.Fatalf("fresh second pass should carry the previous reply:\n%s", second.Prompt)
+	}
+}
+
+// A pass that resumes a session is not shown the previous reply again: the
+// session it resumes already holds it.
+func TestRalphResumedPassIsNotRepeatedThePreviousReply(t *testing.T) {
+	passes := runRalphPasses(t, true)
+	first, second := passes[0], passes[1]
+	if first.Resume || !strings.Contains(first.Prompt, ralphDoneMarker) {
+		t.Fatalf("first pass should start fresh and state the loop: resume=%v\n%s", first.Resume, first.Prompt)
+	}
+	if !second.Resume || second.SessionID != "ses_solo" {
+		t.Fatalf("second pass should resume ses_solo: resume=%v id=%q", second.Resume, second.SessionID)
+	}
+	if !strings.Contains(second.Prompt, "This is pass 2") || strings.Contains(second.Prompt, "first pass reply") {
+		t.Fatalf("resumed second pass should state the loop without the previous reply:\n%s", second.Prompt)
+	}
+}
+
 func TestRalphDoneAndStrip(t *testing.T) {
 	if ralphDone("still going") || !ralphDone("ok "+ralphDoneMarker) {
 		t.Fatal("ralphDone misreads the marker")

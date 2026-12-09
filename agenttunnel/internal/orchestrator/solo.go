@@ -96,6 +96,23 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// this turn's seed, and nothing adds to a team's record during a solo turn.
 	handoff := o.runner.teamHandoff(state)
 
+	// session is what the next pass resumes. An interview reads its branch
+	// into every prompt, so it keeps no session of its own.
+	var session *contracts.AgentSession
+	if !state.Interview {
+		current, err := o.runner.engine.State(ctx, threadID)
+		if err != nil {
+			return err
+		}
+		session = o.runner.soloSession(ctx, current, id, rt, userMessage)
+	}
+	ran := false
+	defer func() {
+		if ran && !state.Interview {
+			o.runner.coverSession(ctx, threadID, id)
+		}
+	}()
+
 	var finalText, previous string
 	for pass := 0; ; pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
@@ -116,31 +133,88 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		history := renderHistory(priorMessages(state, userMessage))
-		prompt := BuildSoloPrompt(handoff, history, userMessage, steering, subthreadsOffered(state), stackedBase(state))
-		if state.Interview {
-			prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews)
-		}
+		instructions := soloInstructions(handoff, subthreadsOffered(state), stackedBase(state))
+		var fluid string
 		if o.runner.fluidUI() {
-			prompt += "\n\n## Fluid UI\n" + fluidUIHelp
+			fluid = "\n\n## Fluid UI\n" + fluidUIHelp
 		}
+		instructions += fluid
 		// An interview waits on the user between turns, so it never loops.
 		ralph := state.Ralph && !state.Interview
-		if ralph {
-			prompt += ralphNote(pass, previous)
-		}
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.
 		passImages := append(append([]providers.ImageInput(nil), images...), steerImages...)
-		if o.runner.registry != nil && o.runner.registry.ImageSupport(rt.Harness) != providers.ImagesSupported {
-			prompt += imagesNote(passImages)
-		}
 		// Autopilot may move the agent after a failure; rt keeps the move, so it
 		// lasts the turn.
 		var text string
-		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, note string) (err error) {
-			text, err = o.runner.runSoloPass(ctx, threadID, id, rt, prompt+note, passImages, pass)
+		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, retry string) error {
+			// A run moved to another harness takes the turns with it, this
+			// turn's cut-off work included.
+			if retry != "" && !state.Interview && (session == nil || session.Harness != rt.Harness) {
+				now, err := o.runner.engine.State(ctx, threadID)
+				if err != nil {
+					return err
+				}
+				session = o.runner.convertSession(ctx, now, rt.Harness, rt.Model, now.Messages)
+			}
+			note := retry
+			if o.runner.registry != nil && o.runner.registry.ImageSupport(rt.Harness) != providers.ImagesSupported {
+				note += imagesNote(passImages)
+			}
+			attempt := func() (*sessionRun, error) {
+				run := &sessionRun{}
+				var prompt string
+				switch {
+				case state.Interview:
+					history := renderHistory(priorMessages(state, userMessage))
+					prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews) + fluid
+				case session == nil:
+					prompt = soloRequest(renderHistory(priorMessages(state, userMessage)), userMessage, steering)
+				case pass > 0 && len(steering) > 0:
+					run.resume, prompt = session.ID, soloSteeringSection(steering)
+				default:
+					run.resume, prompt = session.ID, soloRequest("", userMessage, steering)
+				}
+				// Claude takes the instructions in its system prompt, which keeps
+				// them out of the conversation. Other harnesses hold them in the
+				// session, so they are sent once and again only when they change.
+				if !state.Interview {
+					run.fingerprint = staticFingerprint(instructions)
+					switch {
+					case rt.Harness == contracts.HarnessClaude:
+						run.system = instructions
+					case run.resume == "" || session.StaticHash != run.fingerprint:
+						prompt = instructions + "\n\n" + underRequest(prompt)
+					}
+				}
+				var err error
+				// A ralph pass is told to run again. One that resumes a session
+				// need not be shown the previous reply: the session already holds it.
+				loop := ""
+				if ralph {
+					prev := previous
+					if run.resume != "" {
+						prev = ""
+					}
+					loop = ralphNote(pass, prev)
+				}
+				text, err = o.runner.runSoloPass(ctx, threadID, id, rt, prompt+note+loop, passImages, pass, run)
+				return run, err
+			}
+			run, err := attempt()
+			if err != nil && run.resume != "" && !run.produced && ctx.Err() == nil {
+				// A session the harness will not resume is retried once fresh,
+				// with the conversation in the prompt.
+				o.runner.auditLog("session.fallback", map[string]any{"agentId": string(id), "pass": pass, "error": err.Error()})
+				session = nil
+				run, err = attempt()
+			}
+			ran = run.session != ""
+			session = nil
+			if run.session != "" && !state.Interview {
+				session = &contracts.AgentSession{ID: run.session, Harness: rt.Harness, Model: rt.Model, StaticHash: run.fingerprint}
+			}
 			return err
 		})
 		if err != nil {
@@ -215,14 +289,21 @@ func (o *Orchestrator) startTitle(threadID contracts.ThreadID, title, userMessag
 // with no orchestrator machinery behind it.
 const soloHeader = "You are the only agent on this thread. Work the request yourself directly: there is no orchestrator, no team, and nothing to dispatch."
 
-// BuildSoloPrompt assembles the solo agent's pass prompt: the handoff from a
-// team that worked the thread before ("" when none did), the thread's earlier
-// conversation, the request, and any steering the user sent while a pass was
-// running. There is no orchestrator protocol to document — no roster, no
-// dispatch, or peer machinery — the agent works the request itself. Subthreads
-// are the one exception: the solo agent may hand off a part that could ship as
-// its own pull request, when the thread still has a slot for it.
+// BuildSoloPrompt is a whole solo prompt for a run with no session: the
+// instructions, then the conversation, the request, and any steering.
 func BuildSoloPrompt(handoff, history, userMessage string, steering []string, subthreads bool, prBase string) string {
+	return soloInstructions(handoff, subthreads, prBase) + "\n\n" + underRequest(soloRequest(history, userMessage, steering))
+}
+
+// soloInstructions is the part of a solo prompt that is about the harness, not
+// the conversation. There is no orchestrator protocol to document — no roster,
+// no dispatch, or peer machinery — the agent works the request itself.
+// Subthreads are the one exception: the solo agent may hand off a part that
+// could ship as its own pull request, when the thread still has a slot for it.
+// The handoff is what a team that worked the thread before knew ("" when none
+// did); it travels with the instructions, since nothing adds to it while the
+// thread is solo.
+func soloInstructions(handoff string, subthreads bool, prBase string) string {
 	var b strings.Builder
 	b.WriteString(soloHeader)
 	b.WriteString("\n")
@@ -231,21 +312,10 @@ func BuildSoloPrompt(handoff, history, userMessage string, steering []string, su
 		b.WriteString(handoff)
 		b.WriteString("\n")
 	}
-	if strings.TrimSpace(history) != "" {
-		b.WriteString("\n## Conversation so far\n")
-		b.WriteString(history)
-		b.WriteString("\nThis is the thread's earlier conversation, oldest first. Use it to resolve references like 'that', 'the steering', or 'the last result'. Act on the request below.")
-	}
-	b.WriteString("\n\n## Request\n")
-	b.WriteString(userMessage)
 	b.WriteString("\n\n## Plan stage\n")
 	b.WriteString(planStageHelp)
 	if subthreads {
 		b.WriteString(subthreadPlanHelp)
-	}
-	if len(steering) > 0 {
-		b.WriteString("\n\n")
-		b.WriteString(soloSteeringSection(steering))
 	}
 	b.WriteString("\n\n## Pull requests\n")
 	b.WriteString("When you open a pull or merge request for this work, attach it to this thread so it shows in the thread's Pull Requests panel. Attach each one you open:\n\n")
@@ -264,6 +334,31 @@ func BuildSoloPrompt(handoff, history, userMessage string, steering []string, su
 	b.WriteString("\n\n## Improvements to this harness\n")
 	b.WriteString(improveHelp)
 	return b.String()
+}
+
+// soloRequest is what the user is saying now. Alone it is their message,
+// untouched, so a harness session reads as the conversation itself.
+func soloRequest(history, userMessage string, steering []string) string {
+	var b strings.Builder
+	if strings.TrimSpace(history) != "" {
+		b.WriteString("## Conversation so far\n")
+		b.WriteString(history)
+		b.WriteString("\nThis is the thread's earlier conversation, oldest first. Use it to resolve references like 'that', 'the steering', or 'the last result'. Act on the request below.\n\n## Request\n")
+	}
+	b.WriteString(userMessage)
+	if len(steering) > 0 {
+		b.WriteString("\n\n")
+		b.WriteString(soloSteeringSection(steering))
+	}
+	return b.String()
+}
+
+// underRequest heads a prompt that follows the instructions.
+func underRequest(prompt string) string {
+	if strings.HasPrefix(prompt, "## ") {
+		return prompt
+	}
+	return "## Request\n" + prompt
 }
 
 // soloSteeringSection renders the steering the user sent while the solo agent

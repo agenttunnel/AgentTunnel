@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,53 @@ esac`
 				t.Fatalf("turn %d: solo prompt missing %q:\n%s", i, want, prompt)
 			}
 		}
+	}
+}
+
+// The handoff rides with the solo instructions: the pass that starts a
+// session carries it, and a later turn resumes that session without it being
+// sent again.
+func TestSoloSessionKeepsTheHandoffFromItsFirstPass(t *testing.T) {
+	rec := &specRecorder{}
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		rec.add(spec)
+		if spec.Role == contracts.RoleOrchestrator && !strings.Contains(spec.Prompt, "Name this coding session") {
+			return shRun(`printf '{"type":"text","sessionID":"ses_solo","text":"ok"}\n'` + "\n"), nil
+		}
+		return shRun(`case "$AT_TASK" in
+map*) printf '{"type":"text","text":"the lexer lives in lex.go"}\n' ;;
+*) printf '{"type":"text","text":"ok"}\n' ;;
+esac`), nil
+	})
+	tasks := []contracts.DispatchTask{{AgentID: "agent-mapper", Name: "mapper", Role: contracts.RoleExecutor, Task: "map the parser"}}
+	if err := r.Dispatch(ctx, "t1", tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(ctx, "t1", tasks); err != nil {
+		t.Fatal(err)
+	}
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode})
+
+	for i, msg := range []string{"finish it", "and again"} {
+		beginTurn(t, eng, ctx, fmt.Sprintf("turn-%d", i), msg)
+		if err := New(r).RunTurn(ctx, "t1", msg); err != nil {
+			t.Fatalf("run turn: %v", err)
+		}
+	}
+
+	passes := rec.leads()
+	if len(passes) != 2 {
+		t.Fatalf("solo passes = %d, want 2", len(passes))
+	}
+	first, second := passes[0], passes[1]
+	if first.Resume || !strings.Contains(first.Prompt, "## Team handoff") {
+		t.Fatalf("the pass that starts the session should carry the handoff: resume=%v\n%s", first.Resume, first.Prompt)
+	}
+	if !second.Resume || second.SessionID != "ses_solo" {
+		t.Fatalf("second turn should resume ses_solo: resume=%v id=%q", second.Resume, second.SessionID)
+	}
+	if strings.Contains(second.Prompt, "## Team handoff") || !strings.Contains(second.Prompt, "and again") {
+		t.Fatalf("a resumed turn should send the request without repeating the handoff:\n%s", second.Prompt)
 	}
 }
 

@@ -126,7 +126,7 @@ func (o *Orchestrator) designRound(ctx context.Context, threadID contracts.Threa
 	prompt := buildDesignPrompt(in) + o.imagesFor(rt.Harness, images)
 	var text string
 	_, err := o.runner.recovering(ctx, threadID, task.AgentID, task.Task, rt, func(rt contracts.LeadRuntime, note string) (err error) {
-		text, err = o.runner.runSession(ctx, threadID, task.AgentID, contracts.RoleDesigner, "designer", rt, prompt+note, images, 0)
+		text, err = o.runner.runSession(ctx, threadID, task.AgentID, contracts.RoleDesigner, "designer", rt, prompt+note, images, 0, new(sessionRun))
 		return err
 	})
 	finishCtx := context.WithoutCancel(ctx)

@@ -773,7 +773,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 func (o *Orchestrator) addFluidBlock(ctx context.Context, t turn, report string) string {
 	harness, model, variant := o.runner.leadRuntime(ctx, t.threadID, 0, t.role)
 	rt := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
-	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0)
+	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0, new(sessionRun))
 	if err == nil && hasFluidBlock(text) {
 		return report + "\n\n" + strings.TrimSpace(text)
 	}
@@ -981,6 +981,10 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	}
 	peerMailbox := o.runner.peerMailboxFor(ctx, t.threadID)
 	roleChoices, disabledRoles := o.runner.roleChoices()
+	harness, model, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
+	if i == 0 && pass == 0 {
+		o.runner.seedLeadSession(ctx, state, orchID, harness, model, t.message)
+	}
 	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
@@ -1016,7 +1020,6 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	// images natively gets them as a path note instead and decides itself
 	// what to do — it may still be able to read the file.
 	images := append(append([]providers.ImageInput(nil), t.images...), steeringImages...)
-	harness, _, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
 	if o.runner.registry != nil && o.runner.registry.ImageSupport(harness) != providers.ImagesSupported {
 		prompt.Dynamic += imagesNote(images)
 	}

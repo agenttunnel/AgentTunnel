@@ -20,6 +20,7 @@ type GenericDriver struct {
 	invoke     InvocationFunc
 	translator Translator
 	img        ImageSupport
+	sessions   SessionWriter
 }
 
 // NewGenericDriver constructs a driver for a harness.
@@ -31,6 +32,12 @@ func NewGenericDriver(kind contracts.Harness, binary string, invoke InvocationFu
 // unknown, which degrades to a prompt note.
 func (g *GenericDriver) WithImageSupport(s ImageSupport) *GenericDriver {
 	g.img = s
+	return g
+}
+
+// WithSessions sets how the driver writes a conversation as its own session.
+func (g *GenericDriver) WithSessions(w SessionWriter) *GenericDriver {
+	g.sessions = w
 	return g
 }
 

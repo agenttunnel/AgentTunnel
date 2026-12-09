@@ -4,9 +4,8 @@ import "github.com/agenttunnel/agenttunnel-go/internal/contracts"
 
 // ResumeArgv is the harness CLI invocation that continues a run from its
 // session id, in the run's working directory. It reports false for a harness
-// that keeps no resumable session (command code), or for an id that is not a
-// plain token. The id is copied into a shell line, so only
-// letters, digits, '-' and '_' pass.
+// without sessions, or for an id that is not a plain token. The id is copied
+// into a shell line, so only letters, digits, '-' and '_' pass.
 func ResumeArgv(h contracts.Harness, session string) ([]string, bool) {
 	if !plainToken(session) {
 		return nil, false
@@ -20,6 +19,8 @@ func ResumeArgv(h contracts.Harness, session string) ([]string, bool) {
 		return []string{"opencode", "--session", session}, true
 	case contracts.HarnessPi:
 		return []string{"pi", "--session", session}, true
+	case contracts.HarnessCommandCode:
+		return []string{"commandcode", "--resume", session}, true
 	}
 	return nil, false
 }

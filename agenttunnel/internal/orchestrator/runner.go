@@ -67,6 +67,9 @@ type Deps struct {
 	// Notebooks persists each thread's shared notebook. Nil keeps notebooks
 	// in memory only.
 	Notebooks *contextstore.NotebookStore
+	// ImagePath is where a thread's attached image is stored, for writing the
+	// thread out as a harness session. Nil leaves images out of it.
+	ImagePath func(contracts.ThreadID, string) string
 	// LaunchThreadTurn runs turns the Runner starts on other threads. Nil
 	// falls back to the Runner's own orchestrator.
 	LaunchThreadTurn LaunchThreadTurnFunc
@@ -78,6 +81,8 @@ type Deps struct {
 // Runner executes dispatched tasks with dependency-aware, bounded concurrency,
 // and records status, usage, logs, and findings as it goes.
 type Runner struct {
+	imagePath func(contracts.ThreadID, string) string
+
 	engine    *domain.Engine
 	registry  *providers.Registry
 	roles     *contracts.RoleRegistry
@@ -169,6 +174,7 @@ func NewRunner(d Deps) *Runner {
 		endpoint:      d.Endpoint,
 		clock:         d.Clock,
 		cfg:           d.Cfg,
+		imagePath:     d.ImagePath,
 		spawns:        newSpawnStore(),
 		steers:        newSteerQueue(),
 		notebooks:     map[contracts.ThreadID]*notebookSlot{},
@@ -1016,13 +1022,28 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 	return strings.TrimSpace(strings.Join(kept, "\n")), calls, produced, werr
 }
 
+// sessionRun is what a one-shot session continues from and leaves behind.
+type sessionRun struct {
+	// resume names the harness session to continue; empty starts one.
+	resume string
+	// system is static text for a harness with a system-prompt channel, and
+	// fingerprint names the static text the session has been given.
+	system      string
+	fingerprint string
+
+	// session is the id the harness reported, and produced whether the run
+	// said or did anything.
+	session  string
+	produced bool
+}
+
 // runSoloPass runs one one-shot session of a solo thread's single agent and
 // returns its text. There is no orchestrator protocol: every text line is
 // conversation, no tool lines are parsed or routed, and the spec carries no
 // AT_* environment at all — the solo agent has lead git parity and the
 // process adapter scrubs ambient AT_* regardless.
-func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int) (string, error) {
-	return r.runSession(ctx, threadID, agentID, contracts.RoleOrchestrator, soloName, rt, prompt, images, pass)
+func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int, run *sessionRun) (string, error) {
+	return r.runSession(ctx, threadID, agentID, contracts.RoleOrchestrator, soloName, rt, prompt, images, pass, run)
 }
 
 // runSession is the one-shot session behind solo passes and plan drafts: an
@@ -1030,7 +1051,7 @@ func (r *Runner) runSoloPass(ctx context.Context, threadID contracts.ThreadID, a
 // The role names the agent's standing — the orchestrator role is a lead with
 // full git and steering hooks, any other role is confined to read-only git.
 // label is how the session reads in the audit log.
-func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, role contracts.RoleID, label string, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int) (string, error) {
+func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, role contracts.RoleID, label string, rt contracts.LeadRuntime, prompt string, images []providers.ImageInput, pass int, run *sessionRun) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	tc := r.trackCancel(agentID, cancel)
 	defer r.untrackCancel(agentID, tc)
@@ -1054,6 +1075,10 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 		Images:   images,
 		Workdir:  r.workdirFor(ctx, threadID),
 		Env:      r.toolEnv(threadID, agentID),
+
+		SystemPrompt: run.system,
+		SessionID:    run.resume,
+		Resume:       run.resume != "",
 	}
 	if !lead {
 		spec.Env = append(spec.Env, gitguard.Env()...)
@@ -1087,7 +1112,11 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 	for ev := range events {
 		emitted = true
 		tail.add(ev)
-		r.captureSession(ctx, threadID, agentID, spec, ev, "", &session)
+		r.captureSession(ctx, threadID, agentID, spec, ev, run.fingerprint, &session)
+		if ev.HarnessSession != "" {
+			run.session = ev.HarnessSession
+		}
+		run.produced = run.produced || stdoutOutput(ev)
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
 			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage)
@@ -1103,7 +1132,7 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 	// A harness that exits cleanly but emitted nothing is a silent failure —
 	// the same guard runTask applies — and must not read as a green, empty
 	// result.
-	if werr == nil && !emitted {
+	if werr == nil && (!emitted || spec.Resume && !run.produced) {
 		msg := "harness exited without any output (check its auth or quota)"
 		_ = r.logs.Append(threadID, contracts.LogEntry{AgentID: agentID, Kind: contracts.LogError, Text: msg, At: r.clock()})
 		r.publishOutput(threadID, agentID, contracts.LogError, msg)

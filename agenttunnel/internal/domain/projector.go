@@ -244,6 +244,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 			SessionHarness:    prev.SessionHarness,
 			SessionModel:      prev.SessionModel,
 			SessionStaticHash: prev.SessionStaticHash,
+			SessionCovers:     prev.SessionCovers,
 		}
 		if s.Turn > 0 {
 			turn := s.turnFor(s.Turn)
@@ -292,6 +293,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		a.SessionHarness = p.Harness
 		a.SessionModel = p.Model
 		a.SessionStaticHash = p.StaticHash
+		a.SessionCovers = p.Covers
 		s.Agents[p.AgentID] = a
 
 	case contracts.UsageRecorded:

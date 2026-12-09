@@ -50,6 +50,7 @@ type Agent struct {
 	SessionHarness    Harness     `json:"-"`
 	SessionModel      string      `json:"-"`
 	SessionStaticHash string      `json:"-"`
+	SessionCovers     string      `json:"-"`
 	PipelineID        PipelineID  `json:"pipelineId,omitempty"`
 	Task              string      `json:"task"`
 	DependsOn         []string    `json:"dependsOn,omitempty"`
@@ -71,4 +72,5 @@ type AgentSession struct {
 	Harness    Harness
 	Model      string
 	StaticHash string
+	Covers     string
 }
