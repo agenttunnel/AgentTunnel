@@ -92,6 +92,10 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
+	// A thread a team worked before keeps that team's context. state predates
+	// this turn's seed, and nothing adds to a team's record during a solo turn.
+	handoff := o.runner.teamHandoff(state)
+
 	// session is what the next pass resumes. An interview reads its branch
 	// into every prompt, so it keeps no session of its own.
 	var session *contracts.AgentSession
@@ -109,8 +113,8 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}()
 
-	var finalText string
-	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
+	var finalText, previous string
+	for pass := 0; ; pass++ {
 		// Steering is drained once per pass, the moment the pass takes it:
 		// recorded in the transcript so the client can retire its pending
 		// style. Images steering carries join the turn's on the pass that
@@ -129,12 +133,14 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		instructions := soloInstructions(subthreadsOffered(state), stackedBase(state))
+		instructions := soloInstructions(handoff, subthreadsOffered(state), stackedBase(state))
 		var fluid string
 		if o.runner.fluidUI() {
 			fluid = "\n\n## Fluid UI\n" + fluidUIHelp
 		}
 		instructions += fluid
+		// An interview waits on the user between turns, so it never loops.
+		ralph := state.Ralph && !state.Interview
 		// The turn's attachments, plus any steering images, reach the agent
 		// every pass: each pass is a fresh one-shot process. A harness that
 		// cannot take images natively gets them as a path note instead.
@@ -183,7 +189,17 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 					}
 				}
 				var err error
-				text, err = o.runner.runSoloPass(ctx, threadID, id, rt, prompt+note, passImages, pass, run)
+				// A ralph pass is told to run again. One that resumes a session
+				// need not be shown the previous reply: the session already holds it.
+				loop := ""
+				if ralph {
+					prev := previous
+					if run.resume != "" {
+						prev = ""
+					}
+					loop = ralphNote(pass, prev)
+				}
+				text, err = o.runner.runSoloPass(ctx, threadID, id, rt, prompt+note+loop, passImages, pass, run)
 				return run, err
 			}
 			run, err := attempt()
@@ -204,8 +220,27 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
+		previous = text
+		if ralph && ralphDone(text) {
+			text = ralphStrip(text)
+		}
 		if strings.TrimSpace(text) != "" {
 			finalText = text
+		}
+		// Queued steering always gets its pass. Otherwise a ralph turn runs
+		// again until it reports done, is stopped by a flag flip, or hits the cap.
+		if o.runner.HasSteering(threadID) {
+			continue
+		}
+		if !ralph || ralphDone(previous) || pass+1 >= ralphMaxPasses {
+			break
+		}
+		state, err = o.runner.engine.State(ctx, threadID)
+		if err != nil {
+			return err
+		}
+		if ralphWaitsOnUser(*state) {
+			break
 		}
 	}
 
@@ -256,8 +291,8 @@ const soloHeader = "You are the only agent on this thread. Work the request your
 
 // BuildSoloPrompt is a whole solo prompt for a run with no session: the
 // instructions, then the conversation, the request, and any steering.
-func BuildSoloPrompt(history, userMessage string, steering []string, subthreads bool, prBase string) string {
-	return soloInstructions(subthreads, prBase) + "\n\n" + underRequest(soloRequest(history, userMessage, steering))
+func BuildSoloPrompt(handoff, history, userMessage string, steering []string, subthreads bool, prBase string) string {
+	return soloInstructions(handoff, subthreads, prBase) + "\n\n" + underRequest(soloRequest(history, userMessage, steering))
 }
 
 // soloInstructions is the part of a solo prompt that is about the harness, not
@@ -265,9 +300,18 @@ func BuildSoloPrompt(history, userMessage string, steering []string, subthreads 
 // no dispatch, or peer machinery — the agent works the request itself.
 // Subthreads are the one exception: the solo agent may hand off a part that
 // could ship as its own pull request, when the thread still has a slot for it.
-func soloInstructions(subthreads bool, prBase string) string {
+// The handoff is what a team that worked the thread before knew ("" when none
+// did); it travels with the instructions, since nothing adds to it while the
+// thread is solo.
+func soloInstructions(handoff string, subthreads bool, prBase string) string {
 	var b strings.Builder
 	b.WriteString(soloHeader)
+	b.WriteString("\n")
+	if handoff != "" {
+		b.WriteString("\n")
+		b.WriteString(handoff)
+		b.WriteString("\n")
+	}
 	b.WriteString("\n\n## Plan stage\n")
 	b.WriteString(planStageHelp)
 	if subthreads {

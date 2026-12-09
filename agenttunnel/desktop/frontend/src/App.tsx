@@ -11,7 +11,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Window } from "@wailsio/runtime";
+import { Events, Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
@@ -69,6 +69,7 @@ import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
+import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -102,14 +103,14 @@ import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
 import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
-import { loadVimKeys, saveVimKeys, useVimKeys } from "./lib/vimKeys";
+import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
-import { useHistory } from "./lib/history";
+import { useHistory, type HistoryChange } from "./lib/history";
 import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
@@ -118,9 +119,9 @@ import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { getPref, setPref } from "./lib/prefs";
+import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
-import { applyTheme, loadTheme } from "./lib/themes";
+import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
   ASIDE_META,
   buildCommands,
@@ -186,6 +187,7 @@ import {
   fillSettingsForm,
   flashSaved,
   setModelsNotice,
+  settingsFieldFocused,
 } from "./components/SettingsSheet";
 import { ThreadList, ThreadSearch } from "./components/Sidebar/ThreadList";
 import { ProjectThreads } from "./components/ProjectThreads";
@@ -255,6 +257,8 @@ export type ThreadState = {
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
   peerMailbox: boolean;
+  /** Ralph loop: a solo turn re-runs until its reply reports done. */
+  ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
   statusPeriodSeconds?: number;
   /** Orchestrator team size; zero or absent means one lead. */
@@ -371,12 +375,13 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge";
+type HomePage = "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
 const HOME_LABEL: Record<HomePage, string> = {
   projects: "Projects",
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
 };
@@ -492,6 +497,17 @@ const ENV_PAGES: { page: HomePage | "all"; label: string; title: string; icon: R
         <circle cx="18" cy="6" r="3" />
         <circle cx="6" cy="18" r="3" />
         <path d="M18 9a9 9 0 0 1-9 9" />
+      </>
+    ),
+  },
+  {
+    page: "deliverables",
+    label: "Deliverables",
+    title: "Each thread's turn output as markdown, with a link back to the thread",
+    icon: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M8 13h8M8 17h5" />
       </>
     ),
   },
@@ -1009,8 +1025,11 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
-  // store; the settings sheet changes it.
-  useEffect(() => applyTheme(loadTheme()), []);
+  // store; the settings sheet changes it, and another client's change repaints here.
+  useEffect(() => {
+    paintTheme(loadTheme());
+  }, []);
+  useEffect(() => onRemoteTheme(paintTheme), []);
   // A short tour opens on its own only until it has been seen once; /help
   // opens the full how-to sheet.
   const [tourOpen, setTourOpen] = useState(showCheatSheetOnLaunch);
@@ -1018,6 +1037,7 @@ export default function App() {
   const helpOpen = cheatSheetOpen || tourOpen;
   // /vim turns on Vimium-style keys (see lib/vimKeys.ts). Off by default so the single-letter panel keys keep working.
   const [vimKeys, setVimKeys] = useState(loadVimKeys);
+  useEffect(() => onVimKeysChanged(setVimKeys), []);
   useVimKeys(vimKeys);
   const modelsOpen = shownPanel === "models" && asideTabs.includes("models");
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -1798,6 +1818,8 @@ export default function App() {
     onApplied: () => {
       reloadThreads().catch(() => undefined);
       if (activeIdRef.current) refresh(activeIdRef.current).catch(() => undefined);
+      // A harness switch can be undone from anywhere, so the sheet's list may be stale.
+      loadHarnesses().catch(() => undefined);
     },
   });
   /** RPC for a history step. Reads the live connection, so a step after a
@@ -1807,6 +1829,18 @@ export default function App() {
     if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
     return rpc.call(method, params).then(() => undefined);
   };
+  /** Adds a change made in the Overlay palette, a separate window, to this history. */
+  const recordChange = useLatestCallback((change: HistoryChange) => {
+    history.record({
+      label: change.label,
+      threadIds: [change.threadId],
+      undo: () => callDaemon(change.undo.method, change.undo.params),
+      redo: () => callDaemon(change.redo.method, change.redo.params),
+    });
+  });
+  useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
+    if (event.data) recordChange(event.data);
+  }), [recordChange]);
   /** Records a change to one thread's setting: undo restores `before`, redo
    * reapplies `after`, both through the same RPC. */
   const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
@@ -1816,6 +1850,18 @@ export default function App() {
       undo: () => callDaemon(method, { threadId, ...before }),
       redo: () => callDaemon(method, { threadId, ...after }),
     });
+
+  /** The last value this window wrote for each thread setting. A quick repeat click
+   * reads it before the rendered thread catches up, so undo returns to the value
+   * the daemon actually had. The rendered value is the fallback. */
+  const settled = useRef(new Map<string, unknown>());
+  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
+    const key = `${threadId}\u0000${field}`;
+    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
+  };
+  const settle = (threadId: string, field: string, value: unknown) => {
+    settled.current.set(`${threadId}\u0000${field}`, value);
+  };
 
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
@@ -2068,6 +2114,18 @@ export default function App() {
       });
       // Any thread's durable event may change its list row; this replaces polling.
       rpc.onNotification(({ method, params }) => {
+        // Settings are shared by every client of this daemon: a change made in
+        // another window (desktop or web) lands here.
+        if (method === "settings.changed") {
+          const s = params as SettingsView;
+          setSettings(s);
+          if (!settingsFieldFocused()) fillSettingsForm(s);
+          return;
+        }
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
         if (method !== "thread.changed") return;
         const type = (params as { type?: string } | null)?.type ?? "";
         if (changesThreadList(type)) scheduleBoardReloadRef.current();
@@ -2909,15 +2967,23 @@ export default function App() {
     [harnesses],
   );
 
-  const newThread = async () => {
+  /** Starts a thread in any project and opens it there (the all-threads view
+   * can pick a project other than the open one). */
+  const startThreadIn = async (pid: string) => {
     const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
+    if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
     // the first prompt, then again once that turn completes.
-    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(projectId));
+    const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
-    selectThread(created.threadId);
+    if (pid === projectId) selectThread(created.threadId);
+    else openWorktreeThread(pid, created.threadId);
+  };
+
+  const newThread = async () => {
+    if (!projectId) return;
+    await startThreadIn(projectId);
   };
 
   /** Starts a General thread (no project, no worktree) and opens it. */
@@ -3126,20 +3192,24 @@ export default function App() {
     }
   };
 
-  const toggle = async (field: "autoMode" | "peerMailbox", value: boolean) => {
+  const toggle = async (field: "autoMode" | "peerMailbox" | "ralph", value: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const threadId = activeId;
-    const method = field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox";
-    await rpc.call(method, { threadId, enabled: value });
+    const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
     // Callers flip the current value, so the previous one is its negation.
-    const name = field === "autoMode" ? "auto mode" : "peer messages";
-    history.record({
-      label: `${name} ${value ? "on" : "off"}`,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, enabled: !value }),
-      redo: () => callDaemon(method, { threadId, enabled: value }),
-    });
+    const before = settledValue(threadId, field, !value);
+    await rpc.call(method, { threadId, enabled: value });
+    settle(threadId, field, value);
+    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
+    if (before !== value) {
+      history.record({
+        label: `${name} ${value ? "on" : "off"}`,
+        threadIds: [threadId],
+        undo: () => callDaemon(method, { threadId, enabled: before }),
+        redo: () => callDaemon(method, { threadId, enabled: value }),
+      });
+    }
     refresh(activeId).catch(() => undefined);
   };
 
@@ -3148,10 +3218,13 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const before = thread?.id === activeId ? (thread.autoApprovedModels ?? {}) : null;
+    const threadId = activeId;
+    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
+    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
     try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", activeId, { models: before }, { models });
+      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
+      settle(threadId, "autoApprovedModels", models);
+      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3162,10 +3235,13 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const before = thread?.id === activeId ? (thread.statusPeriodSeconds ?? 0) : null;
+    const threadId = activeId;
+    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
+    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
     try {
-      await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", activeId, { seconds: before }, { seconds });
+      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
+      settle(threadId, "statusPeriod", seconds);
+      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3293,11 +3369,13 @@ export default function App() {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const threadId = activeId;
-    const before = thread?.id === threadId ? !!thread.interview : null;
+    const shown = thread?.id === threadId ? !!thread.interview : null;
+    const before = settledValue<boolean | null>(threadId, "interview", shown);
     try {
       const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
       await rpc.call("thread.setInterview", args);
-      if (before !== null) {
+      settle(threadId, "interview", enabled);
+      if (before !== null && before !== enabled) {
         history.record({
           label: enabled ? "interview on" : "interview off",
           threadIds: [threadId],
@@ -3321,9 +3399,11 @@ export default function App() {
       threadId,
       runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
     });
-    const before = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
+    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
+    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
     try {
       await rpc.call("thread.setPlan", planParams(rts));
+      settle(threadId, "planRuntimes", rts ?? []);
       if (before !== null) {
         history.record({
           label: rts ? "plan mode" : "plan mode off",
@@ -3549,6 +3629,7 @@ export default function App() {
       askBtw: (q) => askBtw(q),
       toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
       togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+      toggleRalph: () => thread && toggle("ralph", !thread.ralph),
       stopTurn: () => stopTurn(),
       newThread: () => newThread(),
       saveDefaults: () => saveThreadDefaults(),
@@ -3830,6 +3911,28 @@ export default function App() {
       history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
     }
   }, [history.record]);
+
+  /** Writes a settings patch and records it. `undo` holds the same fields as they
+   * were before the write, so the entry reverses exactly this change. A write that
+   * changes nothing is not recorded. */
+  const saveSettings = useCallback(
+    async (label: string, patch: object, undo: object): Promise<SettingsView> => {
+      const apply = async (p: object): Promise<SettingsView> => {
+        const rpc = rpcRef.current;
+        if (!rpc) throw new Error("Not connected to the daemon");
+        const s = await rpc.call<SettingsView>("settings.set", p);
+        setSettings(s);
+        flashSaved();
+        return s;
+      };
+      const s = await apply(patch);
+      if (JSON.stringify(undo) !== JSON.stringify(patch)) {
+        history.record({ label, undo: () => apply(undo).then(() => undefined), redo: () => apply(patch).then(() => undefined) });
+      }
+      return s;
+    },
+    [history.record],
+  );
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -4264,6 +4367,8 @@ export default function App() {
         busy,
         autoMode: !!thread?.autoMode,
         peerMailbox: !!thread?.peerMailbox,
+        ralph: !!thread?.ralph,
+        solo: !!thread?.soloRuntime,
         compact,
         panels: ASIDE_META,
         pinned: ASIDE_PINNED,
@@ -4278,6 +4383,7 @@ export default function App() {
         stopTurn: () => stopTurn(),
         toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
         togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
+        toggleRalph: () => thread && toggle("ralph", !thread.ralph),
         toggleCompact: () => setCompact((v) => !v),
         goToPage: (page) => showHome(page),
         openHelp: () => setCheatSheetOpen(true),
@@ -4340,6 +4446,11 @@ export default function App() {
       threads={threads}
       projects={projects}
       initialThreadId={activeId}
+      currentProjectId={projectId}
+      onNewThread={(pid) => {
+        setSuperViewOpen(false);
+        void startThreadIn(pid);
+      }}
       onOpen={(t) => {
         setSuperViewOpen(false);
         // A row click always clears the unseen badge, even for the thread
@@ -4370,7 +4481,6 @@ export default function App() {
     <SettingsSheet
       rpc={rpcRef.current}
       settings={settings}
-      setSettings={setSettings}
       harnesses={harnesses}
       loadHarnesses={loadHarnesses}
       attached={!!conn?.attached}
@@ -4384,6 +4494,7 @@ export default function App() {
       addModel={addModel}
       updateRole={updateRole}
       persistRole={persistRole}
+      saveSettings={saveSettings}
     />
   );
 
@@ -4473,7 +4584,30 @@ export default function App() {
               </p>
             </div>
           </div>
-          <InheritedPage rpc={rpcRef.current} />
+          <InheritedPage rpc={rpcRef.current} record={history.record} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // Deliverables are their own page: every thread's turn output, across projects.
+  if (!projectId && homePage === "deliverables") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Deliverables</h2>
+              <p className="screen-sub">
+                Each thread's turn output as markdown. Open a thread from its group to pick up where it left off.
+              </p>
+            </div>
+          </div>
+          <DeliverablesPage rpc={rpcRef.current} threads={threads} onOpenThread={openWorktreeThread} />
         </div>
         {overlays}
       </div>
@@ -5072,6 +5206,15 @@ export default function App() {
                 <span className="sw" /> Peer chat
               </div>
             )}
+            {minimal.shows("headerActions") && !!thread?.soloRuntime && (
+              <div
+                className={`toggle ${thread?.ralph ? "on" : ""}`}
+                {...switchProps(!!thread?.ralph, () => thread && toggle("ralph", !thread.ralph))}
+                aria-label="Re-run this solo request until it reports done"
+              >
+                <span className="sw" /> Ralph loop
+              </div>
+            )}
           </div>
         </div>
 
@@ -5381,6 +5524,7 @@ export default function App() {
               rpcRef={rpcRef}
               activeId={activeId}
               busy={busy}
+              record={history.record}
               shared={thread?.shared}
               sharedOrder={thread?.sharedOrder}
               sharedAuthors={thread?.sharedAuthors}
@@ -5731,7 +5875,7 @@ export default function App() {
               )}
             </>
           ) : asideActive === "inherited" ? (
-            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} record={history.record} />
           ) : asideActive === "stats" ? (
             <div className="section stats-section">
               <HarnessStatsView

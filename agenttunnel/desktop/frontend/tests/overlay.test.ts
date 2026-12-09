@@ -10,6 +10,7 @@ import {
   overlayProgress,
   overlaySections,
   preferredProject,
+  projectSections,
   type LauncherActions,
   type OverlayThread,
 } from "../src/lib/overlay";
@@ -48,13 +49,25 @@ test("archived threads never show", () => {
   expect(keys("", [t("a", { archived: true }), t("b")])).toEqual(["thread:b"]);
 });
 
-test("a query leads with start rows, then the orchestrator, then the matching threads", () => {
+test("a query leads with one start row, then the orchestrator, then the matching threads", () => {
   const threads = [t("fix login", { projectId: "p2" }), t("add overlay")];
   const sections = overlaySections("overlay", projects, threads);
   expect(sections.map((s) => s.title)).toEqual(["Start a thread", "Orchestrator", "Threads"]);
-  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new:p2", "new:p1", "master", "thread:add overlay"]);
+  expect(overlayItems(sections).map((i) => i.key)).toEqual(["new", "master", "thread:add overlay"]);
   const first = overlayItems(sections)[0];
   expect(first.kind === "new" && first.prompt).toBe("overlay");
+});
+
+test("the project picker lists projects with the preferred one first, narrowed by the typed filter", () => {
+  const threads = [t("fix login", { projectId: "p2" })];
+  expect(overlayItems(projectSections("", "ship it", projects, threads)).map((i) => i.key)).toEqual([
+    "project:p2",
+    "project:p1",
+  ]);
+  const narrowed = overlayItems(projectSections("SITE", "ship it", projects, threads));
+  expect(narrowed.map((i) => i.key)).toEqual(["project:p2"]);
+  expect(narrowed[0]).toMatchObject({ kind: "project", prompt: "ship it" });
+  expect(projectSections("nope", "ship it", projects, threads)).toEqual([]);
 });
 
 test("the preferred project is the newest live thread's, else the first project", () => {

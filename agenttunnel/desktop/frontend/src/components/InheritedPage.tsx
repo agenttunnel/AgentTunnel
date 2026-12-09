@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { Rpc } from "../lib/rpc";
+import type { HistoryEntry } from "../lib/history";
+import { inheritedDiff, inheritedRuleEntry, inheritedSaveEntry } from "../lib/inheritedHistory";
 import { Markdown } from "./Markdown";
 
 /** The environment's cross-project memory: guide, learnings log, rules, and the
@@ -24,7 +26,14 @@ const emptyDrafts: Drafts = { guide: "", log: "", improvements: "" };
  * source file. It loads on mount and on refresh; agents append mid-turn, so the
  * page never polls.
  */
-export const InheritedPage = memo(function InheritedPage({ rpc }: { rpc: Rpc | null }) {
+export const InheritedPage = memo(function InheritedPage({
+  rpc,
+  record,
+}: {
+  rpc: Rpc | null;
+  /** Adds a change to the app's undo history. */
+  record: (entry: HistoryEntry) => void;
+}) {
   const [view, setView] = useState<InheritedView | null>(null);
   const [drafts, setDrafts] = useState<Drafts>(emptyDrafts);
   const [rules, setRules] = useState<{ name: string; body: string }[]>([]);
@@ -63,12 +72,19 @@ export const InheritedPage = memo(function InheritedPage({ rpc }: { rpc: Rpc | n
     setDirty(true);
   };
 
+  const call = (method: string, params: object) =>
+    rpc ? rpc.call(method, params).then(() => undefined) : Promise.reject(new Error("Not connected to the daemon"));
+
   const save = async () => {
-    if (!rpc) return;
+    if (!rpc || !view) return;
+    const { from, to, changed } = inheritedDiff(view, drafts);
     setSaving(true);
     setError(null);
     try {
-      await rpc.call("context.inherited.save", drafts);
+      if (changed) {
+        await rpc.call("context.inherited.save", to);
+        record(inheritedSaveEntry(call, from, to));
+      }
       setDirty(false);
       setSaved(true);
       window.clearTimeout(savedTimer.current);
@@ -83,8 +99,10 @@ export const InheritedPage = memo(function InheritedPage({ rpc }: { rpc: Rpc | n
 
   const saveRule = async (name: string, body: string) => {
     if (!rpc) return;
+    const before = rules.find((r) => r.name === name)?.body ?? null;
     try {
       await rpc.call("context.inherited.rule.save", { name, body });
+      if (before !== body) record(inheritedRuleEntry(call, name, before, body));
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -93,8 +111,10 @@ export const InheritedPage = memo(function InheritedPage({ rpc }: { rpc: Rpc | n
 
   const deleteRule = async (name: string) => {
     if (!rpc) return;
+    const before = rules.find((r) => r.name === name)?.body ?? null;
     try {
       await rpc.call("context.inherited.rule.delete", { name });
+      if (before !== null) record(inheritedRuleEntry(call, name, before, null));
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

@@ -32,6 +32,8 @@ export type PaletteActions<P extends string> = {
   busy: boolean;
   autoMode: boolean;
   peerMailbox: boolean;
+  ralph: boolean;
+  solo: boolean;
   compact: boolean;
   panels: Record<P, { label: string; key: string }>;
   /** Panels that are always open; they get no toggle entry. */
@@ -47,9 +49,10 @@ export type PaletteActions<P extends string> = {
   stopTurn: () => void;
   toggleAutoMode: () => void;
   togglePeerMailbox: () => void;
+  toggleRalph: () => void;
   toggleCompact: () => void;
-  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Stats or Knowledge. */
-  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "stats" | "knowledge") => void;
+  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Deliverables, Stats or Knowledge. */
+  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge") => void;
   openHelp: () => void;
 };
 
@@ -68,6 +71,7 @@ const PAGES = [
   { page: "inherited", label: "Go to Inherited context" },
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
+  { page: "deliverables", label: "Go to Deliverables" },
   { page: "stats", label: "Go to Stats" },
   { page: "knowledge", label: "Go to Knowledge" },
 ] as const;
@@ -102,6 +106,11 @@ export function buildCommands<P extends string>(a: PaletteActions<P>): PaletteIt
     cmd("thread:peers", "Thread", "Toggle agent-to-agent messages", a.togglePeerMailbox, {
       detail: a.peerMailbox ? "on" : "off",
     });
+    if (a.solo) {
+      cmd("thread:ralph", "Thread", "Toggle ralph loop", a.toggleRalph, {
+        detail: a.ralph ? "on" : "off",
+      });
+    }
   } else if (a.hasProject) {
     cmd("thread:new", "Thread", "Create thread", a.newThread);
   }

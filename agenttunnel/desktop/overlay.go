@@ -220,6 +220,13 @@ func installOverlay(app *application.App, main *application.WebviewWindow, mode 
 		})
 	}
 
+	// The palette's reversible changes reach the main window's undo history. The
+	// relay is app-wide, so the main window hears the re-emitted event. A spawned
+	// panel has no main window and no history to write to.
+	app.Event.On("at:overlay-change", func(e *application.CustomEvent) {
+		app.Event.Emit("at:history-change", e.Data)
+	})
+
 	app.Event.On("at:overlay-hide", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		focusMain, _ := data["focusMain"].(bool)

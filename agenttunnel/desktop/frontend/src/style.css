@@ -7764,15 +7764,26 @@ button.danger-text {
   padding: 4px 6px 2px;
 }
 .amp-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
+  gap: 10px;
+  padding: 5px 8px 5px 7px;
   border-radius: var(--r-sm);
   cursor: pointer;
+  box-shadow: inset 2px 0 0 transparent;
+  transition: background-color var(--dur-fast) linear, box-shadow var(--dur-fast) linear;
 }
 .amp-row:hover {
   background: var(--surface-2);
+}
+.amp-row.on {
+  background: var(--accent-wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.amp-row:has(input:focus-visible) {
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
 }
 .amp-row .amp-model {
   flex: 1;
@@ -7793,14 +7804,44 @@ button.danger-text {
 .amp-row.on .amp-model {
   color: var(--accent-2);
 }
+/* The native checkbox stays in the DOM for keyboard and screen readers; the
+   switch draws the state. Only the switch's track and knob animate. */
 .amp-row input[type="checkbox"] {
-  flex: none;
-  width: auto;
+  position: absolute;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  padding: 0;
-  background: none;
-  border: 0;
-  accent-color: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.amp-switch {
+  flex: none;
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: var(--border);
+  transition: background-color var(--dur) var(--ease-out);
+}
+.amp-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition:
+    transform var(--dur) var(--ease-out),
+    background-color var(--dur) var(--ease-out);
+}
+.amp-row.on .amp-switch {
+  background: var(--accent);
+}
+.amp-row.on .amp-switch::after {
+  transform: translateX(12px);
+  background: var(--accent-ink);
 }
 .amp-empty,
 .amp-more {
@@ -8397,6 +8438,25 @@ button.danger-text {
   width: auto;
   flex: 1;
   min-width: 0;
+}
+.super-new {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.super-new-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+.super-new-label select {
+  max-width: 240px;
 }
 .super-search-hint {
   flex: none;
@@ -9029,6 +9089,113 @@ section.turn {
   font-family: var(--mono);
   font-size: 12px;
 }
+
+/* Deliverables page: every thread's turn output. A grouped file list beside a
+ * reader; only the file the reader picked is ever rendered. */
+.dv-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dv-refresh,
+.dv-open {
+  flex: none;
+}
+.dv-empty {
+  padding: 24px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.dv-body {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.dv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.dv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dv-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.dv-thread {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  min-width: 0;
+}
+.dv-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dv-file {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background var(--dur) ease;
+}
+.dv-file:hover {
+  background: var(--panel);
+}
+.dv-file.on {
+  border-color: var(--border-strong);
+  background: var(--panel);
+}
+.dv-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.dv-file-time {
+  color: var(--muted);
+  font-size: 12px;
+}
+.dv-preview {
+  min-width: 0;
+  padding: 16px 20px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--panel);
+}
+@media (max-width: 760px) {
+  .dv-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 textarea.review-rules {
   resize: vertical;
   font-family: var(--mono);

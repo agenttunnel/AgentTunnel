@@ -197,6 +197,9 @@ type Dispatcher struct {
 	// remoteNotifier broadcasts Remote section changes. Set after the server
 	// exists, since the dispatcher is built first.
 	remoteNotifier func(RemoteStatus)
+	// settingsNotifier pushes the settings view after every settings.set, so
+	// each open client reflects a change made in another one.
+	settingsNotifier func(SettingsView)
 	// clock and statusTick drive the per-turn workflow status report.
 	clock      domain.Clock
 	statusTick StatusTicker
@@ -2027,6 +2030,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setRalph":
+		var p setBoolParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdRalphSet, ThreadID: p.ThreadID, Ralph: &p.Enabled,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setRoleRuntime":
 		var p setRoleRuntimeParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2588,7 +2603,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if p.ReviewRules != nil {
 			d.settings.SetReviewRules(*p.ReviewRules)
 		}
-		return d.settingsView(), nil
+		view := d.settingsView()
+		if d.settingsNotifier != nil {
+			d.settingsNotifier(view)
+		}
+		return view, nil
 
 	case "context.inherited.get":
 		inh := d.inherited()
@@ -2695,7 +2714,11 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"keys": notebookView(nb)}, nil
+		st, err := d.engine.State(ctx, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"keys": notebookView(nb, st.Shared)}, nil
 
 	case "thread.context.entry.save":
 		var p notebookEntryParams
@@ -2736,6 +2759,36 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		d.auditLog("context.entry.delete", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
 		return map[string]any{"ok": true}, nil
 
+	case "thread.context.entry.insert":
+		// Puts back an entry that thread.context.entry.delete removed, at its old index.
+		var p notebookEntryParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.Value) == "" {
+			return nil, errors.New("an entry needs a value")
+		}
+		nb, err := d.notebook(p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		author := p.Author
+		if author == "" {
+			author = contextstore.UserAuthor
+		}
+		if err := nb.Insert(p.Key, p.Index, p.Value, author); err != nil {
+			return nil, err
+		}
+		if p.Card {
+			if err := d.runner.RestoreCard(ctx, p.ThreadID, p.Key); err != nil {
+				return nil, err
+			}
+		} else if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
+			return nil, err
+		}
+		d.auditLog("context.entry.insert", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
+		return map[string]any{"ok": true}, nil
+
 	case "knowledge.graph", "knowledge.node":
 		return d.handleKnowledge(req)
 
@@ -2748,6 +2801,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 
 	case "project.list":
 		return d.projectList(ctx), nil
+
+	case "deliverable.list":
+		return d.deliverableList(ctx)
 
 	case "worktree.list":
 		var p struct {
@@ -3282,6 +3338,10 @@ type notebookEntryParams struct {
 	Key      string             `json:"key"`
 	Index    int                `json:"index"`
 	Value    string             `json:"value"`
+	// Author and Card are set by thread.context.entry.insert, which restores a
+	// deleted entry: its original author, and whether its key was a shared card.
+	Author string `json:"author,omitempty"`
+	Card   bool   `json:"card,omitempty"`
 }
 
 // notebook returns a thread's shared notebook: the context the orchestrator,
@@ -3295,7 +3355,9 @@ func (d *Dispatcher) notebook(id contracts.ThreadID) (*contextstore.Notebook, er
 
 // notebookView lists a notebook's keys in first-write order, with each entry's
 // position so an edit or delete can address it.
-func notebookView(nb *contextstore.Notebook) []notebookKeyView {
+// notebookView lists the notebook's keys. A key in shared is a card: the thread
+// shares it as context, so deleting its entries also changes the card.
+func notebookView(nb *contextstore.Notebook, shared map[string]string) []notebookKeyView {
 	keys := nb.Keys()
 	out := make([]notebookKeyView, 0, len(keys))
 	for _, k := range keys {
@@ -3303,7 +3365,8 @@ func notebookView(nb *contextstore.Notebook) []notebookKeyView {
 		if len(entries) == 0 {
 			continue
 		}
-		view := notebookKeyView{Key: k, Entries: make([]notebookEntryView, len(entries))}
+		_, card := shared[k]
+		view := notebookKeyView{Key: k, Card: card, Entries: make([]notebookEntryView, len(entries))}
 		for i, e := range entries {
 			view.Entries[i] = notebookEntryView{Index: i, Author: e.Author, At: e.At, Value: e.Value}
 		}
@@ -3314,6 +3377,7 @@ func notebookView(nb *contextstore.Notebook) []notebookKeyView {
 
 type notebookKeyView struct {
 	Key     string              `json:"key"`
+	Card    bool                `json:"card"`
 	Entries []notebookEntryView `json:"entries"`
 }
 
@@ -3409,6 +3473,10 @@ type settingsPatch struct {
 	// Autopilot replaces the whole setup.
 	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
 }
+
+// SetSettingsNotifier installs the broadcast that pushes settings changes to
+// every client. Call it after the server exists.
+func (d *Dispatcher) SetSettingsNotifier(f func(SettingsView)) { d.settingsNotifier = f }
 
 func (d *Dispatcher) settingsView() SettingsView {
 	var view SettingsView

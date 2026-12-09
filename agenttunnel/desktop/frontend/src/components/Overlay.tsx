@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
+import type { HistoryChange } from "../lib/history";
 import { Rpc, discover, rediscover, inDesktopShell, openExternal } from "../lib/rpc";
-import { applyTheme, loadTheme } from "../lib/themes";
+import { applyRemotePrefs } from "../lib/prefs";
+import { loadTheme, paintTheme, onRemoteTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
 import { STATUS_LABEL, threadStatus } from "../lib/threadStatus";
 import {
@@ -13,6 +15,7 @@ import {
   overlayProgress,
   overlaySections,
   preferredProject,
+  projectSections,
   type LauncherActions,
   type OverlayItem,
   type OverlayProject,
@@ -88,6 +91,8 @@ export default function Overlay() {
   const [projects, setProjects] = useState<OverlayProject[]>([]);
   const [threads, setThreads] = useState<OverlayThread[]>([]);
   const [query, setQuery] = useState("");
+  /** The prompt waiting for a project: set once "Start a thread" is chosen. */
+  const [startPrompt, setStartPrompt] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -213,7 +218,7 @@ export default function Overlay() {
 
   // Connect once; refetch on pushes only while the launcher is on screen.
   useEffect(() => {
-    applyTheme(loadTheme());
+    paintTheme(loadTheme());
     let live = true;
     let timer: number | undefined;
     const touched = new Set<string>();
@@ -237,6 +242,10 @@ export default function Overlay() {
           if (shown.current) loadList().catch(() => undefined);
         });
         rpc.onNotification(({ method, params }) => {
+          if (method === "prefs.changed") {
+            applyRemotePrefs(params as Record<string, string | null>);
+            return;
+          }
           if (method !== "thread.changed" || !shown.current) return;
           const p = (params ?? {}) as { threadId?: string; type?: string };
           if (changesThreadList(p.type ?? "")) listChanged = true;
@@ -267,17 +276,21 @@ export default function Overlay() {
     };
   }, [loadList, loadDetail]);
 
+  // Another window saved a theme: repaint this panel to match.
+  useEffect(() => onRemoteTheme(paintTheme), []);
+
   // Each summons starts fresh at the search box. Losing focus hides the panel
   // (the shell does it), so blur is when it stops listening.
   useEffect(() => {
     const off = Events.On("at:overlay-shown", () => {
       shown.current = true;
-      applyTheme(loadTheme());
+      paintTheme(loadTheme());
       setOpenId(null);
       setDetail(null);
       setPreviewId(null);
       setPreview(null);
       setQuery("");
+      setStartPrompt(null);
       setReply("");
       setSelected(0);
       setError(null);
@@ -329,8 +342,12 @@ export default function Overlay() {
   const targetTitle = targetId ? threads.find((t) => t.id === targetId)?.title : undefined;
   const sections = useMemo(
     () =>
-      slashMode ? commandSections(query, commands, targetTitle) : overlaySections(query, projects, threads),
-    [slashMode, query, commands, targetTitle, projects, threads],
+      startPrompt !== null
+        ? projectSections(query, startPrompt, projects, threads)
+        : slashMode
+          ? commandSections(query, commands, targetTitle)
+          : overlaySections(query, projects, threads),
+    [startPrompt, slashMode, query, commands, targetTitle, projects, threads],
   );
   const items = useMemo(() => overlayItems(sections), [sections]);
   /** Key → flat position, so each row renders in O(1). */
@@ -514,6 +531,11 @@ export default function Overlay() {
 
   /** onThread runs a command against the open thread, else the one last
    * highlighted in the list. */
+  /** Tells the main window about a reversible change, so its undo covers this one. */
+  const reportChange = (change: HistoryChange) => {
+    Promise.resolve(Events.Emit("at:overlay-change", change)).catch(() => undefined);
+  };
+
   const onThread = (fn: (rpc: Rpc, id: string, title: string) => Promise<void>) => {
     const id = openIdRef.current ?? lastThreadRef.current;
     if (!id) {
@@ -524,12 +546,22 @@ export default function Overlay() {
     return run((rpc) => fn(rpc, id, title));
   };
 
-  const toggleFlag = (field: "autoMode" | "peerMailbox") =>
+  const toggleFlag = (field: "autoMode" | "peerMailbox" | "ralph") =>
     onThread(async (rpc, id) => {
-      const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean }>("thread.get", { threadId: id });
-      const enabled = !d[field];
-      await rpc.call(field === "autoMode" ? "thread.setAutoMode" : "thread.setPeerMailbox", { threadId: id, enabled });
-      setNotice(`${field === "autoMode" ? "Auto mode" : "Peer messages"} ${enabled ? "on" : "off"}.`);
+      const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean; ralph?: boolean }>("thread.get", { threadId: id });
+      const before = !!d[field];
+      const enabled = !before;
+      const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
+      await rpc.call(method, { threadId: id, enabled });
+      const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
+      reportChange({
+        label: `${name} ${enabled ? "on" : "off"}`,
+        threadId: id,
+        undo: { method, params: { threadId: id, enabled: before } },
+        redo: { method, params: { threadId: id, enabled } },
+      });
+      const title = { autoMode: "Auto mode", peerMailbox: "Peer messages", ralph: "Ralph loop" }[field];
+      setNotice(`${title} ${enabled ? "on" : "off"}.`);
     });
 
   actionsRef.current = {
@@ -548,6 +580,7 @@ export default function Overlay() {
       }),
     toggleAuto: () => toggleFlag("autoMode"),
     togglePeers: () => toggleFlag("peerMailbox"),
+    toggleRalph: () => toggleFlag("ralph"),
     btw: (question) =>
       onThread(async (rpc, id) => {
         if (openIdRef.current !== id) openThread(id);
@@ -566,14 +599,28 @@ export default function Overlay() {
     },
     start: (mode, prompt) => openLaunch(preferredProject(threads, projects) ?? null, mode, prompt),
     rename: (title) =>
-      onThread(async (rpc, id) => {
+      onThread(async (rpc, id, before) => {
         await rpc.call("thread.rename", { threadId: id, title });
+        if (before !== title) {
+          reportChange({
+            label: "rename",
+            threadId: id,
+            undo: { method: "thread.rename", params: { threadId: id, title: before } },
+            redo: { method: "thread.rename", params: { threadId: id, title } },
+          });
+        }
         await loadList();
         setNotice(`Renamed to “${title}”.`);
       }),
     archive: () =>
       onThread(async (rpc, id, title) => {
         await rpc.call("thread.setArchived", { threadId: id, enabled: true });
+        reportChange({
+          label: "archive",
+          threadId: id,
+          undo: { method: "thread.setArchived", params: { threadId: id, enabled: false } },
+          redo: { method: "thread.setArchived", params: { threadId: id, enabled: true } },
+        });
         if (openIdRef.current === id) back();
         await loadList();
         setNotice(`Archived “${title}”.`);
@@ -640,7 +687,15 @@ export default function Overlay() {
     if (!item) return;
     if (item.kind === "command") runCommand(item.command, item.arg, setQuery);
     else if (item.kind === "master") void askMaster(item.prompt);
-    else if (item.kind === "new") openLaunch(item.project, "implement", item.prompt);
+    else if (item.kind === "new") {
+      setStartPrompt(item.prompt);
+      setQuery("");
+      setSelected(0);
+    } else if (item.kind === "project") {
+      // The prompt has its project: the start view takes over from here.
+      setStartPrompt(null);
+      openLaunch(item.project, "implement", item.prompt);
+    }
     else if (inApp && shell) void openInApp(item.thread.id);
     else if (inApp && webUrl) openInWeb(item.thread.id);
     else openThread(item.thread.id);
@@ -678,7 +733,12 @@ export default function Overlay() {
       setQuery(`/${currentItem.command.name}${currentItem.command.args ? " " : ""}`);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      if (query) {
+      if (startPrompt !== null) {
+        // Back to the prompt, so it can still be searched or re-chosen.
+        setQuery(startPrompt);
+        setStartPrompt(null);
+        setSelected(0);
+      } else if (query) {
         setQuery("");
         setSelected(0);
       } else hide();
@@ -903,7 +963,13 @@ export default function Overlay() {
               ref={inputRef}
               autoFocus
               spellCheck={false}
-              placeholder={online ? "Ask an agent, find a thread, or / for commands…" : "Connecting to the daemon…"}
+              placeholder={
+                startPrompt !== null
+                  ? "Pick a project…"
+                  : online
+                    ? "Ask an agent, find a thread, or / for commands…"
+                    : "Connecting to the daemon…"
+              }
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -943,11 +1009,13 @@ export default function Overlay() {
                 <p className="ql-empty">
                   {projects.length === 0
                     ? "Add a project in AgentTunnel first."
-                    : slashMode
-                      ? "No such command."
-                      : query.trim()
-                        ? "No matching threads. Press Enter to start one."
-                        : "No threads yet. Type to start one."}
+                    : startPrompt !== null
+                      ? "No project matches."
+                      : slashMode
+                        ? "No such command."
+                        : query.trim()
+                          ? "No matching threads. Press Enter to start one."
+                          : "No threads yet. Type to start one."}
                 </p>
               )}
             </div>
@@ -1044,7 +1112,8 @@ export default function Overlay() {
 /** What Enter does on the highlighted row, for the footer. */
 const ENTER_LABEL: Record<OverlayItem["kind"], string> = {
   thread: "open",
-  new: "start",
+  new: "choose",
+  project: "start",
   master: "ask",
   command: "run",
 };
@@ -1118,9 +1187,27 @@ function LauncherRow({
       >
         <span className="ql-row-main">
           <span className="ql-row-title">
-            Start <em>“{item.prompt}”</em>
+            Start a thread <em>“{item.prompt}”</em>
           </span>
-          <span className="ql-row-sub">{item.project.name}</span>
+          <span className="ql-row-sub">Choose a project next</span>
+        </span>
+        <span className="ql-new-label">↵ choose</span>
+      </div>
+    );
+  }
+  if (item.kind === "project") {
+    return (
+      <div
+        data-index={index}
+        role="option"
+        aria-selected={active}
+        className={`ql-row new${active ? " on" : ""}`}
+        onMouseMove={onHover}
+        onClick={onClick}
+      >
+        <span className="ql-row-main">
+          <span className="ql-row-title">{item.project.name}</span>
+          <span className="ql-row-sub">{item.project.path ?? ""}</span>
         </span>
         <span className="ql-new-label">↵ start</span>
       </div>

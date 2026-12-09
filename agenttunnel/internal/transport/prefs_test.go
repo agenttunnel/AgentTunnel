@@ -83,3 +83,30 @@ func TestPrefsUnavailableWithoutAStore(t *testing.T) {
 		t.Fatalf("GET without a store = %d, want 503", rec.Code)
 	}
 }
+
+func TestPrefsWritesPushToEveryClient(t *testing.T) {
+	s := prefsServer(t)
+	frames := listenerFor(s)
+	if rec := prefsRequest(t, s, http.MethodPost, `{"at.theme":"nord","at.layout":null}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("POST = %d, want 204", rec.Code)
+	}
+	select {
+	case r := <-frames:
+		if r.Method != "prefs.changed" {
+			t.Fatalf("pushed %q, want prefs.changed", r.Method)
+		}
+		data, _ := json.Marshal(r.Params)
+		var got map[string]*string
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if v := got["at.theme"]; v == nil || *v != "nord" {
+			t.Fatalf("prefs.changed at.theme = %v, want nord", v)
+		}
+		if v, ok := got["at.layout"]; !ok || v != nil {
+			t.Fatalf("prefs.changed at.layout = %v (present %v), want a null deletion", v, ok)
+		}
+	default:
+		t.Fatal("POST /prefs pushed no prefs.changed frame")
+	}
+}
