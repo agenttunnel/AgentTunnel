@@ -308,6 +308,9 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
 	srv.FollowThreadChanges(ctx)
+	// A review's checkout moves outside the agent too (commits, edits); the
+	// shown reviews are watched and their changes pushed.
+	srv.FollowReviews(ctx)
 	// A graph write nudges clients to re-read it; the nudge carries no data.
 	graph.OnChange(func() { srv.NotifyAll("knowledge.changed", nil) })
 	relay.Bind(srv)

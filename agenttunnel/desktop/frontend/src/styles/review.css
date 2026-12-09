@@ -81,6 +81,32 @@
 .rv-stats {
   margin-left: var(--sp-2);
 }
+/* The review's state, always on screen: a dot and one word. Static colour only;
+   nothing here animates. */
+.rv-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: var(--sp-3);
+  color: var(--rv-muted);
+  white-space: nowrap;
+}
+.rv-live-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.rv-live-status.busy {
+  color: var(--text);
+}
+.rv-live-status.busy i {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-soft);
+}
+.rv-live-status.err i {
+  background: var(--err);
+}
 .rv-actions {
   display: flex;
   gap: var(--sp-1);
