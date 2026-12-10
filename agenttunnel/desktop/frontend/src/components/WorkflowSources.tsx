@@ -13,12 +13,34 @@ function startDrag(e: DragEvent, d: DraggedSource) {
   e.dataTransfer.effectAllowed = "copy";
 }
 
+/** cardProps makes a source row draggable onto the canvas, and a click or Enter adds it as context. */
+function cardProps(d: DraggedSource, onAdd: (d: DraggedSource) => void) {
+  return {
+    draggable: true,
+    tabIndex: 0,
+    title: "Click to add as context, or drag onto the canvas",
+    onDragStart: (e: DragEvent) => startDrag(e, d),
+    onClick: () => onAdd(d),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "Enter") onAdd(d);
+    },
+  };
+}
+
 /**
  * WorkflowSources lists the knowledge cards and deliverables a workflow can use
- * as context. Drag one onto the canvas to add it as a context node. It reads
+ * as context. Click one, or drag it onto the canvas, to add it as a context node. It reads
  * only while the editor is open; deliverables load once and refresh on demand.
  */
-export function WorkflowSources({ rpc, threads }: { rpc: Rpc | null; threads: { id: string; title: string }[] }) {
+export function WorkflowSources({
+  rpc,
+  threads,
+  onAdd,
+}: {
+  rpc: Rpc | null;
+  threads: { id: string; title: string }[];
+  onAdd: (d: DraggedSource) => void;
+}) {
   const [tab, setTab] = useState<"knowledge" | "deliverable">("knowledge");
   const [query, setQuery] = useState("");
   return (
@@ -39,15 +61,15 @@ export function WorkflowSources({ rpc, threads }: { rpc: Rpc | null; threads: { 
         onChange={(e) => setQuery(e.target.value)}
       />
       {tab === "knowledge" ? (
-        <KnowledgeCards rpc={rpc} query={query} />
+        <KnowledgeCards rpc={rpc} query={query} onAdd={onAdd} />
       ) : (
-        <DeliverableCards rpc={rpc} threads={threads} query={query} />
+        <DeliverableCards rpc={rpc} threads={threads} query={query} onAdd={onAdd} />
       )}
     </aside>
   );
 }
 
-function KnowledgeCards({ rpc, query }: { rpc: Rpc | null; query: string }) {
+function KnowledgeCards({ rpc, query, onAdd }: { rpc: Rpc | null; query: string; onAdd: (d: DraggedSource) => void }) {
   const { graph, loading, error } = useKnowledgeGraph(rpc);
   const shown = useMemo(() => {
     const out: KnowledgeNode[] = [];
@@ -64,8 +86,7 @@ function KnowledgeCards({ rpc, query }: { rpc: Rpc | null; query: string }) {
         <li
           key={n.id}
           className="wf-src-card"
-          draggable
-          onDragStart={(e) => startDrag(e, { source: { type: "knowledge", ref: n.id }, label: n.title })}
+          {...cardProps({ source: { type: "knowledge", ref: n.id }, label: n.title }, onAdd)}
         >
           <span className={`kg-kind kg-kind-${n.kind}`}>{n.kind}</span>
           <span className="wf-src-title">{n.title}</span>
@@ -80,10 +101,12 @@ function DeliverableCards({
   rpc,
   threads,
   query,
+  onAdd,
 }: {
   rpc: Rpc | null;
   threads: { id: string; title: string }[];
   query: string;
+  onAdd: (d: DraggedSource) => void;
 }) {
   const [items, setItems] = useState<Deliverable[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -122,10 +145,7 @@ function DeliverableCards({
         <li
           key={`${file.threadId}/${file.path}`}
           className="wf-src-card"
-          draggable
-          onDragStart={(e) =>
-            startDrag(e, { source: { type: "deliverable", ref: file.path, threadId: file.threadId }, label: file.name })
-          }
+          {...cardProps({ source: { type: "deliverable", ref: file.path, threadId: file.threadId }, label: file.name }, onAdd)}
         >
           <span className="wf-src-title">{file.name}</span>
           <span className="wf-src-summary">{thread}</span>

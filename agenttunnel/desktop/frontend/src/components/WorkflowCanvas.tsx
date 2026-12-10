@@ -50,6 +50,7 @@ export function WorkflowCanvas({
   workflow,
   selectedId,
   onSelect,
+  onOpen,
   selectedEdge = null,
   onSelectEdge,
   onChange,
@@ -61,6 +62,8 @@ export function WorkflowCanvas({
   workflow: Workflow;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  /** A node clicked without being dragged. */
+  onOpen?: (id: string) => void;
   /** The arrow selected by its index in workflow.edges, or null. */
   selectedEdge?: number | null;
   onSelectEdge?: (index: number | null) => void;
@@ -145,6 +148,7 @@ export function WorkflowCanvas({
 
   const onUp = (e: ReactPointerEvent) => {
     if (!drag) return;
+    if (drag.type === "node" && !drag.moved) onOpen?.(drag.id);
     if (drag.type === "node" && liveNode) {
       if (drag.moved) onChange({ ...workflow, nodes: workflow.nodes.map((n) => (n.id === drag.id ? { ...n, x: liveNode.x, y: liveNode.y } : n)) });
       setLiveNode(null);
@@ -379,6 +383,12 @@ const NodeView = memo(function NodeView({
       <text className="wf-label" x={10} y={38}>
         {(node.label || node.key).slice(0, 22)}
       </text>
+      {node.runtimes?.[0]?.harness && (
+        <text className="wf-model" x={10} y={NODE_H - 10}>
+          {[node.runtimes[0].harness, node.runtimes[0].model].filter(Boolean).join(" · ").slice(0, 30)}
+          {node.runtimes.length > 1 ? ` +${node.runtimes.length - 1}` : ""}
+        </text>
+      )}
       {status && (
         <text className="wf-status" x={NODE_W - 10} y={18} textAnchor="end" style={{ fill: statusTint(status.status) }}>
           {status.status}

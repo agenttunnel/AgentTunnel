@@ -1,3 +1,4 @@
+import { supportsThinking, thinkingLevels } from "./ThinkingPicker";
 import { setEdgeWhen, slugify, uniqueKey, type LeadRuntime, type WfNode, type Workflow } from "../lib/workflow";
 
 /** WorkflowInspector edits the selected node. Every change goes back up whole,
@@ -85,37 +86,68 @@ export function WorkflowInspector({
       {stage && (
         <>
           <div className="wf-field">
-            <span>{planPanel ? "Panel" : "Harness"}</span>
-            {runtimes.map((rt, i) => (
-              <div className="wf-runtime" key={i}>
-                <select
-                  value={rt.harness ?? ""}
-                  onChange={(e) => setRuntimes(runtimes.map((r, j) => (j === i ? { ...r, harness: e.target.value, model: "" } : r)))}
-                >
-                  <option value="">Choose a harness</option>
-                  {harnesses.map((h) => (
-                    <option key={h} value={h}>
-                      {h}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={rt.model ?? ""}
-                  onChange={(e) => setRuntimes(runtimes.map((r, j) => (j === i ? { ...r, model: e.target.value } : r)))}
-                >
-                  <option value="">Default model</option>
-                  {(models[rt.harness ?? ""] ?? []).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                {(planPanel || runtimes.length > 1) && (
-                  <button onClick={() => setRuntimes(runtimes.filter((_, j) => j !== i))}>Remove</button>
-                )}
-              </div>
-            ))}
-            {(planPanel || runtimes.length === 0) && (
+            <span>{planPanel ? "Panel" : "Harness and model"}</span>
+            {(planPanel ? runtimes : [runtimes[0] ?? {}]).map((rt, i) => {
+              const harness = rt.harness ?? "";
+              const known = models[harness] ?? [];
+              const setRt = (p: Partial<LeadRuntime>) =>
+                setRuntimes(
+                  planPanel || runtimes.length > 0
+                    ? runtimes.map((r, j) => (j === i ? { ...r, ...p } : r))
+                    : [{ ...p }],
+                );
+              return (
+                <div className="wf-runtime" key={i}>
+                  <select
+                    aria-label="Harness"
+                    value={harness}
+                    onChange={(e) =>
+                      e.target.value || planPanel
+                        ? setRt({ harness: e.target.value, model: "", variant: "" })
+                        : setRuntimes([])
+                    }
+                  >
+                    <option value="">{planPanel ? "Choose a harness" : "Role default"}</option>
+                    {harnesses.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                  {known.length > 0 ? (
+                    <select aria-label="Model" disabled={!harness} value={rt.model ?? ""} onChange={(e) => setRt({ model: e.target.value })}>
+                      <option value="">Default model</option>
+                      {rt.model && !known.includes(rt.model) && <option value={rt.model}>{rt.model}</option>}
+                      {known.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label="Model"
+                      disabled={!harness}
+                      value={rt.model ?? ""}
+                      placeholder="Default model"
+                      onChange={(e) => setRt({ model: e.target.value })}
+                    />
+                  )}
+                  {supportsThinking(harness) && (
+                    <select aria-label="Thinking level" value={rt.variant ?? ""} onChange={(e) => setRt({ variant: e.target.value })}>
+                      <option value="">Default thinking</option>
+                      {thinkingLevels(harness, rt.variant ?? "").map((l) => (
+                        <option key={l} value={l}>
+                          {l}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {planPanel && <button onClick={() => setRuntimes(runtimes.filter((_, j) => j !== i))}>Remove</button>}
+                </div>
+              );
+            })}
+            {planPanel && (
               <button onClick={() => setRuntimes([...runtimes, { harness: harnesses[0] ?? "" }])}>
                 {runtimes.length === 0 ? "Pick a harness" : "Add to panel"}
               </button>
