@@ -2375,7 +2375,9 @@ body.is-resizing * {
   background: var(--panel-2);
 }
 .turn-hidden {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   width: 100%;
   padding: 9px 14px;
   font-size: 11.5px;
@@ -2389,6 +2391,20 @@ body.is-resizing * {
 .turn-hidden:hover:not(:disabled) {
   color: var(--text);
   background: var(--surface-2);
+}
+/* A folded turn: the answer's opening line, then what it hides. */
+.th-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.th-meta {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--faint);
 }
 
 /* Voice recording: replaces the composer text field while hold-to-talk runs.

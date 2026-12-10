@@ -5835,6 +5835,7 @@ export default function App() {
                       rewindLocked={checkpointByAnchor.has(turn[0].id) && rewindLocked}
                       changesLocked={i === turnBlocks.length - 1 && !turnIdle}
                       rewoundAt={i === turnBlocks.length - 1 ? rewoundAt : undefined}
+                      foldable={i < turnBlocks.length - 1}
                     />
                   ))}
                 </MessageImageContext.Provider>

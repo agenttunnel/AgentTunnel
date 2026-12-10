@@ -3,6 +3,7 @@ import type { ImageRef } from "../lib/rpc";
 import { liveLogStore, type ReplySource } from "../lib/liveLog";
 import { parseShellMessage } from "../lib/shellMessage";
 import { turnChanges } from "../lib/turnChanges";
+import { foldSummary, isAnswerAuthor } from "../lib/turnFold";
 import { Markdown } from "./Markdown";
 import { PathText } from "./PathText";
 import { StreamingReply } from "./LiveLog";
@@ -26,7 +27,7 @@ function isFailedBlock(m: Message): boolean {
 
 /** The lead's own reply: the turn's answer, set as prose rather than a log row. */
 function isAnswer(m: Message): boolean {
-  return m.author === "orchestrator" || m.author === "solo" || m.author === "plan";
+  return isAnswerAuthor(m.author);
 }
 
 /** Turns a flat message list into turns: each user message opens one block. */
@@ -374,7 +375,10 @@ export const MessageBlock = memo(function MessageBlock({
 /** One turn: the user's prompt heads it, the team's response stacks under it,
  *  the lead's reply closes it. The response can be collapsed to a single
  *  summary row; collapsed state is per turn (keyed by the prompt message's
- *  instance), so streamed messages arriving in a collapsed turn never expand it. */
+ *  instance), so streamed messages arriving in a collapsed turn never expand it.
+ *  A turn that already has a later turn when it first mounts (a thread being
+ *  loaded) starts folded: a long thread reads as a list of outcomes and mounts
+ *  only the prompts. A turn watched live stays open until the user folds it. */
 export const TurnBlock = memo(function TurnBlock({
   turn,
   index,
@@ -387,6 +391,7 @@ export const TurnBlock = memo(function TurnBlock({
   rewindLocked,
   changesLocked,
   rewoundAt,
+  foldable = false,
 }: {
   turn: Message[];
   index: Map<string, number>;
@@ -404,12 +409,15 @@ export const TurnBlock = memo(function TurnBlock({
   changesLocked?: boolean;
   /** The prompt a rewind removed: the live log still holds its edits. */
   rewoundAt?: string;
+  /** A later turn exists: the response starts folded to its summary row. */
+  foldable?: boolean;
 }) {
   const position = (m: Message) => {
     const i = index.get(m.id) ?? 0;
     return { hasPrev: i > 0, hasNext: i < total - 1 };
   };
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(!foldable);
+  const fold = useMemo(() => (expanded ? null : foldSummary(turn[0].at, turn.slice(1))), [expanded, turn]);
   const summary = changes && turn[0].author === "user" ? <TurnChanges since={turn[0].at} rewoundAt={rewoundAt} /> : null;
   // An opening block with no prompt (transcript that starts mid-run) has
   // nothing to toggle: it renders flat.
@@ -452,7 +460,14 @@ export const TurnBlock = memo(function TurnBlock({
             aria-expanded="false"
             title="Show response"
           >
-            ▸ Response hidden — {response.length} {response.length === 1 ? "message" : "messages"}
+            <span className="th-caret" aria-hidden="true">
+              ▸
+            </span>
+            <span className="th-preview">{fold?.preview || "Response hidden"}</span>
+            <span className="th-meta">
+              {fold?.count} {fold?.count === 1 ? "message" : "messages"}
+              {fold?.duration ? ` · ${fold.duration}` : ""}
+            </span>
           </button>
         ))}
       {expanded && response.map((m) => <MessageBlock key={m.id} m={m} {...position(m)} />)}
