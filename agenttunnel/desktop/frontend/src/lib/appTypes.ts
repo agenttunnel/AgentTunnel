@@ -265,6 +265,8 @@ export type DependencyView = {
 
 /** How the project's threads are laid out: the card list or the status board. */
 export type ThreadView = "list" | "board";
+/** The center pane's tab. "panel" shows the aside panel picked in the tab strip. */
+export type MainTab = "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel";
 
 // Release notes for the build that an update just installed. The daemon hands
 // them out once, on the first start of that version.

@@ -64,11 +64,7 @@ import { ReviewLive } from "./components/ReviewLive";
 import type { DropdownOption } from "./components/Dropdown";
 import { FileEditor } from "./components/FileEditor";
 import { PRPanel, type PRListing } from "./components/PRPanel";
-import {
-  type BoardIssue,
-  type BoardIssues,
-  type ThreadState as BoardThreadState,
-} from "./components/ThreadBoard";
+import type { ThreadState as BoardThreadState } from "./components/ThreadBoard";
 import { DraftEditor } from "./components/DraftEditor";
 import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
@@ -78,25 +74,11 @@ import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PrunePrompt } from "./components/PrunePrompt";
-import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
+import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
 import { FluidUIContext } from "./components/FluidFrame";
-import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
-import { docPathFromHref } from "./lib/markdownLinks";
-import {
-  EMPTY_DOC_STATE,
-  closeDocument,
-  collapseToSinglePane,
-  docBasename,
-  hasDocument,
-  normalizeDocPath,
-  openDocument,
-  renameDocument,
-  splitSecondPane,
-  type DocPane,
-  type DocReaderState,
-} from "./lib/markdownDocs";
-import { createMarkdownWriteTracker, readerPath } from "./lib/markdownWrites";
+import { createMarkdownWriteTracker } from "./lib/markdownWrites";
+import { docBasename } from "./lib/markdownDocs";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
 import { QuestionCard } from "./components/QuestionCard";
@@ -117,6 +99,9 @@ import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useHistory, type HistoryChange } from "./lib/history";
+import { useDocReader } from "./state/useDocReader";
+import { useBoardIssues } from "./state/useBoardIssues";
+import { useWorktrees } from "./state/useWorktrees";
 import { isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
@@ -214,7 +199,6 @@ import {
   loadOpenProjects,
   loadThreadView,
   loadWorktreeScanAt,
-  saveWorktreeScanAt,
   type PanelLayout,
 } from "./lib/persisted";
 import {
@@ -225,12 +209,9 @@ import {
   TOP_SHOW,
   WORKTREE_PR_POLL_MS,
   WORKTREE_PR_WARM_MS,
-  WORKTREE_PROJECT_BATCH,
   WORKTREE_SCAN_CHECK_MS,
   WORKTREE_SCAN_MS,
-  WORKTREE_SCAN_RETRY_MS,
   WORKTREE_SCAN_START_DELAY_MS,
-  WORKTREE_SCAN_TIMEOUT_MS,
 } from "./lib/appConstants";
 import { keepSame, mergeThreadStates } from "./lib/merge";
 import { tabProps } from "./lib/tabProps";
@@ -242,6 +223,7 @@ import {
   type HarnessInfo,
   type HomePage,
   type LogEntry,
+  type MainTab,
   type Project,
   type ReleaseNotes,
   type Role,
@@ -408,9 +390,7 @@ export default function App() {
   };
 
   // "panel" shows the detail panel picked in the tab strip (asideActive).
-  const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
-  >(activeId, "chat", "at.tab");
+  const [tab, setTab, setTabDefault] = useThreadScoped<MainTab>(activeId, "chat", "at.tab");
   // Minimal mode leaves out every module the user has not turned on. A hidden
   // tab still shows while it is the active one, and the panel tabs while a panel is open.
   const minimal = useMinimal();
@@ -422,51 +402,10 @@ export default function App() {
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
-  /** The documents open in the reader, which panes show them, and whether it is split. */
-  const [docs, setDocs] = useThreadScoped<DocReaderState>(activeId, EMPTY_DOC_STATE);
-  /** Fetched text per thread, then per document; a missing entry is unloaded. */
-  const [docEntries, setDocEntries] = useState<Record<string, Record<string, DocReaderEntry>>>({});
-  // The fetch guard reads the loaded documents synchronously, off render.
-  const docEntriesRef = useRef(docEntries);
-  docEntriesRef.current = docEntries;
-  /** Which pane a tab click or a chat link targets; the last pane clicked. */
-  const [docPane, setDocPane] = useState<DocPane>(0);
-  // Every path link in the app opens through one context value, so it must not
-  // change when pane focus does: the links would all re-render for a click that
-  // only moves the caret between panes.
-  const docPaneRef = useRef(docPane);
-  docPaneRef.current = docPane;
-  /** Bumped per document per request, so only the newest read of a path lands. */
-  const docReqRef = useRef<Record<string, number>>({});
-  // The streamed event handler runs from its first render's closure; this ref
-  // lets it see the reader as it is now.
-  const docsRef = useRef(docs);
-  docsRef.current = docs;
-  // Documents the user closed by hand: an agent editing one again does not
-  // reopen it, so closing keeps it closed. A turn boundary clears this.
-  const dismissedDocsRef = useRef<Set<string>>(new Set());
-  /** Set after the auto-open callback exists; the event handler calls through it. */
-  const autoOpenRef = useRef<(rawPath: string) => void>(() => {});
-
   // Pull requests the active thread opened; tagged with its thread so a late reply never shows elsewhere.
   const [prState, setPRState] = useState<PRListing | null>(null);
   const [prLoading, setPRLoading] = useState(false);
   const [prError, setPRError] = useState<string | null>(null);
-  // Worktrees: per project, live git facts from worktree.list. They own the
-  // global Worktrees page; loaded on demand and after each action, never on a
-  // timer, because every refresh runs git in each worktree.
-  const [worktrees, setWorktrees] = useState<Record<string, WorktreeInfo[] | undefined>>({});
-  const [worktreesLoading, setWorktreesLoading] = useState(false);
-  const [worktreesError, setWorktreesError] = useState<string | null>(null);
-  // The daily scan's answer, shown as a prompt rather than removed silently.
-  const [prunePrompt, setPrunePrompt] = useState<{
-    candidates: WorktreeRow[];
-    dirtyCount: number;
-  } | null>(null);
-  const scanningWorktrees = useRef(false);
-  // Checkouts a background prune is removing now, so a second click does not
-  // aim at paths already on their way out.
-  const pruningPaths = useRef(new Set<string>());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
@@ -626,6 +565,34 @@ export default function App() {
     },
     [streamRef],
   );
+
+  // The reader's state and handlers live in state/useDocReader. Called here, after the
+  // scroll effects and before the first handler that reads it, so its effects keep their
+  // place among App's effects.
+  const {
+    docs,
+    docEntries,
+    docPane,
+    setDocPane,
+    openDoc,
+    openChatDoc,
+    reloadDoc,
+    closeDoc,
+    splitDoc,
+    collapseDoc,
+    autoOpenRef,
+  } = useDocReader({
+    activeId,
+    tab,
+    setTab,
+    status,
+    turn: thread?.turn,
+    threads,
+    projects,
+    projectId,
+    rpcRef,
+    activeIdRef,
+  });
 
   const refresh = useCallback(async (id: string) => {
     const rpc = rpcRef.current;
@@ -910,172 +877,6 @@ export default function App() {
     [loadPR],
   );
 
-  /**
-   * loadDoc fetches one open document. A slow read of a path that was reloaded
-   * or renamed since must not overwrite the newer text, so each path counts
-   * its own requests. An already-loaded document is not refetched unless asked.
-   */
-  const loadDoc = useCallback(
-    async (id: string | null, path: string, force = false) => {
-      const rpc = rpcRef.current;
-      if (!rpc || !id) return;
-      if (!force && docEntriesRef.current[id]?.[path]?.doc) return;
-      const key = `${id}\u0000${path}`;
-      const req = (docReqRef.current[key] = (docReqRef.current[key] ?? 0) + 1);
-      const current = () => activeIdRef.current === id && docReqRef.current[key] === req;
-      setDocEntries((prev) => ({
-        ...prev,
-        [id]: { ...prev[id], [path]: { doc: prev[id]?.[path]?.doc ?? null, loading: true, error: null } },
-      }));
-      try {
-        const d = await rpc.call<MarkdownDocLike>("markdown.read", { threadId: id, path });
-        if (!current()) return;
-        const canonical = normalizeDocPath(d.path);
-        setDocEntries((prev) => {
-          const thread = { ...prev[id] };
-          const entry: DocReaderEntry = { doc: d, loading: false, error: null };
-          if (canonical !== path) delete thread[path];
-          thread[canonical] = entry;
-          return { ...prev, [id]: thread };
-        });
-        if (canonical !== path) {
-          // A click like `../docs/plan.md` resolves through the daemon to the
-          // project-relative path; retitle the tab so both spellings do not
-          // become two.
-          setDocs((prev) => renameDocument(prev, path, canonical));
-        }
-      } catch (e) {
-        if (current()) {
-          setDocEntries((prev) => ({
-            ...prev,
-            [id]: {
-              ...prev[id],
-              // A failed reload keeps the text already on screen; the reader
-              // shows the error over it rather than blanking the page.
-              [path]: {
-                doc: prev[id]?.[path]?.doc ?? null,
-                loading: false,
-                error: e instanceof Error ? e.message : String(e),
-              },
-            },
-          }));
-        }
-      }
-    },
-    [setDocs],
-  );
-
-  /** openDoc shows a document in `pane` (the focused pane by default) and reads it. */
-  const openDoc = useCallback(
-    (path: string, pane: DocPane = docPaneRef.current) => {
-      const canonical = normalizeDocPath(path);
-      if (canonical === "") return;
-      // A lone pane has no second place to put a document, even if the last
-      // thread left the focus there.
-      const target = pane === 1 && !docsRef.current.split ? 0 : pane;
-      setDocs((prev) => openDocument(prev, canonical, target));
-      setDocPane(target);
-      setTab("doc");
-      loadDoc(activeIdRef.current, canonical).catch(() => undefined);
-    },
-    [loadDoc, setDocs, setTab],
-  );
-  const openChatDoc = useCallback(
-    (href: string) => openDoc(docPathFromHref(href)),
-    [openDoc],
-  );
-  const reloadDoc = useCallback(
-    (path: string) => loadDoc(activeIdRef.current, path, true).catch(() => undefined),
-    [loadDoc],
-  );
-  const closeDoc = useCallback(
-    (path: string) => {
-      const id = activeIdRef.current;
-      if (id) dismissedDocsRef.current.add(`${id}\u0000${path}`);
-      setDocs((prev) => closeDocument(prev, path));
-      if (!id) return;
-      setDocEntries((prev) => {
-        const thread = prev[id];
-        if (!thread || !(path in thread)) return prev;
-        const next = { ...thread };
-        delete next[path];
-        return { ...prev, [id]: next };
-      });
-    },
-    [setDocs],
-  );
-  const splitDoc = useCallback(() => {
-    setDocs((prev) => splitSecondPane(prev));
-    setDocPane(1);
-  }, [setDocs]);
-  const collapseDoc = useCallback(() => {
-    setDocs((prev) => collapseToSinglePane(prev));
-    setDocPane(0);
-  }, [setDocs]);
-
-  /**
-   * autoOpenDoc surfaces a markdown file an agent wrote. It opens in the main
-   * pane, which also pulls the reader to the front: markdown is the product's
-   * first language, so a produced document is meant to be read, not hunted for.
-   * A file the user closed by hand stays closed until the next turn.
-   */
-  const autoOpenDoc = useCallback(
-    (rawPath: string) => {
-      const threadId = activeIdRef.current;
-      if (!threadId) return;
-      const summary = threads.find((t) => t.id === threadId);
-      const path = readerPath(rawPath, {
-        worktree: summary?.worktree?.path,
-        project: projects.find((p) => p.id === (summary?.projectId ?? projectId))?.path,
-      });
-      if (!path || dismissedDocsRef.current.has(`${threadId}\u0000${path}`)) return;
-      if (hasDocument(docsRef.current, path)) {
-        // Already open: refresh it in place so the edit's result is what
-        // shows, wherever the reader is.
-        loadDoc(threadId, path, true).catch(() => undefined);
-        return;
-      }
-      setDocs((prev) => openDocument(prev, path, 0));
-      setDocPane(0);
-      setTab("doc");
-      loadDoc(threadId, path).catch(() => undefined);
-    },
-    [loadDoc, projects, projectId, setDocs, setTab, threads],
-  );
-  autoOpenRef.current = autoOpenDoc;
-
-  // A new turn re-arms the documents the user closed: an agent revising one
-  // in the new turn may surface it again.
-  useEffect(() => {
-    const id = activeIdRef.current;
-    if (!id) return;
-    const prefix = `${id}\u0000`;
-    for (const key of dismissedDocsRef.current) {
-      if (key.startsWith(prefix)) dismissedDocsRef.current.delete(key);
-    }
-  }, [thread?.turn, activeId]);
-
-  // The reader's panes load once the RPC is up. A document persisted as the
-  // open tab fetches after a reconnect; the rest are already in memory.
-  const docPaneEntries = docs.panes;
-  useEffect(() => {
-    if (tab !== "doc" || status !== "online") return;
-    for (const path of docPaneEntries) {
-      if (path) loadDoc(activeId, path).catch(() => undefined);
-    }
-  }, [tab, status, activeId, docPaneEntries, loadDoc]);
-
-  // Closing the last document leaves nothing for the Docs tab to show.
-  useEffect(() => {
-    if (tab === "doc" && docs.open.length === 0) setTab("chat");
-  }, [tab, docs.open.length, setTab]);
-
-  // Pane focus is a layout concern, not a per-thread one: a new thread starts
-  // on the main pane.
-  useEffect(() => {
-    setDocPane(0);
-  }, [activeId]);
-
   // Picks a panel in the tab strip and shows it in the center pane.
   const showPanel = useCallback((id: AsideTabId) => {
     setTab("panel");
@@ -1199,152 +1000,22 @@ export default function App() {
     setActiveId(rememberedThread(fallback));
   };
 
-  // --- worktree panel actions --------------------------------------------
-
-  /** Loads the worktrees of the given projects. Each batch lands as it finishes,
-   * so the page fills in instead of waiting on every project; a failing project
-   * does not hide the others, and the first failure is reported once. It returns
-   * what it loaded so a caller (the daily scan) can act without waiting for
-   * React state to settle. */
-  const loadWorktrees = useCallback(async (ids: string[]) => {
-    const rpc = rpcRef.current;
-    const loaded: Record<string, WorktreeInfo[]> = {};
-    if (!rpc) return loaded;
-    setWorktreesLoading(true);
-    setWorktreesError(null);
-    let failure: string | null = null;
-    // Projects load in small batches: each list runs git in every one of its
-    // worktrees, and the environment-wide page can have many projects.
-    for (let i = 0; i < ids.length; i += WORKTREE_PROJECT_BATCH) {
-      const batch = ids.slice(i, i + WORKTREE_PROJECT_BATCH);
-      const results = await Promise.allSettled(
-        batch.map((id) => rpc.call<WorktreeInfo[]>("worktree.list", { projectId: id })),
-      );
-      results.forEach((r, j) => {
-        if (r.status === "fulfilled") loaded[batch[j]] = r.value;
-      });
-      setWorktrees((prev) => {
-        const next = { ...prev };
-        for (const [id, list] of Object.entries(loaded)) next[id] = list;
-        return next;
-      });
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed && !failure) {
-        failure = failed.reason instanceof Error ? failed.reason.message : String(failed.reason);
-      }
-    }
-    if (failure) setWorktreesError(failure);
-    setWorktreesLoading(false);
-    return loaded;
-  }, []);
-
-  /** Runs one worktree mutation, then reloads that project's list. A refused
-   * remove (dirty tree) shows the daemon's reason instead of failing silently. */
-  const worktreeAction = async (projectId: string, method: string, params: Record<string, unknown>) => {
-    const rpc = rpcRef.current;
-    if (!rpc) return;
-    let failure: string | null = null;
-    try {
-      await rpc.call(method, { projectId, ...params });
-    } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
-    }
-    await loadWorktrees([projectId]);
-    if (failure) setWorktreesError(failure);
-  };
-
-  /** Removes merged, clean checkouts in the background. The caller does not
-   * wait: removals run one at a time, then each affected project reloads once.
-   * A failure (usually a running turn in that checkout) lands on the worktrees
-   * error line. Dirty worktrees never reach here: they need the per-card discard
-   * confirmation, and the daemon refuses them unforced. */
-  const pruneMergedWorktrees = (targets: { projectId: string; path: string }[]) => {
-    const rpc = rpcRef.current;
-    const fresh = targets.filter((t) => !pruningPaths.current.has(t.path));
-    if (!rpc || fresh.length === 0) return;
-    for (const t of fresh) pruningPaths.current.add(t.path);
-    void (async () => {
-      let failure: string | null = null;
-      try {
-        for (const target of fresh) {
-          try {
-            await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
-          } catch (e) {
-            if (!failure) failure = e instanceof Error ? e.message : String(e);
-          } finally {
-            pruningPaths.current.delete(target.path);
-          }
-        }
-        await loadWorktrees([...new Set(fresh.map((t) => t.projectId))]);
-        if (failure) setWorktreesError(failure);
-      } catch {
-        // loadWorktrees reports its own failures; the next refresh shows the state.
-      }
-    })();
-  };
-
-  /** The once-a-day background pass behind the prune prompt. It reads every
-   * project's worktrees, asks the daemon for each owner's cached PR state, and
-   * waits for the first forge answer so a cold cache does not look like "no
-   * PRs". Nothing is removed here: the prompt asks first. */
-  const scanWorktrees = useCallback(async () => {
-    const rpc = rpcRef.current;
-    if (!rpc || projects.length === 0 || scanningWorktrees.current) return;
-    scanningWorktrees.current = true;
-    try {
-      const loaded = await loadWorktrees(projects.map((p) => p.id));
-      if (Object.keys(loaded).length === 0) return;
-      const ids = [
-        ...new Set(
-          Object.values(loaded)
-            .flatMap((list) => list ?? [])
-            .flatMap((w) => w.threadIds),
-        ),
-      ];
-      let states: Record<string, BoardThreadState> = {};
-      let forgeAnswered = ids.length === 0;
-      if (ids.length > 0) {
-        const deadline = Date.now() + WORKTREE_SCAN_TIMEOUT_MS;
-        for (;;) {
-          states = await rpc.call<Record<string, BoardThreadState>>("pr.states", { threadIds: ids });
-          setThreadStates((prev) => mergeThreadStates(prev, states));
-          const waiting = ids.some((id) => states[id] && !states[id].prKnown);
-          if (!waiting) {
-            forgeAnswered = true;
-            break;
-          }
-          if (Date.now() >= deadline) break;
-          await new Promise((resolve) => window.setTimeout(resolve, WORKTREE_SCAN_RETRY_MS));
-        }
-      }
-      // A cold or slow forge is not "no merged PRs": leave the day unmarked so
-      // the next background check asks again.
-      if (!forgeAnswered) return;
-      const rows = worktreeRows(projects, loaded, states);
-      const candidates = pruneReady(rows);
-      const dirtyCount = rows.filter((r) => r.tone === "merged-dirty").length;
-      saveWorktreeScanAt(Date.now());
-      if (candidates.length > 0) {
-        setPrunePrompt({ candidates, dirtyCount });
-      }
-    } catch {
-      // A scan is opportunistic: the page still polls PRs while it is open, and
-      // the next daily check retries.
-    } finally {
-      scanningWorktrees.current = false;
-    }
-  }, [projects, loadWorktrees]);
-
-  const pruneFromPrompt = () => {
-    if (!prunePrompt) return;
-    pruneMergedWorktrees(
-      prunePrompt.candidates.map(({ project, worktree }) => ({
-        projectId: project.id,
-        path: worktree.path,
-      })),
-    );
-    setPrunePrompt(null);
-  };
+  // Worktree state and actions live in state/useWorktrees. The thread-state map is
+  // declared first because the scan writes PR snapshots into it.
+  const [threadStates, setThreadStates] = useState<Record<string, BoardThreadState>>({});
+  const {
+    worktrees,
+    worktreesLoading,
+    worktreesError,
+    prunePrompt,
+    setPrunePrompt,
+    scanningWorktrees,
+    loadWorktrees,
+    worktreeAction,
+    pruneMergedWorktrees,
+    pruneFromPrompt,
+    scanWorktrees,
+  } = useWorktrees({ rpcRef, projects, setThreadStates });
 
   const openWorktreeThread = (projectId: string, threadId: string) => {
     openProject(projectId);
@@ -2292,7 +1963,6 @@ export default function App() {
     setThreadViewState(view);
     setPref("at.threadView", view);
   };
-  const [threadStates, setThreadStates] = useState<Record<string, BoardThreadState>>({});
   // The Worktrees tab carries this count so a merged PR is visible without
   // opening the page. The daily scan fills the lists even when it is closed.
   const pruneReadyCount = useMemo(
@@ -2410,60 +2080,15 @@ export default function App() {
     }
   };
 
-  // GitLab issues assigned to the user, read when the board opens or the project
-  // changes. Tagged with their project so a late reply cannot show on another.
-  const [boardIssues, setBoardIssues] = useState<(BoardIssues & { projectId: string }) | null>(null);
-  const [issuesLoading, setIssuesLoading] = useState(false);
-  // Issue web URLs being turned into drafts: hidden from the column until done.
-  const [issuesPending, setIssuesPending] = useState<string[]>([]);
-  const loadIssues = useCallback(() => {
-    const rpc = rpcRef.current;
-    if (!rpc || !projectId || projectId === GENERAL_ID) return;
-    const pid = projectId;
-    setIssuesLoading(true);
-    rpc
-      .call<BoardIssues>("issues.list", { projectId: pid })
-      .then((r) => setBoardIssues({ ...r, projectId: pid }))
-      .catch((e) =>
-        setBoardIssues({
-          projectId: pid,
-          status: "error",
-          message: e instanceof Error ? e.message : String(e),
-          issues: [],
-        }),
-      )
-      .finally(() => setIssuesLoading(false));
-  }, [projectId]);
-  useEffect(() => {
-    if (threadView === "board") loadIssues();
-  }, [threadView, loadIssues]);
-  // An issue already linked to a thread in this project is not offered again.
-  const boardIssueList = useMemo<BoardIssues | null>(() => {
-    if (!boardIssues || boardIssues.projectId !== projectId) return null;
-    const taken = new Set<string>(issuesPending);
-    for (const t of threads) if (placeOf(t) === projectId && t.issue) taken.add(t.issue.url);
-    return { ...boardIssues, issues: boardIssues.issues.filter((i) => !taken.has(i.webUrl)) };
-  }, [boardIssues, issuesPending, threads, projectId]);
-  const dropIssue = (issue: BoardIssue) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
-    const url = issue.webUrl;
-    if (issuesPending.includes(url)) return;
-    setIssuesPending((prev) => [...prev, url]);
-    rpc
-      .call<{ threadId: string }>("thread.create", {
-        projectId,
-        draft: true,
-        title: issue.title,
-        description: issue.description,
-        issue: { provider: "gitlab", iid: issue.iid, title: issue.title, url },
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e), null))
-      .finally(() => {
-        reloadBoardThreads().catch(() => undefined);
-        setIssuesPending((prev) => prev.filter((u) => u !== url));
-      });
-  };
+  // The board's issue column reads its own state; see state/useBoardIssues.
+  const { issuesLoading, boardIssueList, dropIssue, loadIssues } = useBoardIssues({
+    threadView,
+    threads,
+    projectId,
+    rpcRef,
+    setError,
+    reloadBoardThreads,
+  });
   // Only threads with a worktree can have a branch PR. The joined id string keeps
   // the poll from restarting when unrelated thread fields change, or when the
   // search narrows the board.
