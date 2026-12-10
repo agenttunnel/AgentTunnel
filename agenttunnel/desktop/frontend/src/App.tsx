@@ -141,7 +141,8 @@ import {
   type PaletteSection,
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
-import { AllThreads, SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { ThreadsPage } from "./components/ThreadsPage";
 import { HomePage as HomeView } from "./components/HomePage";
 import { greeting } from "./lib/home";
 import { PaneLayout } from "./components/PaneLayout";
@@ -3011,8 +3012,9 @@ export default function App() {
   );
 
   /** Starts a thread in any project and opens it there (the all-threads view
-   * can pick a project other than the open one). */
-  const startThreadIn = async (pid: string) => {
+   * can pick a project other than the open one). A prompt waits in the new
+   * thread's composer, unsent, so the first message is one Enter away. */
+  const startThreadIn = async (pid: string, prompt?: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
@@ -3020,6 +3022,7 @@ export default function App() {
     const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
+    if (prompt) setDrafts((prev) => ({ ...prev, [draftKeyOf(pid, created.threadId)]: prompt }));
     if (pid === projectId) selectThread(created.threadId);
     else openWorktreeThread(pid, created.threadId);
   };
@@ -4638,30 +4641,21 @@ export default function App() {
     );
   }
 
-  // Every project's threads in one list, running ones included, with a new
-  // thread in any project. Project views stay as they are.
+  // Every project's threads, running ones apart from the rest, beside the
+  // composer. The composer starts a thread in the project picked there.
   if (!projectId && homePage === "threads") {
     return (
       <div className="screen">
         {linkBanner}
         {titlebar}
         {projectTabs}
-        <div className="screen-body">
-          <div className="screen-head">
-            <div className="screen-title">
-              <h2>All threads</h2>
-              <p className="screen-sub">Every project's threads, running ones included. Start a new one in any project.</p>
-            </div>
-          </div>
-          <div className="all-threads-page">
-            <AllThreads
-              threads={threads}
-              projects={projects}
-              autoFocus={false}
-              onOpen={openFromAllThreads}
-              onNewThread={(pid) => void startThreadIn(pid)}
-            />
-          </div>
+        <div className="screen-body threads-screen">
+          <ThreadsPage
+            threads={threads}
+            projects={projects}
+            onOpen={openFromAllThreads}
+            onStart={(pid, prompt) => startThreadIn(pid, prompt)}
+          />
         </div>
         {overlays}
       </div>

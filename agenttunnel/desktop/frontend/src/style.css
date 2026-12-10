@@ -9258,13 +9258,105 @@ textarea.review-rules {
   color: var(--faint);
   font-size: 11.5px;
 }
-.all-threads-page {
-  max-width: 860px;
+/* All-threads page: the composer page's shape. The thread list scrolls on the
+ * left, the composer sits centred on the right, and the screen body gives up
+ * its padding so both run to the edges. */
+.screen-body.threads-screen {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+.threads-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+}
+.threads-side {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-soft);
 }
-.all-threads-page .super-group-title {
-  background: var(--bg);
+.threads-side .sidebar-search {
+  padding: 12px 12px 8px;
+}
+.threads-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 16px;
+}
+.threads-group + .threads-group {
+  margin-top: 14px;
+}
+.threads-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 8px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+.threads-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+}
+.threads-row .t {
+  min-width: 0;
+}
+.threads-row-project {
+  padding-left: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.threads-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+}
+.threads-start {
+  width: min(720px, 100%);
+  min-height: 0;
+  margin: auto;
+  padding: 32px 24px;
+}
+.threads-composer {
+  width: 100%;
+  padding: 0;
+  border-top: none;
+  background: none;
+  text-align: left;
+}
+.threads-composer .composer-foot {
+  flex-wrap: wrap;
+}
+.threads-project {
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .threads-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(160px, 40%) minmax(0, 1fr);
+  }
+  .threads-side {
+    border-right: none;
+    border-bottom: 1px solid var(--border-soft);
+  }
 }
 .super-more {
   margin: 2px 18px 6px;
