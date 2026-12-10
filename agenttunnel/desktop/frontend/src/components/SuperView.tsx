@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Project, ThreadSummary } from "../App";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
 import { useDialogFocus } from "../lib/dialogFocus";
@@ -83,6 +83,45 @@ export function superSummary(g: SuperGroups): string {
   return `${need > 0 ? `${need} ${need === 1 ? "needs" : "need"} you · ` : ""}${g.running.length} running · ${g.unseen.length} unseen`;
 }
 
+/**
+ * NewThreadPicker: a project select and a New thread button. The all-threads
+ * page puts it in its header, the overlay in its own row. Starting a thread
+ * opens it in that project's thread view, the same composer a project uses.
+ */
+export function NewThreadPicker({
+  projects,
+  currentProjectId,
+  onNewThread,
+}: {
+  projects: Project[];
+  /** The project the user is working in; the picker starts on it. */
+  currentProjectId?: string | null;
+  onNewThread: (projectId: string) => void;
+}) {
+  const [pickedProject, setPickedProject] = useState<string | null>(null);
+  // A picked project that was removed falls back to the default.
+  const projectId = pickedProject && projects.some((p) => p.id === pickedProject)
+    ? pickedProject
+    : defaultNewThreadProject(projects, currentProjectId);
+  return (
+    <>
+      <select
+        aria-label="Project for the new thread"
+        value={projectId ?? ""}
+        disabled={projects.length === 0}
+        onChange={(e) => setPickedProject(e.target.value)}
+      >
+        {projects.map((p) => (
+          <option key={p.id} value={p.id}>{p.name}</option>
+        ))}
+      </select>
+      <button type="button" disabled={!projectId} onClick={() => projectId && onNewThread(projectId)}>
+        New thread
+      </button>
+    </>
+  );
+}
+
 /** A row's live state: questions waiting on you, then running agents. */
 function ThreadState({ t }: { t: ThreadSummary }) {
   const asks = t.pendingQuestions ?? 0;
@@ -122,32 +161,29 @@ const QUIET_PAGE = 50;
 
 /**
  * AllThreads is the cross-project thread list both the overlay and the page
- * render: search, a new-thread picker, and the grouped rows. Data comes from
- * App's existing thread.list poll. Option/Alt+Tab steps through the rows.
+ * render: search and the grouped rows. Starting a thread is the caller's
+ * NewThreadPicker. Data comes from App's existing thread.list poll.
+ * Option/Alt+Tab steps through the rows.
  */
 export function AllThreads({
   threads,
   projects,
   initialThreadId,
-  currentProjectId,
   onOpen,
-  onNewThread,
+  newThread,
   autoFocus = true,
 }: {
   threads: ThreadSummary[];
   projects: Project[];
   /** The row to highlight first, when a thread was open behind the view. */
   initialThreadId?: string | null;
-  /** The project the user is working in; the new-thread picker starts on it. */
-  currentProjectId?: string | null;
   onOpen: (t: ThreadSummary) => void;
-  /** Starts a thread in the picked project; the caller opens it. */
-  onNewThread: (projectId: string) => void;
+  /** Where a new thread starts, shown under the search (the overlay's picker). */
+  newThread?: ReactNode;
   autoFocus?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string | null>(initialThreadId ?? null);
-  const [pickedProject, setPickedProject] = useState<string | null>(null);
   const [quietShown, setQuietShown] = useState(QUIET_PAGE);
   const searchRef = useRef<HTMLInputElement>(null);
   const names = useMemo(
@@ -155,10 +191,6 @@ export function AllThreads({
     [projects],
   );
   const query = search.trim();
-  // A picked project that was removed falls back to the default.
-  const newProjectId = pickedProject && names.has(pickedProject)
-    ? pickedProject
-    : defaultNewThreadProject(projects, currentProjectId);
 
   const matches = useMemo(() => {
     if (!query) return threads;
@@ -237,28 +269,7 @@ export function AllThreads({
           <kbd>{ALL_THREADS_MODIFIER}</kbd>+<kbd>Tab</kbd> cycles
         </span>
       </div>
-      <form
-        className="super-new"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (newProjectId) onNewThread(newProjectId);
-        }}
-      >
-        <label className="super-new-label">
-          New thread in
-          <select
-            aria-label="Project for the new thread"
-            value={newProjectId ?? ""}
-            disabled={projects.length === 0}
-            onChange={(e) => setPickedProject(e.target.value)}
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-        </label>
-        <button type="submit" disabled={!newProjectId}>New thread</button>
-      </form>
+      {newThread}
       <div className="super-body">
         {query !== "" && matches.length === 0 && (
           <p className="super-empty super-no-match">No threads match that search.</p>
@@ -364,9 +375,12 @@ export function SuperView({
           threads={threads}
           projects={projects}
           initialThreadId={initialThreadId}
-          currentProjectId={currentProjectId}
           onOpen={onOpen}
-          onNewThread={onNewThread}
+          newThread={
+            <div className="super-new">
+              <NewThreadPicker projects={projects} currentProjectId={currentProjectId} onNewThread={onNewThread} />
+            </div>
+          }
         />
       </div>
     </div>

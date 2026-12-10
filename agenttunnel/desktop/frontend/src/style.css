@@ -8455,7 +8455,8 @@ button.danger-text {
   font-size: 12px;
   min-width: 0;
 }
-.super-new-label select {
+.super-new-label select,
+.super-new > select {
   max-width: 240px;
 }
 .super-search-hint {

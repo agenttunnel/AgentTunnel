@@ -141,7 +141,7 @@ import {
   type PaletteSection,
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
-import { AllThreads, SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { AllThreads, NewThreadPicker, SuperView, isAllThreadsShortcut } from "./components/SuperView";
 import { HomePage as HomeView } from "./components/HomePage";
 import { greeting } from "./lib/home";
 import { PaneLayout } from "./components/PaneLayout";
@@ -4652,6 +4652,9 @@ export default function App() {
               <h2>All threads</h2>
               <p className="screen-sub">Every project's threads, running ones included. Start a new one in any project.</p>
             </div>
+            <div className="screen-actions">
+              <NewThreadPicker projects={projects} onNewThread={(pid) => void startThreadIn(pid)} />
+            </div>
           </div>
           <div className="all-threads-page">
             <AllThreads
@@ -4659,7 +4662,6 @@ export default function App() {
               projects={projects}
               autoFocus={false}
               onOpen={openFromAllThreads}
-              onNewThread={(pid) => void startThreadIn(pid)}
             />
           </div>
         </div>
