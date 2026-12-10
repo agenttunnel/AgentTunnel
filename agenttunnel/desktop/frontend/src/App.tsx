@@ -5621,6 +5621,16 @@ export default function App() {
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
                     openReview={openReviewLinks}
+                    workflows={
+                      settings?.workflows
+                        ? {
+                            options: workflowOptions,
+                            pick: workflowPick,
+                            onPick: pickWorkflow,
+                            onDefine: () => showHome("workflows"),
+                          }
+                        : undefined
+                    }
                   />
                 </div>
               )}
