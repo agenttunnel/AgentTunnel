@@ -24,6 +24,11 @@ export function threadStatus(t: StatusFields): ThreadStatus {
   return "idle";
 }
 
+/** isWorking: an agent runs in a thread the user drives, not an orchestrator's subthread. */
+export function isWorking(threads: { runningAgents?: number; archived?: boolean; owner?: string }[]): boolean {
+  return threads.some((t) => !t.archived && t.owner !== "orchestrator" && (t.runningAgents ?? 0) > 0);
+}
+
 /** The short label a status pill shows; idle and new threads show none. */
 export const STATUS_LABEL: Record<ThreadStatus, string> = {
   asking: "Needs you",

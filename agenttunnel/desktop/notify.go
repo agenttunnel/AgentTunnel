@@ -14,7 +14,7 @@ import (
 
 // attention is the shell's half of "a turn finished or asked a question while
 // you were away": a native notification (at:notify) and the dock badge
-// (at:badge). The UI decides when; the shell only knows how. Both services
+// (at:badge: the unseen count, or a dot while agents are working). The UI decides when; the shell only knows how. Both services
 // start lazily on first use, and a platform or build that cannot host them
 // (an unbundled macOS binary has no bundle id for notifications) turns that
 // half into a no-op instead of failing the app.
@@ -27,8 +27,8 @@ type attention struct {
 	badgeOnce sync.Once
 	badger    *dock.DockService
 	mu        sync.Mutex
-	want      int // the newest count the UI asked for
-	badge     int // the count on the dock now
+	want      string // the newest label the UI asked for
+	badge     string // the label on the dock now
 }
 
 func installAttention(app *application.App) {
@@ -47,8 +47,9 @@ func installAttention(app *application.App) {
 	app.Event.On("at:badge", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		count, _ := data["count"].(float64)
+		working, _ := data["working"].(bool)
 		a.mu.Lock()
-		a.want = int(count)
+		a.want = badgeLabel(int(count), working)
 		a.mu.Unlock()
 		go a.applyBadge()
 	})
@@ -129,17 +130,32 @@ func (a *attention) applyBadge() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	count := a.want
-	if count == a.badge {
+	label := a.want
+	if label == a.badge {
 		return
 	}
 	var err error
-	if count <= 0 {
+	if label == "" {
 		err = a.badger.RemoveBadge()
 	} else {
-		err = a.badger.SetBadge(strconv.Itoa(count))
+		err = a.badger.SetBadge(label)
 	}
 	if err == nil {
-		a.badge = count
+		a.badge = label
 	}
+}
+
+// workingBadge is the dock badge while agents run and nothing waits on the user.
+const workingBadge = "●"
+
+// badgeLabel is what the dock shows: threads waiting on the user win over the
+// working dot, and an empty label clears the badge.
+func badgeLabel(count int, working bool) string {
+	switch {
+	case count > 0:
+		return strconv.Itoa(count)
+	case working:
+		return workingBadge
+	}
+	return ""
 }
