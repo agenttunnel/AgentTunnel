@@ -4852,6 +4852,7 @@ export default function App() {
           <WorkflowsPage
             rpc={rpcRef.current}
             projects={projects}
+            threads={threads}
             openRunId={openRunId}
             onOpenThread={(threadId) => {
               const found = threads.find((x) => x.id === threadId);

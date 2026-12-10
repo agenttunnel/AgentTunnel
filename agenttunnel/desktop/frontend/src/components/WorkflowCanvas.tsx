@@ -5,8 +5,11 @@ import {
   arrowHead,
   connect,
   connectionError,
+  contextNode,
+  DRAG_TYPE,
   edgePath,
   newNode,
+  parseDragged,
   statusTint,
   type NodeKind,
   type NodeRun,
@@ -185,6 +188,22 @@ export function WorkflowCanvas({
     onSelect(n.id);
   };
 
+  // A card dropped from the sources panel becomes a context node under the pointer.
+  const onDragOver = (e: React.DragEvent) => {
+    if (readOnly || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const onDrop = (e: React.DragEvent) => {
+    const dragged = readOnly ? null : parseDragged(e.dataTransfer.getData(DRAG_TYPE));
+    if (!dragged) return;
+    e.preventDefault();
+    const p = toWorld(e.clientX, e.clientY);
+    const n = contextNode(workflow, dragged, Math.round(p.x - NODE_W / 2), Math.round(p.y - NODE_H / 2));
+    onChange({ ...workflow, nodes: [...workflow.nodes, n] });
+    onSelect(n.id);
+  };
+
   const pickEdge = useCallback(
     (i: number) => {
       onSelect(null);
@@ -219,6 +238,8 @@ export function WorkflowCanvas({
         onPointerMove={onMove}
         onPointerUp={onUp}
         onKeyDown={onKey}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
       >
         <defs>
           <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -265,7 +286,7 @@ export function WorkflowCanvas({
       </svg>
       {!readOnly && (
         <p className="wf-hint">
-          Drag a node's right dot to an arrow; hold Shift for a revise arrow. Delete removes the selection.
+          Drag a node's right dot to an arrow; hold Shift for a revise arrow. Drop a card from the left to add it as context. Delete removes the selection.
         </p>
       )}
     </div>

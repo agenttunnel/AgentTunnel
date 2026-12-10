@@ -5,6 +5,7 @@ import type { DropdownOption } from "./Dropdown";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { EdgeInspector, WorkflowInspector } from "./WorkflowInspector";
 import { WorkflowRunView } from "./WorkflowRunView";
+import { WorkflowSources } from "./WorkflowSources";
 
 /** SAVE_DEBOUNCE_MS is how long the canvas waits after an edit before saving. */
 const SAVE_DEBOUNCE_MS = 400;
@@ -29,11 +30,14 @@ export function WorkflowsPage({
   rpc,
   onOpenThread,
   projects,
+  threads,
   openRunId,
 }: {
   rpc: Rpc | null;
   onOpenThread: (threadId: string) => void;
   projects: { id: string; name: string }[];
+  /** Titles for the deliverables listed beside the canvas. */
+  threads: { id: string; title: string }[];
   /** A run started elsewhere (the composer) that should open here. */
   openRunId?: string | null;
 }) {
@@ -323,6 +327,7 @@ export function WorkflowsPage({
               )}
             </header>
             <div className="wf-body">
+              <WorkflowSources rpc={rpc} threads={threads} />
               <WorkflowCanvas
                 workflow={draft}
                 selectedId={selected}
