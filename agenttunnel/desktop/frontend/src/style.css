@@ -8849,7 +8849,7 @@ button.danger-text {
 .tool-card.done .tool-state {
   color: var(--status-done);
 }
-.tool-card.failed .tool-state {
+.tool-card.failed > .tool-head > .tool-state {
   color: var(--status-failed);
 }
 .tool-body {
@@ -8867,7 +8867,7 @@ button.danger-text {
 .tool-args {
   color: var(--muted);
 }
-.tool-card.failed .tool-output {
+.tool-card.failed > .tool-body > .tool-output {
   color: var(--err);
 }
 .tool-diff .diff-line {
@@ -8877,6 +8877,12 @@ button.danger-text {
 .tool-diff .diff-line .code:hover {
   cursor: auto;
   background: transparent;
+}
+/* A step (src/components/ToolRow.tsx) indents its calls' cards. The failed
+   rules above are child-scoped so a failed step never paints its children. */
+.tool-step-body {
+  padding: 3px 0 2px 12px;
+  border-top: 1px solid var(--border-soft);
 }
 /* === end tool cards ====================================================== */
 /* Transcript turns off screen skip layout and paint; `auto` remembers each
