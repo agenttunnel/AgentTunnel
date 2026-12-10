@@ -4,33 +4,42 @@ import { homeInsights } from "../lib/home";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf } from "../lib/threads";
 import { MOD } from "../lib/navKeys";
 import { defaultNewThreadProject } from "./SuperView";
+import { ThreadAge } from "./ThreadClock";
 
 type HomeRowProps = { t: ThreadSummary; project?: string; onOpen: (t: ThreadSummary) => void };
 
 const HomeRow = memo(function HomeRow({ t, project, onOpen }: HomeRowProps) {
   const asks = t.pendingQuestions ?? 0;
   const running = t.runningAgents ?? 0;
+  const dot = running > 0 ? "running" : asks > 0 ? "asking" : "";
   return (
     <button type="button" className="home-row" onClick={() => onOpen(t)} title={t.firstPrompt || t.title}>
+      <span className={`row-dot ${dot}`} aria-hidden="true" />
       <span className="home-row-title">{t.title || "Untitled thread"}</span>
       {project && <span className="home-row-project">{project}</span>}
       {asks > 0 && <span className="super-state ask">? {asks}</span>}
       {running > 0 && <span className="super-state run">{running} running</span>}
+      <ThreadAge at={t.updatedAt} />
     </button>
   );
 });
 
-function Block({ title, rows, names, onOpen, empty }: {
+function Block({ title, rows, names, onOpen, empty, className = "" }: {
   title: string;
   rows: ThreadSummary[];
   names: Map<string, string>;
   onOpen: (t: ThreadSummary) => void;
+  /** Shown in a dashed box when there are no rows; empty string hides the block. */
   empty: string;
+  className?: string;
 }) {
   return (
-    <section className="home-block">
-      <h3 className="home-block-title">{title}</h3>
-      {rows.length === 0 && <p className="home-empty">{empty}</p>}
+    <section className={`home-card ${className}`}>
+      <h3 className="home-block-title">
+        {title}
+        {rows.length > 0 && <span className="home-block-count">{rows.length}</span>}
+      </h3>
+      {rows.length === 0 && empty && <p className="home-empty">{empty}</p>}
       {rows.map((t) => (
         <HomeRow key={t.id} t={t} project={names.get(placeOf(t) ?? "")} onOpen={onOpen} />
       ))}
@@ -112,22 +121,23 @@ export const HomePage = memo(function HomePage({
 
   return (
     <div className="home-page">
+      {/* Keyed on the count so each change replays a short tick. */}
       <div className="home-tiles">
         {[
           { n: insight.needsYou.length, label: "Need you", tone: "ask" },
-          { n: insight.running.length, label: "Running", tone: "run" },
+          { n: insight.running.length, label: "Running", tone: insight.running.length > 0 ? "run live" : "run" },
           { n: insight.unseen.length, label: "Finished, unseen", tone: "" },
           { n: insight.activeThisWeek, label: "Active this week", tone: "" },
         ].map((s) => (
           <button type="button" key={s.label} className={`home-tile ${s.tone}`} onClick={onShowThreads}>
-            <span className="home-tile-n">{s.n}</span>
+            <span key={s.n} className="home-tile-n">{s.n}</span>
             <span className="home-tile-label">{s.label}</span>
           </button>
         ))}
       </div>
 
       <form
-        className="super-new home-new"
+        className="home-bar"
         onSubmit={(e) => {
           e.preventDefault();
           if (newIn) onNewThread(newIn);
@@ -151,35 +161,40 @@ export const HomePage = memo(function HomePage({
       </form>
 
       <div className="home-grid">
+        <Block title="Running now" rows={insight.running.slice(0, 6)} names={names} onOpen={onOpenThread} empty="Nothing is running." />
         {insight.needsYou.length > 0 && (
-          <Block title="Needs you" rows={insight.needsYou.slice(0, 5)} names={names} onOpen={onOpenThread} empty="" />
+          <Block title="Needs you" rows={insight.needsYou.slice(0, 6)} names={names} onOpen={onOpenThread} empty="" />
         )}
-        <Block title="Running now" rows={insight.running.slice(0, 5)} names={names} onOpen={onOpenThread} empty="Nothing is running." />
         {insight.unseen.length > 0 && (
-          <Block title="Finished while you were away" rows={insight.unseen.slice(0, 5)} names={names} onOpen={onOpenThread} empty="" />
+          <Block title="Finished while you were away" rows={insight.unseen.slice(0, 6)} names={names} onOpen={onOpenThread} empty="" />
         )}
-        <Block title="Pick up where you left off" rows={insight.recent} names={names} onOpen={onOpenThread} empty="No finished threads yet." />
+        <Block
+          title="Pick up where you left off"
+          rows={insight.recent}
+          names={names}
+          onOpen={onOpenThread}
+          empty="No finished threads yet."
+        />
+        <section className="home-card home-card-insights">
+          <h3 className="home-block-title">Insights</h3>
+          {busiest && (
+            <p className="home-tip">
+              {names.get(busiest.place) ?? busiest.place} is your busiest place this week, with {busiest.threads}{" "}
+              thread{busiest.threads === 1 ? "" : "s"} touched.
+            </p>
+          )}
+          {tips.map((tip) => (
+            <p className="home-tip" key={tip.text}>
+              {tip.text}
+              {tip.action && (
+                <button type="button" className="home-tip-action" onClick={tip.action.run}>
+                  {tip.action.label}
+                </button>
+              )}
+            </p>
+          ))}
+        </section>
       </div>
-
-      <section className="home-block">
-        <h3 className="home-block-title">Insights</h3>
-        {busiest && (
-          <p className="home-tip">
-            {names.get(busiest.place) ?? busiest.place} is your busiest place this week, with {busiest.threads}{" "}
-            thread{busiest.threads === 1 ? "" : "s"} touched.
-          </p>
-        )}
-        {tips.map((tip) => (
-          <p className="home-tip" key={tip.text}>
-            {tip.text}
-            {tip.action && (
-              <button type="button" className="home-tip-action" onClick={tip.action.run}>
-                {tip.action.label}
-              </button>
-            )}
-          </p>
-        ))}
-      </section>
     </div>
   );
 });
