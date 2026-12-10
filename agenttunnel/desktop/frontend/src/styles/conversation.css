@@ -538,8 +538,103 @@
 .composer-limit.full {
   color: var(--warn);
 }
-.composer-hint {
+.composer-foot-end {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* Pasted text: a count button at the foot's right, and a tray opening above the box. */
+.paste-tray-btn {
+  padding: 2px 8px;
+  font: 11px/1.4 var(--mono);
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+}
+.paste-tray-btn:hover,
+.paste-tray-btn.open {
+  color: var(--text);
+  border-color: var(--accent-line);
+}
+.paste-tray {
+  position: absolute;
+  right: var(--composer-gutter);
+  bottom: calc(100% - 4px);
+  z-index: 5;
+  width: min(460px, 100%);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.paste-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 6px;
+  font: 11px/1 var(--mono);
+  color: var(--faint);
+}
+.paste-tray-close {
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+}
+.paste-tray-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.paste-item + .paste-item {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.paste-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font: 11px/1.4 var(--mono);
+  color: var(--faint);
+}
+.paste-item-id {
+  color: var(--dim);
+}
+.paste-item-removed {
+  color: var(--warn);
+}
+.paste-item-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+.paste-item-actions button {
+  padding: 1px 8px;
+  font-size: 11px;
+  color: var(--dim);
+  background: transparent;
+}
+.paste-item-text {
+  margin: 4px 0 0;
+  max-height: 4.5em;
+  overflow: hidden;
+  font: 12px/1.5 var(--mono);
+  color: var(--dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.composer-hint {
   font-size: 10.5px;
   color: var(--faint);
   white-space: nowrap;
