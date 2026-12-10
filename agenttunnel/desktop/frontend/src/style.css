@@ -2151,6 +2151,16 @@ body.is-resizing * {
   padding: 4px 7px;
   gap: 5px;
 }
+/* The model the solo agent runs on, shown beside its harness. */
+.composer-model {
+  color: var(--faint);
+  font: 11px/1 var(--mono);
+  padding: 4px 7px 4px 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .composer-harness .dd-pop {
   top: auto;
   bottom: calc(100% + 5px);
