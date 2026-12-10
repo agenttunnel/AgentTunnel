@@ -44,6 +44,7 @@ type Store struct {
 	disabledRoles map[contracts.RoleID]bool
 	experimental  bool
 	fluidUI       bool
+	workflows     bool
 	custom        map[contracts.Harness][]string
 	projects      []Project
 	staleAfterMin int
@@ -83,6 +84,7 @@ type fileConfig struct {
 	DisabledRoles     []string                  `json:"disabledRoles"`
 	ExperimentalRoles bool                      `json:"experimentalRoles"`
 	FluidUI           bool                      `json:"fluidUI,omitempty"`
+	Workflows         bool                      `json:"workflows,omitempty"`
 	CustomModels      map[string][]string       `json:"customModels"`
 	Projects          []Project                 `json:"projects"`
 	StaleAfterMinutes int                       `json:"staleAfterMinutes"`
@@ -189,6 +191,7 @@ func (s *Store) apply(fc fileConfig) {
 	}
 	s.experimental = fc.ExperimentalRoles
 	s.fluidUI = fc.FluidUI
+	s.workflows = fc.Workflows
 
 	s.custom = make(map[contracts.Harness][]string, len(fc.CustomModels))
 	for h, list := range fc.CustomModels {
@@ -467,6 +470,22 @@ func (s *Store) SetFluidUI(v bool) {
 	s.persistLocked()
 }
 
+// Workflows reports whether the experimental workflow builder is on. Only new
+// saves and runs are gated by it; a run already in flight keeps running.
+func (s *Store) Workflows() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.workflows
+}
+
+// SetWorkflows toggles the experimental workflow builder.
+func (s *Store) SetWorkflows(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.workflows = v
+	s.persistLocked()
+}
+
 // AddModel records a user-provided model for a harness, ignoring duplicates.
 func (s *Store) AddModel(h contracts.Harness, model string) {
 	model = strings.TrimSpace(model)
@@ -655,6 +674,7 @@ func (s *Store) snapshotLocked() fileConfig {
 		DisabledRoles:     make([]string, 0, len(s.disabledRoles)),
 		ExperimentalRoles: s.experimental,
 		FluidUI:           s.fluidUI,
+		Workflows:         s.workflows,
 		CustomModels:      make(map[string][]string, len(s.custom)),
 		Projects:          append([]Project(nil), s.projects...),
 		StaleAfterMinutes: s.staleAfterMin,

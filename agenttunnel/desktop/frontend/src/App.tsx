@@ -67,6 +67,8 @@ import {
 import { DraftEditor } from "./components/DraftEditor";
 import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
+import { WorkflowsPage, useWorkflowChoices } from "./components/WorkflowsPage";
+import { useWaitingRunCount } from "./components/WorkflowRunView";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
@@ -377,7 +379,7 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
+type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge" | "workflows";
 const HOME_LABEL: Record<HomePage, string> = {
   home: "Home",
   projects: "Projects",
@@ -388,6 +390,7 @@ const HOME_LABEL: Record<HomePage, string> = {
   deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
+  workflows: "Workflows",
 };
 
 type DiffLine = { old?: number; new?: number; kind: string; text: string };
@@ -437,6 +440,8 @@ export type SettingsView = {
   experimentalRoles: boolean;
   /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
   fluidUI?: boolean;
+  /** Experimental: the workflow builder shows, and workflows can be saved and run. */
+  workflows?: boolean;
   roles: RoleConfigView[];
   /** Master orchestrator override; empty fields inherit the Orchestrator role. */
   lead?: LeadRuntimeView;
@@ -459,7 +464,7 @@ export type DependencyView = {
  * beside Chat and Review. See `tab`.) */
 const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
 /** Environment-level pages, left of the open projects in the tab strip. */
-const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode }[] = [
+const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode; experimental?: boolean }[] = [
   {
     page: "home",
     label: "Home",
@@ -537,6 +542,20 @@ const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode
     label: "Stats",
     title: "Harness stats across all projects",
     icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
+  },
+  {
+    page: "workflows",
+    label: "Workflows",
+    title: "Experimental: draw a workflow once and run it on any task",
+    experimental: true,
+    icon: (
+      <>
+        <rect x="3" y="3" width="6" height="5" rx="1" />
+        <rect x="15" y="16" width="6" height="5" rx="1" />
+        <rect x="15" y="3" width="6" height="5" rx="1" />
+        <path d="M9 5.5h6M18 8v8M9 5.5 15 18.5" />
+      </>
+    ),
   },
   {
     page: "knowledge",
@@ -1081,6 +1100,10 @@ export default function App() {
   const [openProjectIds, setOpenProjectIds] = useState<string[]>(loadOpenProjects);
   // Which top-level page shows when no project is open.
   const [homePage, setHomePage] = useState<HomePage>("home");
+  // Turning the experimental setting off while its page is open falls back to Home.
+  useEffect(() => {
+    if (settings && !settings.workflows && homePage === "workflows") setHomePage("home");
+  }, [settings, homePage]);
   const lastThreadByProject = useRef<Record<string, string | null>>({});
 
   // Thread context-menu flow: the menu itself, plus the three dialogs it can
@@ -3082,6 +3105,36 @@ export default function App() {
     setRecall(null);
     // A registered "/name" runs its command. Commands never start or steer a
     // turn; an unknown "/word" is sent as ordinary text.
+    // A picked workflow runs the message as its task, in this thread's project.
+    if (settings?.workflows && workflowPick) {
+      // workflow.run takes text only, so attachments would stay in the composer
+      // and never reach the run. Refuse the send rather than drop them.
+      if ((attachments[draftKey] ?? []).length > 0 || (draftImages[draftKey] ?? []).length > 0) {
+        setError("A workflow run takes text only. Remove the attachments, or send without the workflow.", threadId);
+        return;
+      }
+      try {
+        const run = await rpc.call<{ id: string }>("workflow.run", {
+          workflowId: workflowPick,
+          projectId: projectId ?? "",
+          general: !projectId,
+          task: text,
+          inputs: {},
+        });
+        setInput("");
+        setPastes((prev) => {
+          const rest = { ...prev };
+          delete rest[draftKey];
+          return rest;
+        });
+        setWorkflowPick("");
+        setOpenRunId(run.id);
+        showHome("workflows");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e), threadId);
+      }
+      return;
+    }
     const slash = parseSlash(text);
     const slashCmd = slash && slashCommands().find((c) => c.name === slash.name);
     if (slash && slashCmd) {
@@ -4115,10 +4168,16 @@ export default function App() {
   // click and never loses what the other project was doing.
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
   const homeTabOn = (page: HomePage) => projectId === null && homePage === page;
+  const workflowWaiting = useWaitingRunCount(rpcRef.current, !!settings?.workflows);
+  // The composer can run its message as a saved workflow; the list refreshes as threads change.
+  const workflowOptions = useWorkflowChoices(rpcRef.current, !!settings?.workflows, activeId);
+  const [workflowPick, setWorkflowPick] = useState("");
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const pickWorkflow = useCallback((id: string) => setWorkflowPick(id), []);
   const projectTabs = (
     <div className="project-tabs">
       <div className="env-switch" role="tablist" aria-label="Environment">
-        {ENV_PAGES.map((pg) => {
+        {ENV_PAGES.filter((pg) => !pg.experimental || !!settings?.workflows).map((pg) => {
           const on = homeTabOn(pg.page);
           const open = () => showHome(pg.page);
           return (
@@ -4146,6 +4205,11 @@ export default function App() {
               {pg.page === "worktrees" && pruneReadyCount > 0 && (
                 <span className="pt-count ok" title={`${pruneReadyCount} ready to prune`}>
                   {pruneReadyCount}
+                </span>
+              )}
+              {pg.page === "workflows" && workflowWaiting > 0 && (
+                <span className="pt-count" title={`${workflowWaiting} workflow run${workflowWaiting === 1 ? "" : "s"} waiting for you`}>
+                  {workflowWaiting}
                 </span>
               )}
             </div>
@@ -4769,6 +4833,36 @@ export default function App() {
             </div>
           </div>
           <StatsPage rpc={rpcRef.current} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // The workflow builder is experimental: its page exists only while the setting is on.
+  if (!projectId && homePage === "workflows" && settings?.workflows) {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Workflows</h2>
+              <p className="screen-sub">Experimental: draw the steps once, then run them on any task</p>
+            </div>
+          </div>
+          <WorkflowsPage
+            rpc={rpcRef.current}
+            projects={projects}
+            openRunId={openRunId}
+            onOpenThread={(threadId) => {
+              const found = threads.find((x) => x.id === threadId);
+              const project = found ? placeOf(found) : undefined;
+              if (project) openWorktreeThread(project, threadId);
+            }}
+          />
         </div>
         {overlays}
       </div>
@@ -5634,6 +5728,9 @@ export default function App() {
 
             <Composer
               activeId={activeId}
+              workflowOptions={settings?.workflows ? workflowOptions : []}
+              workflowPick={settings?.workflows ? workflowPick : ""}
+              onPickWorkflow={pickWorkflow}
               draftKey={draftKey}
               agentMode={running.length > 0 || busy}
               stoppable={running.length > 0 || busy || shellThread === activeId}

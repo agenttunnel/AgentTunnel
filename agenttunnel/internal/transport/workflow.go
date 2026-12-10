@@ -1,0 +1,628 @@
+package transport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/domain"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
+)
+
+// The workflow runner carries out the actions the workflow state machine asks
+// for. Each stage is an ordinary thread, opened through the pipeline helpers,
+// so worktrees, the pipeline bar and knowledge cards keep working.
+//
+// A runner pass is level-triggered: every wake re-reads each running node's
+// thread and decides from the state. A missed event therefore costs latency,
+// never a stuck run. Events only wake the worker; the engine subscription
+// never waits on it, so a dispatch from the worker cannot block the stream.
+
+// workflowRunner owns the in-memory copy of every active run. mu serializes
+// every change to a run, whether the worker or an RPC makes it.
+type workflowRunner struct {
+	mu   sync.Mutex
+	runs map[string]*workflow.Run
+	wake chan struct{}
+}
+
+// SetWorkflowNotifier installs the callback the daemon uses to tell clients a
+// run changed. The argument is the run id.
+func (d *Dispatcher) SetWorkflowNotifier(fn func(runID string)) {
+	d.workflowNotifier = fn
+}
+
+// StartWorkflows subscribes the runner to the engine, loads every active run
+// and drives it forward. It returns a function that stops the runner and waits
+// for it to finish. Nothing runs when the daemon has no workflow store.
+func (d *Dispatcher) StartWorkflows(ctx context.Context) func() {
+	if d.workflows == nil || d.engine == nil {
+		return func() {}
+	}
+	events, unsub := d.engine.SubscribeAll()
+	loopCtx, cancel := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
+	d.wf.wake = wake
+	d.wfLoad()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case ev := <-events:
+				if wfEventWakes(ev) {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-wake:
+				d.wfScan(loopCtx)
+			}
+		}
+	}()
+	// The boot scan recovers runs whose nodes finished while the daemon was down.
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	return func() {
+		cancel()
+		unsub()
+		wg.Wait()
+	}
+}
+
+// wfEventWakes reports whether an event may have finished a stage: an agent
+// reached a terminal status, or a thread was deleted (a deleted stage fails).
+func wfEventWakes(ev contracts.Event) bool {
+	switch p := ev.Payload.(type) {
+	case contracts.AgentStatusChanged:
+		return p.Status.Terminal()
+	case contracts.MessageSent:
+		// A reply is recorded after its agent turns terminal; this is the wake that follows it.
+		return true
+	case contracts.ThreadDeleted:
+		return true
+	}
+	return false
+}
+
+// wfReplied reports whether a finished turn's reply is in the transcript, or
+// whether there is none to wait for: an agent that failed or was cancelled. The
+// orchestrator marks its agent succeeded before it posts the reply, so a settle
+// that reads the turn in between would take an empty result.
+func wfReplied(st *domain.ThreadState) bool {
+	for _, a := range st.Agents {
+		if a.Status != contracts.AgentSucceeded {
+			return true
+		}
+	}
+	for _, m := range finalTurnMessages(st) {
+		if m.Author != "user" {
+			return true
+		}
+	}
+	return false
+}
+
+// wfLoad reads every active run from the store into memory.
+func (d *Dispatcher) wfLoad() {
+	runs, err := d.workflows.Runs()
+	if err != nil {
+		d.auditLog("workflow.load.failed", map[string]any{"error": err.Error()})
+		return
+	}
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	if d.wf.runs == nil {
+		d.wf.runs = map[string]*workflow.Run{}
+	}
+	for _, r := range runs {
+		if r.Status == workflow.RunActive {
+			d.wf.runs[r.ID] = r
+		}
+	}
+}
+
+// wfScan advances every active run once.
+func (d *Dispatcher) wfScan(ctx context.Context) {
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	for _, r := range d.wf.runs {
+		d.wfSettle(ctx, r)
+	}
+}
+
+// wfSettle checks each running node's thread. A node whose turn has ended is
+// handed its outcome; the actions that follow run before the next node is
+// looked at, so a node the machine just restarted is never read as finished.
+// The pass repeats while it changes anything.
+func (d *Dispatcher) wfSettle(ctx context.Context, r *workflow.Run) {
+	changed := true
+	for changed && r.Status == workflow.RunActive {
+		changed = false
+		for _, n := range r.Def.Nodes {
+			nr := r.Nodes[n.ID]
+			if nr == nil || nr.Status != workflow.StatusRunning || nr.ThreadID == "" {
+				continue
+			}
+			st, err := d.engine.State(ctx, contracts.ThreadID(nr.ThreadID))
+			if err != nil {
+				continue
+			}
+			var out workflow.Outcome
+			switch {
+			case !st.Exists:
+				out = workflow.Outcome{Failed: true}
+			case st.Turn < nr.Turn || !scheduleDepFinished(st) || !wfReplied(st):
+				continue
+			default:
+				out = nodeOutcome(st)
+			}
+			before := nr.Status
+			d.wfDrain(ctx, r, workflow.StageDone(r, n.ID, out))
+			if nr.Status != before {
+				changed = true
+			}
+		}
+	}
+	d.wfPersist(r)
+}
+
+// wfDrain carries out actions in order. A start that cannot be sent fails its
+// node, and the failure is itself an outcome the machine handles.
+func (d *Dispatcher) wfDrain(ctx context.Context, r *workflow.Run, acts []workflow.Action) {
+	queue := acts
+	for len(queue) > 0 {
+		a := queue[0]
+		queue = queue[1:]
+		if a.Kind != workflow.ActStart && a.Kind != workflow.ActRevise {
+			continue
+		}
+		if err := d.wfStart(ctx, r, a.Node, a.Feedback); err != nil {
+			d.auditLog("workflow.node.failed", map[string]any{"runId": r.ID, "node": a.Node, "error": err.Error()})
+			queue = append(queue, workflow.StageDone(r, a.Node, workflow.Outcome{Failed: true})...)
+			r.Nodes[a.Node].Note = err.Error()
+		}
+	}
+}
+
+// wfPersist saves a run after a change, drops it from memory once it ends,
+// and tells the clients.
+func (d *Dispatcher) wfPersist(r *workflow.Run) {
+	if err := d.workflows.SaveRun(r); err != nil {
+		d.auditLog("workflow.save.failed", map[string]any{"runId": r.ID, "error": err.Error()})
+	}
+	if r.Status != workflow.RunActive {
+		delete(d.wf.runs, r.ID)
+	}
+	if d.workflowNotifier != nil {
+		d.workflowNotifier(r.ID)
+	}
+}
+
+// wfStart runs a node's turn. The first visit opens the node's thread; later
+// visits send a turn to it. Feedback is the findings a later stage sent back.
+func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedback string) error {
+	n := r.NodeDef(nodeID)
+	nr := r.Nodes[nodeID]
+	if n == nil || nr == nil {
+		return fmt.Errorf("node %q is not in this run", nodeID)
+	}
+	if nr.ThreadID == "" {
+		id, err := d.wfOpenThread(ctx, r, n)
+		if err != nil {
+			return err
+		}
+		nr.ThreadID = string(id)
+		d.wfFetchSources(ctx, r, n.ID, id)
+		text, err := d.workflowTurn(ctx, r, n, feedback)
+		if err != nil {
+			return err
+		}
+		if _, err := d.pipelineSend(ctx, id, text, true); err != nil {
+			return err
+		}
+		nr.Turn = 1
+		return nil
+	}
+	id := contracts.ThreadID(nr.ThreadID)
+	st, err := d.engine.State(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !st.Exists {
+		return fmt.Errorf("the thread for %q was deleted", n.Label)
+	}
+	text, err := d.workflowTurn(ctx, r, n, feedback)
+	if err != nil {
+		return err
+	}
+	prev := st.Turn
+	out, err := d.pipelineSend(ctx, id, text, false)
+	if err != nil {
+		return err
+	}
+	if steered, _ := out.(map[string]any)["steered"].(bool); steered {
+		// A steer joins the turn already running, which is the one to wait on.
+		nr.Turn = prev
+	} else {
+		nr.Turn = prev + 1
+	}
+	return nil
+}
+
+// wfOpenThread creates a node's thread. A node downstream of a stage stacks on
+// the stage's thread; one fed by the prompt alone starts a fresh thread in the
+// run's project.
+func (d *Dispatcher) wfOpenThread(ctx context.Context, r *workflow.Run, n *workflow.Node) (contracts.ThreadID, error) {
+	from, err := d.wfUpstream(ctx, r, n.ID)
+	if err != nil {
+		return "", err
+	}
+	if n.Kind == workflow.KindReview && from == nil {
+		return "", errors.New("a review needs a stage before it to review")
+	}
+	title := wfTitle(r, n)
+	var id contracts.ThreadID
+	switch n.Kind {
+	case workflow.KindReview:
+		// Reviewing a build reads its checkout as a PR interview, the way a
+		// pipeline review does. Reviewing text (a design or a plan) is a plain
+		// solo turn over the upstream's reply.
+		codeReview := from.Mode() == contracts.ModeImplement
+		if codeReview {
+			if err := d.ensureWorktree(ctx, from.ID, ""); err != nil {
+				return "", err
+			}
+			if from, err = d.engine.State(ctx, from.ID); err != nil {
+				return "", err
+			}
+		}
+		rt, err := d.wfReviewRuntime(from, n)
+		if err != nil {
+			return "", err
+		}
+		if id, err = d.wfCreate(ctx, r, from, title, codeReview); err != nil {
+			return "", err
+		}
+		cmds := []contracts.Command{
+			{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}},
+		}
+		if codeReview {
+			cmds = append(cmds, contracts.Command{Type: contracts.CmdInterviewSet, Interview: wfBool(true)})
+		}
+		return id, d.wfDispatchAll(ctx, id, cmds...)
+
+	case workflow.KindDesign:
+		rt, err := d.wfRuntime(n, contracts.RoleDesigner)
+		if err != nil {
+			return "", err
+		}
+		if id, err = d.wfCreate(ctx, r, from, title, false); err != nil {
+			return "", err
+		}
+		return id, d.wfDispatchAll(ctx, id,
+			contracts.Command{Type: contracts.CmdDesignRuntimeSet, DesignRuntime: &contracts.DesignRuntimeSet{Runtime: rt}})
+
+	case workflow.KindPlan:
+		panel := n.Runtimes
+		if len(panel) == 0 {
+			rt, err := d.wfRuntime(n, contracts.RolePlanner)
+			if err != nil {
+				return "", err
+			}
+			panel = []contracts.LeadRuntime{rt}
+		}
+		if id, err = d.wfCreate(ctx, r, from, title, false); err != nil {
+			return "", err
+		}
+		return id, d.wfDispatchAll(ctx, id,
+			contracts.Command{Type: contracts.CmdPlanRuntimeSet, PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: panel}})
+
+	case workflow.KindCompare:
+		if from == nil {
+			return "", errors.New("a compare has no candidate to start from")
+		}
+		if n.Mode == workflow.ModeMerge {
+			// A merge is a build stacked on the first candidate: it brings the
+			// others into its own branch.
+			if id, err = d.wfCreate(ctx, r, from, title, false); err != nil {
+				return "", err
+			}
+			if rt, err := d.wfRuntime(n, contracts.RoleExecutor); err == nil {
+				return id, d.wfDispatchAll(ctx, id,
+					contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}})
+			}
+			return id, nil
+		}
+		// A pick reads the first candidate's checkout as an interview, the way a
+		// build review does, and names the others in its turn to read them too.
+		if err := d.ensureWorktree(ctx, from.ID, ""); err != nil {
+			return "", err
+		}
+		if from, err = d.engine.State(ctx, from.ID); err != nil {
+			return "", err
+		}
+		rt, err := d.wfReviewRuntime(from, n)
+		if err != nil {
+			return "", err
+		}
+		if id, err = d.wfCreate(ctx, r, from, title, true); err != nil {
+			return "", err
+		}
+		return id, d.wfDispatchAll(ctx, id,
+			contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}},
+			contracts.Command{Type: contracts.CmdInterviewSet, Interview: wfBool(true)})
+
+	case workflow.KindImplement:
+		if id, err = d.wfCreate(ctx, r, from, title, false); err != nil {
+			return "", err
+		}
+		if n.Team {
+			if len(n.Runtimes) == 0 {
+				return "", errors.New("a team implement needs at least one lead harness")
+			}
+			var cmds []contracts.Command
+			for i, rt := range n.Runtimes {
+				cmds = append(cmds, contracts.Command{Type: contracts.CmdLeadRuntimeSet,
+					LeadRuntime: &contracts.LeadRuntimeSet{Index: i, Runtime: rt}})
+			}
+			return id, d.wfDispatchAll(ctx, id, cmds...)
+		}
+		// A solo build with no harness of its own takes the executor role's;
+		// with neither, the thread runs as an orchestrator team, as any thread does.
+		if rt, err := d.wfRuntime(n, contracts.RoleExecutor); err == nil {
+			return id, d.wfDispatchAll(ctx, id,
+				contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}})
+		}
+		return id, nil
+	}
+	return "", fmt.Errorf("a %s node cannot open a thread", n.Kind)
+}
+
+// wfFetchSources brings the url and repo sources feeding a node into the
+// thread's own folder, before its first turn. A source that cannot be fetched
+// stays a link in the turn, so a failed fetch never stops the run.
+func (d *Dispatcher) wfFetchSources(ctx context.Context, r *workflow.Run, nodeID string, id contracts.ThreadID) {
+	var srcs []*workflow.Source
+	for _, e := range r.Def.Edges {
+		if e.Revise || e.To != nodeID {
+			continue
+		}
+		if c := r.NodeDef(e.From); c != nil && c.Kind == workflow.KindContext && c.Source != nil &&
+			(c.Source.Type == "url" || c.Source.Type == "repo") {
+			srcs = append(srcs, c.Source)
+		}
+	}
+	if len(srcs) == 0 {
+		return
+	}
+	if err := d.ensureWorktree(ctx, id, ""); err != nil {
+		return
+	}
+	st, err := d.engine.State(ctx, id)
+	if err != nil || !st.Exists {
+		return
+	}
+	dir := wfSourcesDir(d.stateWorkdir(st), id)
+	if dir == "" {
+		return
+	}
+	for _, src := range srcs {
+		switch src.Type {
+		case "url":
+			_, _ = d.fetch.URL(ctx, src.Ref, dir)
+		case "repo":
+			_, _ = d.fetch.Repo(ctx, src.Ref, dir)
+		}
+	}
+}
+
+// wfRuntime is the harness a node runs on: its first own runtime, else the
+// role's configured harness. A node with neither cannot start.
+func (d *Dispatcher) wfRuntime(n *workflow.Node, role contracts.RoleID) (contracts.LeadRuntime, error) {
+	if len(n.Runtimes) > 0 {
+		return n.Runtimes[0], nil
+	}
+	if d.settings != nil {
+		if cfg, ok := d.settings.RoleConfig(role); ok && cfg.Harness != "" {
+			return contracts.LeadRuntime{Harness: cfg.Harness, Model: cfg.Model, Variant: cfg.Variant}, nil
+		}
+	}
+	return contracts.LeadRuntime{}, fmt.Errorf("%s has no harness; pick one for it", n.Label)
+}
+
+// wfReviewRuntime is the reviewer a review node runs on: the node's own harness,
+// else the pipeline's choice for a build.
+func (d *Dispatcher) wfReviewRuntime(from *domain.ThreadState, n *workflow.Node) (contracts.LeadRuntime, error) {
+	if len(n.Runtimes) > 0 {
+		return n.Runtimes[0], nil
+	}
+	return d.reviewRuntime(from, pipelineParams{})
+}
+
+// wfCreate dispatches the thread a node opens: stacked on from when there is a
+// stage before it, a plain project thread otherwise. Only a solo review shares
+// its upstream's checkout, the way a pipeline review does.
+func (d *Dispatcher) wfCreate(ctx context.Context, r *workflow.Run, from *domain.ThreadState, title string, sharesCheckout bool) (contracts.ThreadID, error) {
+	if from == nil {
+		id := d.newThreadID()
+		err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: id,
+			Title: title, ProjectID: r.ProjectID, General: r.General, Owner: contracts.ThreadOwnerUser,
+		})
+		return id, err
+	}
+	child := d.newThreadID()
+	create := contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
+		Title: title, ProjectID: from.ProjectID, General: from.General, PipelineFrom: from.ID,
+		Owner: contracts.ThreadOwnerUser,
+	}
+	if sharesCheckout {
+		create.Worktree = inheritWorktree(from.Worktree)
+	}
+	return child, d.engine.Dispatch(ctx, create)
+}
+
+// wfDispatchAll applies a node's mode commands to its new thread.
+func (d *Dispatcher) wfDispatchAll(ctx context.Context, id contracts.ThreadID, cmds ...contracts.Command) error {
+	for _, cmd := range cmds {
+		cmd.ID = d.nextID()
+		cmd.ThreadID = id
+		if err := d.engine.Dispatch(ctx, cmd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wfUpstream is the thread a node's first taken stage input runs on, or nil
+// when the prompt alone feeds it. A compare hands on its winner's thread.
+func (d *Dispatcher) wfUpstream(ctx context.Context, r *workflow.Run, id string) (*domain.ThreadState, error) {
+	for _, up := range r.Taken(id) {
+		tid := d.wfThreadOf(r, up)
+		if tid == "" {
+			continue
+		}
+		return d.engine.State(ctx, contracts.ThreadID(tid))
+	}
+	return nil, nil
+}
+
+// wfThreadOf resolves the thread that carries a node's work: its own thread,
+// a compare's winner, or the stage a human gate passed through.
+func (d *Dispatcher) wfThreadOf(r *workflow.Run, id string) string {
+	n := r.NodeDef(id)
+	nr := r.Nodes[id]
+	if n == nil || nr == nil {
+		return ""
+	}
+	switch n.Kind {
+	case workflow.KindCompare:
+		if w := r.NodeByKey(nr.Winner); w != nil && w.ID != id {
+			return d.wfThreadOf(r, w.ID)
+		}
+	case workflow.KindHuman:
+		for _, up := range r.Taken(id) {
+			if t := d.wfThreadOf(r, up); t != "" {
+				return t
+			}
+		}
+		return ""
+	}
+	return nr.ThreadID
+}
+
+// nodeOutcome reads a finished stage: its final reply, and whether an agent in
+// that turn failed.
+func nodeOutcome(st *domain.ThreadState) workflow.Outcome {
+	var texts []string
+	for _, m := range finalTurnMessages(st) {
+		if m.Author != "user" && strings.TrimSpace(m.Text) != "" {
+			texts = append(texts, m.Text)
+		}
+	}
+	failed := false
+	for _, a := range st.Agents {
+		if a.Status == contracts.AgentFailed {
+			failed = true
+		}
+	}
+	report := strings.Join(texts, "\n\n")
+	return workflow.Outcome{Failed: failed, Report: report, Vars: workflow.ParseVars(report), Winner: workflow.ParseWinner(report)}
+}
+
+// wfTitle names a node's thread after its label, or the task when unlabeled.
+func wfTitle(r *workflow.Run, n *workflow.Node) string {
+	prefix := map[workflow.Kind]string{
+		workflow.KindDesign: "Design: ", workflow.KindPlan: "Plan: ", workflow.KindImplement: "Build: ",
+		workflow.KindReview: "Review: ", workflow.KindCompare: "Compare: ",
+	}[n.Kind]
+	label := strings.TrimSpace(n.Label)
+	if label == "" {
+		label = clipText(r.Task, 60)
+	}
+	return prefix + label
+}
+
+// WorkflowBegin starts a run of def and drives it until it needs a human or
+// finishes. The run is saved before its first turn starts.
+func (d *Dispatcher) WorkflowBegin(ctx context.Context, def workflow.Workflow, projectID string, general bool, task string, inputs map[string]string) (*workflow.Run, error) {
+	if d.workflows == nil {
+		return nil, errors.New("workflows are unavailable")
+	}
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	r, err := workflow.NewRun(def, "", projectID, general, task, inputs, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := d.workflows.SaveRun(r); err != nil {
+		return nil, err
+	}
+	if d.wf.runs == nil {
+		d.wf.runs = map[string]*workflow.Run{}
+	}
+	d.wf.runs[r.ID] = r
+	d.wfDrain(ctx, r, workflow.Start(r))
+	d.wfPersist(r)
+	return wfCopy(r), nil
+}
+
+// WorkflowDecide applies a human's answer to a paused node and drives the run on.
+func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, dec workflow.Decision) (*workflow.Run, error) {
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	r, err := d.wfRunOf(runID)
+	if err != nil {
+		return nil, err
+	}
+	acts, err := workflow.Decide(r, nodeID, dec)
+	if err != nil {
+		return nil, err
+	}
+	d.wfDrain(ctx, r, acts)
+	d.wfPersist(r)
+	return wfCopy(r), nil
+}
+
+// wfRunOf returns a run the runner holds in memory, or loads it from the store.
+// The caller holds wf.mu.
+func (d *Dispatcher) wfRunOf(id string) (*workflow.Run, error) {
+	if r := d.wf.runs[id]; r != nil {
+		return r, nil
+	}
+	r, err := d.workflows.GetRun(id)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status == workflow.RunActive {
+		if d.wf.runs == nil {
+			d.wf.runs = map[string]*workflow.Run{}
+		}
+		d.wf.runs[id] = r
+	}
+	return r, nil
+}
+
+func wfBool(v bool) *bool { return &v }

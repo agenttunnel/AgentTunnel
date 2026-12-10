@@ -84,6 +84,11 @@ export type ComposerProps = {
   teamLabel: string;
   /** Memoized by App, like the callbacks below. */
   harnessOptions: DropdownOption[];
+  /** Saved workflows the message can run as; empty while the experiment is off. */
+  workflowOptions: DropdownOption[];
+  /** The workflow the next message runs as, or "". */
+  workflowPick: string;
+  onPickWorkflow: (id: string) => void;
   onSwitchHarness: (harness: string) => void;
   // The callbacks below must be stable: the composer is memoized so streamed
   // thread updates do not re-render it.
@@ -127,6 +132,9 @@ export const Composer = memo(function Composer({
   onToggleModels,
   soloHarness,
   teamLabel,
+  workflowOptions,
+  workflowPick,
+  onPickWorkflow,
   harnessOptions,
   onSwitchHarness,
   onSend: send,
@@ -668,6 +676,16 @@ export const Composer = memo(function Composer({
           </svg>
           Model config
         </button>
+        {workflowOptions.length > 0 && (
+          <div className="composer-harness" title="Run the message as a saved workflow's task">
+            <Dropdown
+              value={workflowPick}
+              placeholder="Run as workflow"
+              options={[{ value: "", label: "No workflow" }, ...workflowOptions]}
+              onChange={onPickWorkflow}
+            />
+          </div>
+        )}
         {(soloHarness || teamLabel) && (
           <div
             className="composer-harness"
