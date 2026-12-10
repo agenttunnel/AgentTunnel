@@ -1,8 +1,8 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ImageRef } from "../lib/rpc";
-import { LIVE_LIMIT, liveLogStore, type LiveLine, type ReplySource } from "../lib/liveLog";
-import { parseToolDiff } from "../lib/toolCalls";
+import { liveLogStore, type ReplySource } from "../lib/liveLog";
 import { parseShellMessage } from "../lib/shellMessage";
+import { turnChanges } from "../lib/turnChanges";
 import { Markdown } from "./Markdown";
 import { PathText } from "./PathText";
 import { StreamingReply } from "./LiveLog";
@@ -203,6 +203,7 @@ export const MessageBlock = memo(function MessageBlock({
   hasNext,
   checkpointId,
   rewindLocked = false,
+  changesLocked = false,
 }: {
   m: Message;
   hasPrev: boolean;
@@ -211,6 +212,8 @@ export const MessageBlock = memo(function MessageBlock({
   checkpointId?: string;
   /** A turn is running on the thread, so rewinding is not offered. */
   rewindLocked?: boolean;
+  /** The turn is still running, so its snapshot is not ready to show. */
+  changesLocked?: boolean;
 }) {
   const actions = useContext(MessageActionsContext);
   const imageConn = useContext(MessageImageContext);
@@ -288,8 +291,13 @@ export const MessageBlock = memo(function MessageBlock({
             <button
               type="button"
               className="msg-icon-btn"
+              disabled={changesLocked}
               onClick={() => actions?.openChanges(checkpointId)}
-              title="Changes — the files this turn changed"
+              title={
+                changesLocked
+                  ? "Changes are available when this turn finishes"
+                  : "Changes — the files this turn changed"
+              }
               aria-label="Changes this turn"
             >
               <FileIcon />
@@ -377,6 +385,8 @@ export const TurnBlock = memo(function TurnBlock({
   outcome,
   checkpointId,
   rewindLocked,
+  changesLocked,
+  rewoundAt,
 }: {
   turn: Message[];
   index: Map<string, number>;
@@ -391,13 +401,16 @@ export const TurnBlock = memo(function TurnBlock({
   /** This turn's checkpoint id, when the daemon has one for its prompt. */
   checkpointId?: string;
   rewindLocked?: boolean;
+  changesLocked?: boolean;
+  /** The prompt a rewind removed: the live log still holds its edits. */
+  rewoundAt?: string;
 }) {
   const position = (m: Message) => {
     const i = index.get(m.id) ?? 0;
     return { hasPrev: i > 0, hasNext: i < total - 1 };
   };
   const [expanded, setExpanded] = useState(true);
-  const summary = changes && turn[0].author === "user" ? <TurnChanges since={turn[0].at} /> : null;
+  const summary = changes && turn[0].author === "user" ? <TurnChanges since={turn[0].at} rewoundAt={rewoundAt} /> : null;
   // An opening block with no prompt (transcript that starts mid-run) has
   // nothing to toggle: it renders flat.
   if (turn[0].author !== "user") {
@@ -418,6 +431,7 @@ export const TurnBlock = memo(function TurnBlock({
         {...position(turn[0])}
         checkpointId={checkpointId}
         rewindLocked={rewindLocked}
+        changesLocked={changesLocked}
       />
       {response.length > 0 &&
         (expanded ? (
@@ -453,39 +467,11 @@ export const TurnBlock = memo(function TurnBlock({
   );
 });
 
-type FileChange = { path: string; add: number; del: number };
-
-/** Files the turn's edit tool calls touched, with their +/- counts, from the
- * live log. Null when the log no longer reaches back to the turn's start, so a
- * trimmed log never shows a partial list as the whole turn. */
-export function turnChanges(lines: LiveLine[], since: string): FileChange[] | null {
-  const start = Date.parse(since);
-  if (Number.isNaN(start)) return null;
-  const first = lines[0];
-  const firstAt = first?.at ? Date.parse(first.at) : first?.startedAt;
-  if (lines.length >= LIVE_LIMIT && firstAt !== undefined && firstAt > start) return null;
-  const byPath = new Map<string, FileChange>();
-  for (const l of lines) {
-    const t = l.tool;
-    if (!t?.diff || t.status === "failed") continue;
-    const at = l.at ? Date.parse(l.at) : l.startedAt;
-    if (at === undefined || at < start) continue;
-    const path = t.path || t.name || "file";
-    const entry = byPath.get(path) ?? { path, add: 0, del: 0 };
-    for (const d of parseToolDiff(t.diff)) {
-      if (d.kind === "add") entry.add++;
-      else if (d.kind === "delete") entry.del++;
-    }
-    byPath.set(path, entry);
-  }
-  return [...byPath.values()];
-}
-
 /** "Changes this turn": one compact row per touched file, linking to Review.
  * Rendered for a finished turn only, so streamed chunks never reach it. */
-function TurnChanges({ since }: { since: string }) {
+function TurnChanges({ since, rewoundAt }: { since: string; rewoundAt?: string }) {
   const lines = useSyncExternalStore(liveLogStore.subscribe, () => liveLogStore.get().lines);
-  const changes = useMemo(() => turnChanges(lines, since), [lines, since]);
+  const changes = useMemo(() => turnChanges(lines, since, rewoundAt), [lines, since, rewoundAt]);
   const actions = useContext(MessageActionsContext);
   if (!changes || changes.length === 0) return null;
   const add = changes.reduce((n, c) => n + c.add, 0);

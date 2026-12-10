@@ -40,3 +40,35 @@ export function rewindNotice(res: RewindResult): string {
     : `${count} ${count === 1 ? "file" : "files"} restored.`;
   return `${turn} ${files} Files from before the rewind are kept at ${res.safetyRef}.`;
 }
+
+/** The composer text after a rewind: the restored prompt first, then whatever
+ * the user had typed, after a blank line. Nothing typed is ever dropped. */
+export function mergeRestoredText(restored: string, typed: string): string {
+  if (!typed.trim()) return restored;
+  if (!restored) return typed;
+  return `${restored}\n\n${typed}`;
+}
+
+/** The composer images after a rewind: restored images first, then the draft's
+ * own. An image already attached (same daemon ref) is not added twice, and the
+ * list stops at `limit`. `dropped` lists what did not fit, so the caller can
+ * release its preview URL. */
+export function mergeRestoredImages<T extends { ref?: { id: string } }>(
+  restored: T[],
+  typed: T[],
+  limit: number,
+): { kept: T[]; dropped: T[] } {
+  const kept: T[] = [];
+  const dropped: T[] = [];
+  const seen = new Set<string>();
+  for (const img of [...restored, ...typed]) {
+    const id = img.ref?.id;
+    if ((id !== undefined && seen.has(id)) || kept.length >= limit) {
+      dropped.push(img);
+      continue;
+    }
+    if (id !== undefined) seen.add(id);
+    kept.push(img);
+  }
+  return { kept, dropped };
+}

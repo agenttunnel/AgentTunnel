@@ -60,13 +60,18 @@ const NO_THREADS = new Map<string, ReviewThreadLike[]>();
 const NO_PEOPLE = { agents: null, roleNames: {} };
 const noop = () => undefined;
 
-/** One turn's diff, read-only. `load` runs on open and on Refresh; a null
- * result means the thread changed under it, so the sheet shows nothing. */
+/** One turn's diff, read-only. `load` runs on open, on Refresh and on Retry; a
+ * null result means the thread changed under it, so the sheet shows nothing.
+ * Every prop is stable, so an open sheet does not re-render on each stream event. */
 export const TurnChangesDialog = memo(function TurnChangesDialog({
+  threadId,
+  checkpointId,
   load,
   onClose,
 }: {
-  load: () => Promise<DiffLike | null>;
+  threadId: string;
+  checkpointId: string;
+  load: (threadId: string, checkpointId: string) => Promise<DiffLike | null>;
   onClose: () => void;
 }) {
   const latestLoad = useLatestCallback(load);
@@ -79,7 +84,7 @@ export const TurnChangesDialog = memo(function TurnChangesDialog({
     let stale = false;
     setLoading(true);
     setError(null);
-    latestLoad()
+    latestLoad(threadId, checkpointId)
       .then((next) => {
         if (!stale && next) setDiff(next);
       })
@@ -94,7 +99,7 @@ export const TurnChangesDialog = memo(function TurnChangesDialog({
     return () => {
       stale = true;
     };
-  }, [round, latestLoad]);
+  }, [round, latestLoad, threadId, checkpointId]);
 
   useEscapeClose(onClose);
   const box = useDialogFocus<HTMLDivElement>();
@@ -114,7 +119,11 @@ export const TurnChangesDialog = memo(function TurnChangesDialog({
           <button onClick={onClose}>Close</button>
         </div>
         <div className="sheet-body">
-          {error && <div className="err-text">{error}</div>}
+          {error && (
+            <div className="err-text">
+              {error} <button onClick={() => setRound((n) => n + 1)}>Retry</button>
+            </div>
+          )}
           {!error && loading && !diff && <div className="empty-state">Loading changes…</div>}
           {!error && diff && (
             <DiffView
