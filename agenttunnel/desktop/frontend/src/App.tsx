@@ -4690,6 +4690,7 @@ export default function App() {
             </div>
           </div>
           <HomeView
+            rpc={rpcRef.current}
             threads={threads}
             projects={projects}
             worktreesToPrune={pruneReadyCount}
