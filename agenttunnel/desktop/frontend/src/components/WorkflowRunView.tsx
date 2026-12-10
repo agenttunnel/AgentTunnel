@@ -121,7 +121,7 @@ export function WorkflowRunView({
         )}
       </header>
       <p className="hint">Task: {run.task}</p>
-      <div className="wf-body">
+      <div className="wf-body wf-body-run">
         <WorkflowCanvas
           workflow={run.def}
           selectedId={selected}

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { type Workflow, type WorkflowRun } from "../lib/workflow";
+import { NODE_H, contextNode, type DraggedSource, type Workflow, type WorkflowRun } from "../lib/workflow";
 import type { DropdownOption } from "./Dropdown";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { EdgeInspector, WorkflowInspector } from "./WorkflowInspector";
 import { WorkflowRunView } from "./WorkflowRunView";
 import { WorkflowSources } from "./WorkflowSources";
+import { useEscapeClose } from "../lib/escape";
+import { useDialogFocus } from "../lib/dialogFocus";
 
 /** SAVE_DEBOUNCE_MS is how long the canvas waits after an edit before saving. */
 const SAVE_DEBOUNCE_MS = 400;
@@ -22,7 +24,7 @@ export function blankWorkflow(): Workflow {
 type HarnessList = { all: string[]; models: Record<string, string[]> | null };
 
 /**
- * WorkflowsPage lists the saved workflows and edits one on a canvas. Edits save
+ * WorkflowsPage lists the saved workflows, then edits one on a canvas. Edits save
  * on a short debounce through workflow.save. The page is only shown while the
  * experimental workflows setting is on.
  */
@@ -56,6 +58,8 @@ export function WorkflowsPage({
   const [draft, setDraft] = useState<Workflow | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<number | null>(null);
+  // The node or arrow editor shows as a modal, opened by a click on the canvas.
+  const [editing, setEditing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [saved, setSaved] = useState<"idle" | "pending" | "saved">("idle");
@@ -161,6 +165,18 @@ export function WorkflowsPage({
     }, SAVE_DEBOUNCE_MS);
   };
 
+  // Back to the list: a save still waiting on the debounce goes out first.
+  const closeEditor = () => {
+    window.clearTimeout(timer.current);
+    if (latest.current && saved === "pending") void persist(latest.current);
+    setDraft(null);
+    setOpenId(null);
+    setSelected(null);
+    setSelectedEdge(null);
+    setEditing(false);
+    latest.current = null;
+  };
+
   const remove = async () => {
     if (!rpc || !openId) return;
     window.clearTimeout(timer.current);
@@ -235,122 +251,104 @@ export function WorkflowsPage({
   const pickEdge = useCallback((index: number | null) => {
     setSelectedEdge(index);
     setSelected(null);
+    if (index !== null) setEditing(true);
   }, []);
+  const openNode = useCallback((id: string) => setEditing(!!id), []);
+  const closeInspector = () => {
+    setEditing(false);
+    setSelected(null);
+    setSelectedEdge(null);
+  };
+  // A clicked source card lands below the lowest node, ready to be wired in.
+  const addSource = (d: DraggedSource) => {
+    if (!draft) return;
+    const bottom = Math.max(...draft.nodes.map((n) => n.y), 0);
+    const n = contextNode(draft, d, 40, bottom + NODE_H + 40);
+    change({ ...draft, nodes: [...draft.nodes, n] });
+    setSelected(n.id);
+  };
 
-  return (
-    <div className="wf-page">
-      <aside className="wf-list" aria-label="Saved workflows">
-        <button
-          className="wf-new"
-          onClick={() => {
-            const w = blankWorkflow();
-            open(w);
-            void persist(w);
-          }}
-        >
-          New workflow
-        </button>
-        {runs !== null && runs.length > 0 && (
-          <>
-            <p className="hint">Runs</p>
-            <ul>
-              {runs.slice(0, 25).map((r) => (
-                <li key={r.id}>
-                  <button className={`wf-item${r.id === openRun ? " on" : ""}`} onClick={() => setOpenRun(r.id)}>
-                    {r.def.name} <span className="hint">{r.status}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {list === null && <p className="hint">Loading…</p>}
-        {list !== null && list.length === 0 && <p className="hint">No workflows yet.</p>}
-        <ul>
-          {(list ?? []).map((w) => (
-            <li key={w.id} className="wf-row">
-              <button className={`wf-item${w.id === openId ? " on" : ""}`} onClick={() => open(w)}>
-                {w.name}
-              </button>
-              <span className="wf-row-actions">
-                <button
-                  disabled={!rpc || !w.id}
-                  onClick={() => {
-                    setOpenRun(null);
-                    setRunError(null);
-                    setRunFor(w);
-                  }}
-                >
-                  Run
-                </button>
-                <button disabled={!rpc || !w.id} onClick={() => void copy(w)}>
-                  Copy
-                </button>
-                <button className="wf-del" disabled={!rpc || !w.id} onClick={() => void removeSaved(w)}>
-                  {confirmDelete === w.id ? "Confirm" : "Delete"}
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </aside>
+  const back = (
+    <button className="wf-back" onClick={() => (runFor ? setRunFor(null) : openRun !== null ? setOpenRun(null) : closeEditor())}>
+      ← Workflows
+    </button>
+  );
 
-      <section className="wf-editor">
-        {runFor !== null ? (
-          <RunForm
-            workflow={runFor}
-            projects={projects}
-            error={runError}
-            onStart={(f) => void startRun(runFor, f)}
-            onCancel={() => setRunFor(null)}
+  // Two pages: the list of workflows and runs, then one workflow's run form,
+  // run, or editor with the whole width to itself.
+  if (runFor !== null) {
+    return (
+      <div className="wf-page">
+        {back}
+        <RunForm
+          workflow={runFor}
+          projects={projects}
+          error={runError}
+          onStart={(f) => void startRun(runFor, f)}
+          onCancel={() => setRunFor(null)}
+        />
+      </div>
+    );
+  }
+
+  if (openRun !== null) {
+    return (
+      <div className="wf-page">
+        {back}
+        <WorkflowRunView rpc={rpc} runId={openRun} onOpenThread={onOpenThread} />
+      </div>
+    );
+  }
+
+  if (draft !== null) {
+    return (
+      <div className="wf-page">
+        <header className="wf-head">
+          {back}
+          <input
+            className="wf-name"
+            aria-label="Workflow name"
+            value={draft.name}
+            onChange={(e) => change({ ...draft, name: e.target.value })}
           />
-        ) : openRun !== null ? (
-          <WorkflowRunView rpc={rpc} runId={openRun} onOpenThread={onOpenThread} />
-        ) : draft === null ? (
-          <p className="hint">Pick a workflow, or start a new one. Arrows join the steps; a review can send work back.</p>
-        ) : (
-          <>
-            <header className="wf-head">
-              <input
-                className="wf-name"
-                aria-label="Workflow name"
-                value={draft.name}
-                onChange={(e) => change({ ...draft, name: e.target.value })}
-              />
-              <span className="wf-saved" aria-live="polite">
-                {saved === "pending" ? "Saving…" : saved === "saved" ? "Saved" : ""}
-              </span>
-              {openId && (
-                <button className="wf-del" onClick={remove}>
-                  Delete
-                </button>
-              )}
-            </header>
-            <div className="wf-body">
-              <WorkflowSources rpc={rpc} threads={threads} />
-              <WorkflowCanvas
+          <span className="wf-saved" aria-live="polite">
+            {saved === "pending" ? "Saving…" : saved === "saved" ? "Saved" : ""}
+          </span>
+          {openId && (
+            <button className="wf-del" onClick={remove}>
+              Delete
+            </button>
+          )}
+        </header>
+        <div className="wf-body">
+          <WorkflowSources rpc={rpc} threads={threads} onAdd={addSource} />
+          <WorkflowCanvas
+            workflow={draft}
+            selectedId={selected}
+            onSelect={pickNode}
+            onOpen={openNode}
+            selectedEdge={selectedEdge}
+            onSelectEdge={pickEdge}
+            onChange={change}
+            onError={setHint}
+            error={hint ?? saveError}
+          />
+        </div>
+        {editing && (node || (selectedEdge !== null && draft.edges[selectedEdge])) && (
+          <InspectorModal onClose={closeInspector}>
+            {selectedEdge !== null && draft.edges[selectedEdge] ? (
+              <EdgeInspector
                 workflow={draft}
-                selectedId={selected}
-                onSelect={pickNode}
-                selectedEdge={selectedEdge}
-                onSelectEdge={pickEdge}
+                index={selectedEdge}
+                error={saveError}
                 onChange={change}
-                onError={setHint}
-                error={hint ?? saveError}
+                onDelete={() => {
+                  change({ ...draft, edges: draft.edges.filter((_, i) => i !== selectedEdge) });
+                  closeInspector();
+                }}
               />
-              {draft && selectedEdge !== null && draft.edges[selectedEdge] && (
-                <EdgeInspector
-                  workflow={draft}
-                  index={selectedEdge}
-                  error={saveError}
-                  onChange={change}
-                  onDelete={() => {
-                    change({ ...draft, edges: draft.edges.filter((_, i) => i !== selectedEdge) });
-                    setSelectedEdge(null);
-                  }}
-                />
-              )}
-              {node && (
+            ) : (
+              node && (
                 <WorkflowInspector
                   workflow={draft}
                   node={node}
@@ -363,14 +361,106 @@ export function WorkflowsPage({
                       nodes: draft.nodes.filter((n) => n.id !== node.id),
                       edges: draft.edges.filter((e) => e.from !== node.id && e.to !== node.id),
                     });
-                    setSelected(null);
+                    closeInspector();
                   }}
                 />
-              )}
-            </div>
-          </>
+              )
+            )}
+          </InspectorModal>
         )}
-      </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="wf-page">
+      <header className="wfl-head">
+        <h3>Your workflows</h3>
+        <button
+          className="wf-new"
+          onClick={() => {
+            const w = blankWorkflow();
+            open(w);
+            void persist(w);
+          }}
+        >
+          New workflow
+        </button>
+      </header>
+      {saveError && (
+        <p className="wf-error" role="alert">
+          {saveError}
+        </p>
+      )}
+      {list === null && <p className="hint">Loading…</p>}
+      {list !== null && list.length === 0 && (
+        <p className="hint">No workflows yet. Arrows join the steps; a review can send work back.</p>
+      )}
+      <ul className="wfl-grid" aria-label="Saved workflows">
+        {(list ?? []).map((w) => (
+          <li key={w.id} className="wfl-card">
+            <button className="wfl-open" onClick={() => open(w)}>
+              <strong className="wfl-name">{w.name}</strong>
+              <span className="wfl-steps">{w.nodes.map((n) => n.label || n.kind).join(" → ")}</span>
+              <span className="hint">
+                {w.nodes.length} step{w.nodes.length === 1 ? "" : "s"}
+                {w.updatedAt ? ` · ${new Date(w.updatedAt).toLocaleDateString()}` : ""}
+              </span>
+            </button>
+            <span className="wf-row-actions">
+              <button
+                disabled={!rpc || !w.id}
+                onClick={() => {
+                  setRunError(null);
+                  setRunFor(w);
+                }}
+              >
+                Run
+              </button>
+              <button disabled={!rpc || !w.id} onClick={() => open(w)}>
+                Edit
+              </button>
+              <button disabled={!rpc || !w.id} onClick={() => void copy(w)}>
+                Copy
+              </button>
+              <button className="wf-del" disabled={!rpc || !w.id} onClick={() => void removeSaved(w)}>
+                {confirmDelete === w.id ? "Confirm" : "Delete"}
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {runs !== null && runs.length > 0 && (
+        <>
+          <h3 className="wfl-sub">Runs</h3>
+          <ul className="wfl-runs">
+            {runs.slice(0, 25).map((r) => (
+              <li key={r.id}>
+                <button className="wf-item" onClick={() => setOpenRun(r.id)}>
+                  {r.def.name} <span className="hint">{r.status}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** InspectorModal shows a node or arrow editor over the canvas. Edits save as they are made. */
+function InspectorModal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEscapeClose(onClose);
+  const boxRef = useDialogFocus<HTMLDivElement>();
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet wf-modal" role="dialog" aria-modal="true" aria-label="Edit step" tabIndex={-1} ref={boxRef} onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <strong>Edit</strong>
+          <button onClick={onClose}>Done</button>
+        </div>
+        <div className="sheet-body">{children}</div>
+      </div>
     </div>
   );
 }
