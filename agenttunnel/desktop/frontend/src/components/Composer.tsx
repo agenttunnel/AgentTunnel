@@ -65,6 +65,8 @@ export type ComposerProps = {
   stoppable: boolean;
   onStop: () => void;
   hidden: boolean;
+  /** The thread is empty: the box sits mid-pane for the first message. */
+  centered?: boolean;
   taRef: RefObject<HTMLTextAreaElement>;
   /** A caret position to restore after the next text change. */
   pendingCaret: MutableRefObject<number | null>;
@@ -121,6 +123,7 @@ export const Composer = memo(function Composer({
   stoppable,
   onStop,
   hidden,
+  centered,
   taRef,
   pendingCaret,
   rpcRef,
@@ -510,7 +513,7 @@ export const Composer = memo(function Composer({
 
   return (
     <div
-      className={`composer${commandMode ? " command-mode" : agentMode ? " agent-mode" : ""}`}
+      className={`composer${commandMode ? " command-mode" : agentMode ? " agent-mode" : ""}${centered ? " centered" : ""}`}
       onDragOver={onComposerDragOver}
       onDrop={onComposerDrop}
       hidden={hidden}
