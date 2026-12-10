@@ -44,7 +44,7 @@ func ListDeliverables(root, threadID string) ([]Deliverable, error) {
 	}
 	out := []Deliverable{}
 	for _, e := range entries {
-		if !e.Type().IsRegular() || !isMarkdownName(e.Name()) {
+		if !e.Type().IsRegular() || !isDeliverableName(e.Name()) {
 			continue
 		}
 		info, err := e.Info()

@@ -14,7 +14,7 @@ const MAX_HEIGHT = 1200;
 const THEME_VARS = ["--bg", "--text", "--dim", "--faint", "--accent", "--border", "--ok", "--warn", "--err", "--agent"];
 
 // No network at all: inline style and script, data: images and fonts only.
-const CSP =
+export const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 // Reports the page's height to the transcript and keeps link clicks from
@@ -82,4 +82,23 @@ export function FluidFrame({ source }: { source: string }) {
       style={{ height }}
     />
   );
+}
+
+const DOCTYPE = /^\s*<!doctype[^>]*>/i;
+
+/** htmlWithCsp puts the CSP meta into a document right after its doctype, or first when there is none. */
+export function htmlWithCsp(html: string): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}">`;
+  const doctype = DOCTYPE.exec(html)?.[0] ?? "";
+  return doctype + meta + html.slice(doctype.length);
+}
+
+/**
+ * HtmlDocumentFrame shows a whole HTML document an agent saved as a deliverable.
+ * It gets the same sandbox and CSP as a fluid page, but the document is its own:
+ * the CSP goes right after its doctype, so the doctype stays first and the page
+ * keeps its standards mode.
+ */
+export function HtmlDocumentFrame({ html }: { html: string }) {
+  return <iframe className="md-fluid dv-html" title="Deliverable" sandbox="allow-scripts" srcDoc={htmlWithCsp(html)} />;
 }

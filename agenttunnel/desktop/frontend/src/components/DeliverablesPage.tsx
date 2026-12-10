@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { groupDeliverables, type Deliverable } from "../lib/deliverables";
+import { groupDeliverables, isHtmlDeliverable, type Deliverable } from "../lib/deliverables";
 import { Markdown } from "./Markdown";
+import { HtmlDocumentFrame } from "./FluidFrame";
 
 /**
- * DeliverablesPage lists every thread's per-turn markdown output, newest first
- * and grouped by the thread that issued it. The list is metadata only; the
- * selected file's text is read on demand through markdown.read.
+ * DeliverablesPage lists every thread's per-turn output, markdown or HTML, newest
+ * first and grouped by the thread that issued it. The list is metadata only; the
+ * selected file is read on demand through deliverable.read. HTML runs in a
+ * sandboxed frame.
  */
 export function DeliverablesPage({
   rpc,
@@ -37,7 +39,7 @@ export function DeliverablesPage({
       setText(null);
       setReadError(null);
       try {
-        const doc = await rpc.call<{ text: string }>("markdown.read", {
+        const doc = await rpc.call<{ text: string }>("deliverable.read", {
           threadId: item.threadId,
           path: item.path,
         });
@@ -87,7 +89,7 @@ export function DeliverablesPage({
       {error && <p className="hint err-text">{error}</p>}
       {items !== null && items.length === 0 && (
         <div className="dv-empty">
-          No deliverables yet. Each turn an agent finishes is saved here as markdown.
+          No deliverables yet. Each turn an agent finishes is saved here as markdown or HTML.
         </div>
       )}
       {items !== null && items.length > 0 && (
@@ -133,7 +135,11 @@ export function DeliverablesPage({
             ) : text === null ? (
               <p className="hint">Reading {selected.name}…</p>
             ) : (
-              <Markdown text={text} />
+              isHtmlDeliverable(selected.name) ? (
+                <HtmlDocumentFrame html={text} />
+              ) : (
+                <Markdown text={text} />
+              )
             )}
           </article>
         </div>

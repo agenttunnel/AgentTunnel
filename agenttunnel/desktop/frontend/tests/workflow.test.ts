@@ -1,0 +1,96 @@
+// Pure tests for the workflow model: edge rules, keys, geometry and waiting counts.
+// Run with: bun test tests
+import { setEdgeWhen, expect, test } from "bun:test";
+import {
+  connect,
+  connectionError,
+  edgePath,
+  newNode,
+  setEdgeWhen,
+  slugify,
+  statusTint,
+  uniqueKey,
+  waitingRuns,
+  type Workflow,
+  type WorkflowRun,
+} from "../src/lib/workflow";
+
+const base = (): Workflow => ({
+  name: "auth",
+  nodes: [
+    { id: "p", key: "prompt", kind: "prompt", x: 0, y: 0 },
+    { id: "d", key: "design", kind: "design", x: 200, y: 0 },
+    { id: "r", key: "review", kind: "review", x: 400, y: 0 },
+    { id: "i", key: "build", kind: "implement", x: 600, y: 0 },
+    { id: "o", key: "out", kind: "output", x: 800, y: 0 },
+    { id: "c", key: "ctx", kind: "context", x: 0, y: 200, source: { type: "url", ref: "https://x.test" } },
+  ],
+  edges: [
+    { from: "p", to: "d" },
+    { from: "d", to: "r" },
+  ],
+});
+
+test("connect adds an ordinary arrow the server would accept", () => {
+  const w = connect(base(), "r", "i", false);
+  expect(w.edges).toContainEqual({ from: "r", to: "i" });
+});
+
+test("connect refuses what Validate refuses, with a reason", () => {
+  const w = base();
+  expect(connectionError(w, "d", "d", false)).toContain("itself");
+  expect(connectionError(w, "d", "r", false)).toContain("already");
+  expect(connectionError(w, "d", "p", false)).toContain("prompt takes no arrows");
+  expect(connectionError(w, "o", "i", false)).toContain("output node has no outgoing");
+  expect(connectionError(w, "c", "o", false)).toContain("points only at a stage");
+  expect(connectionError(w, "r", "d", false)).toContain("loop");
+  expect(connectionError(w, "i", "d", true)).toContain("only a review or a human gate");
+  expect(connectionError(w, "r", "i", true)).toBe("");
+  expect(connect(w, "i", "d", true)).toBe(w);
+});
+
+test("a review can have one revise edge", () => {
+  const w = connect(base(), "r", "d", true);
+  expect(w.edges.filter((e) => e.revise)).toHaveLength(1);
+  expect(connectionError(w, "r", "i", true)).toContain("already has a revise edge");
+});
+
+test("keys are slugs and never collide", () => {
+  expect(slugify("Design Review!")).toBe("design-review");
+  expect(slugify("  ")).toBe("node");
+  expect(slugify("2nd pass")).toBe("n-2nd-pass");
+  const w = base();
+  expect(uniqueKey(w, "design")).toBe("design-2");
+  expect(uniqueKey(w, "task")).toBe("task-2");
+  const n = newNode(w, "design", 10, 20);
+  expect(n.key).toBe("design-2");
+  expect(newNode(w, "review", 0, 0).maxLoops).toBe(3);
+});
+
+test("edgePath is a cubic from the right of a to the left of b", () => {
+  const d = edgePath({ x: 0, y: 0 }, { x: 300, y: 100 });
+  expect(d.startsWith("M 168 32 C ")).toBe(true);
+  expect(d.endsWith(" 300 132")).toBe(true);
+});
+
+test("status tints name a theme variable for every status", () => {
+  for (const s of ["running", "waiting", "done", "failed", "skipped", "stopped", "pending"]) {
+    expect(statusTint(s)).toMatch(/^var\(--/);
+  }
+});
+
+test("waiting runs count only active runs that need a human", () => {
+  const run = (status: WorkflowRun["status"], node: string): WorkflowRun =>
+    ({ id: status + node, status, nodes: { g: { status: node as never } }, task: "", workflowId: "", def: base(), startedAt: "" }) as WorkflowRun;
+  expect(waitingRuns([run("active", "waiting"), run("active", "running"), run("done", "waiting"), run("active", "failed")])).toBe(2);
+});
+
+test("setEdgeWhen sets, keeps spaces while typing, and clears a blank condition", () => {
+  const w = { name: "x", nodes: [], edges: [{ from: "a", to: "b" }, { from: "b", to: "c", revise: true }] };
+  const set = setEdgeWhen(w, 0, 'design.risk == "high"');
+  expect(set.edges[0]).toEqual({ from: "a", to: "b", when: 'design.risk == "high"' });
+  expect(set.edges[1]).toEqual(w.edges[1]);
+  expect(setEdgeWhen(w, 0, "x ").edges[0].when).toBe("x ");
+  expect(setEdgeWhen(set, 0, "   ").edges[0]).toEqual({ from: "a", to: "b" });
+  expect(w.edges[0]).toEqual({ from: "a", to: "b" });
+});
