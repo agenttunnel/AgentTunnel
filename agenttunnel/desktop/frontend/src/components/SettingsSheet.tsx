@@ -234,6 +234,11 @@ export const SettingsSheet = memo(function SettingsSheet({
     await saveSettings(`fluid UI ${enabled ? "on" : "off"}`, { fluidUI: enabled }, { fluidUI: !!settings.fluidUI });
   };
 
+  const toggleWorkflows = async (enabled: boolean) => {
+    if (!rpc) return;
+    await saveSettings(`workflows ${enabled ? "on" : "off"}`, { workflows: enabled }, { workflows: !!settings.workflows });
+  };
+
   useEscapeClose(onClose);
   const boxRef = useDialogFocus<HTMLDivElement>();
   return (
@@ -483,6 +488,23 @@ export const SettingsSheet = memo(function SettingsSheet({
           </section>
 
           <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} saveSettings={saveSettings} />
+
+          <section className="set-section">
+            <h4>
+              Workflows <span className="badge experimental">Experimental</span>
+            </h4>
+            <div
+              className={`toggle ${settings.workflows ? "on" : ""}`}
+              {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
+            >
+              <span className="sw" /> Build and run workflows
+            </div>
+            <p className="hint">
+              Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
+              implementations, human gates, and sources fetched for the agents. Save it, then run it on any
+              task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+            </p>
+          </section>
 
           <section className="set-section">
             <h4>

@@ -32,9 +32,11 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 	"github.com/agenttunnel/agenttunnel-go/internal/scm"
 	"github.com/agenttunnel/agenttunnel-go/internal/settings"
+	"github.com/agenttunnel/agenttunnel-go/internal/sources"
 	"github.com/agenttunnel/agenttunnel-go/internal/steering"
 	"github.com/agenttunnel/agenttunnel-go/internal/update"
 	"github.com/agenttunnel/agenttunnel-go/internal/usage"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
@@ -90,6 +92,8 @@ type DispatcherDeps struct {
 	Checkpoints *checkpoint.Store
 	// Knowledge is the environment's knowledge graph; nil leaves it unavailable.
 	Knowledge *knowledge.Graph
+	// Workflows stores saved workflows and their runs. Nil leaves them unavailable.
+	Workflows *workflow.Store
 	// BaseCtx is the daemon's lifetime context. Detached turns run against it,
 	// so a client socket closing cannot cancel them; only the daemon going
 	// away or thread.turn.stop can. Nil falls back to context.Background.
@@ -188,11 +192,18 @@ type Dispatcher struct {
 	attach         *attachments.Store
 	checkpoints    *checkpoint.Store
 	knowledge      *knowledge.Graph
-	prBoard        *scm.Board
-	dirtyBoard     *scm.DirtyBoard
-	baseCtx        context.Context
-	shutdown       func()
-	seq            atomic.Int64
+	workflows      *workflow.Store
+	// fetch brings url and repo sources into a thread's folder; the zero value
+	// fetches public addresses only.
+	fetch sources.Fetcher
+	// wf runs the saved workflows; see workflow.go.
+	wf               workflowRunner
+	workflowNotifier func(runID string)
+	prBoard          *scm.Board
+	dirtyBoard       *scm.DirtyBoard
+	baseCtx          context.Context
+	shutdown         func()
+	seq              atomic.Int64
 
 	// remoteNotifier broadcasts Remote section changes. Set after the server
 	// exists, since the dispatcher is built first.
@@ -270,6 +281,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		attach:         d.Attachments,
 		checkpoints:    d.Checkpoints,
 		knowledge:      d.Knowledge,
+		workflows:      d.Workflows,
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
 		prBoard:        scm.NewBoard(scm.Fetch, prBoardTTL),
@@ -1802,6 +1814,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		d.runMaster(ctx, &result)
 		return result, nil
 
+	case "master.summary":
+		// The home-screen digest of the current business week. It is read-only:
+		// the model writes prose and no action runs from it.
+		if d.master == nil {
+			return nil, errors.New("master chat is unavailable")
+		}
+		return d.master.Summarize(ctx, time.Now())
+
 	case "master.runtime.get":
 		return d.masterRuntimeView(), nil
 
@@ -2334,6 +2354,10 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.reviewFix(ctx, p)
 
+	case "workflow.list", "workflow.get", "workflow.save", "workflow.delete", "workflow.duplicate",
+		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop":
+		return d.workflowRPC(ctx, req.Method, req.Params)
+
 	case "pipeline.advance":
 		var p pipelineParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2475,6 +2499,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		return files.Read(wd, p.Path)
+
+	case "deliverable.read":
+		// Like markdown.read, a thread's own checkout only: the client names a
+		// file in the thread's deliverables folder, never a workdir.
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Path     string             `json:"path"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return files.ReadDeliverable(d.threadWorkdir(ctx, p.ThreadID), string(p.ThreadID), p.Path)
 
 	case "markdown.read":
 		// Takes only a threadId, never a workdir: the viewer reads the thread's
@@ -2618,6 +2654,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if p.FluidUI != nil {
 			d.settings.SetFluidUI(*p.FluidUI)
+		}
+		if p.Workflows != nil {
+			d.settings.SetWorkflows(*p.Workflows)
 		}
 		if p.ReviewRules != nil {
 			d.settings.SetReviewRules(*p.ReviewRules)
@@ -3454,6 +3493,8 @@ type SettingsView struct {
 	ExperimentalRoles bool                `json:"experimentalRoles"`
 	// FluidUI lets agents answer with HTML the desktop renders in the thread.
 	FluidUI bool `json:"fluidUI"`
+	// Workflows shows the experimental workflow builder and lets it save and run.
+	Workflows bool `json:"workflows"`
 	// ReviewRules are the user's standing rules for every review-mode pass.
 	ReviewRules string `json:"reviewRules"`
 	// Autopilot is the experimental decision-model setup.
@@ -3488,6 +3529,7 @@ type settingsPatch struct {
 	} `json:"roleEnabled"`
 	ExperimentalRoles *bool   `json:"experimentalRoles"`
 	FluidUI           *bool   `json:"fluidUI"`
+	Workflows         *bool   `json:"workflows"`
 	ReviewRules       *string `json:"reviewRules"`
 	// Autopilot replaces the whole setup.
 	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
@@ -3506,6 +3548,7 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.StaleAfterMinutes = d.settings.StaleAfterMinutes()
 		view.ExperimentalRoles = d.settings.ExperimentalRoles()
 		view.FluidUI = d.settings.FluidUI()
+		view.Workflows = d.settings.Workflows()
 		view.ReviewRules = d.settings.ReviewRules()
 		view.Autopilot = d.settings.Autopilot()
 		for m := range d.settings.ApprovedModels() {

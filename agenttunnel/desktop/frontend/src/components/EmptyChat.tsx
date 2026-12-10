@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { MOD } from "../lib/navKeys";
 
-const STARTERS = [
+export const STARTERS = [
   "Explain how this codebase is organized and where to start reading.",
   "Find a bug in this project, explain it, and fix it with a test.",
   "Add tests for the least-covered module.",

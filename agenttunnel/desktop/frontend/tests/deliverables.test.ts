@@ -1,7 +1,7 @@
 // Pure tests for grouping deliverables by the thread that issued them.
 // Run with: bun test tests
 import { expect, test } from "bun:test";
-import { groupDeliverables, type Deliverable } from "../src/lib/deliverables";
+import { groupDeliverables, isHtmlDeliverable, type Deliverable } from "../src/lib/deliverables";
 
 const item = (threadId: string, name: string, projectId = "p1"): Deliverable => ({
   projectId,
@@ -27,4 +27,11 @@ test("groups each thread's files and orders groups by their newest file", () => 
 
 test("no deliverables means no groups", () => {
   expect(groupDeliverables([])).toEqual([]);
+});
+
+test("HTML deliverables are told apart from markdown by name", () => {
+  expect(isHtmlDeliverable("report.html")).toBe(true);
+  expect(isHtmlDeliverable("Report.HTML")).toBe(true);
+  expect(isHtmlDeliverable("turn-1.md")).toBe(false);
+  expect(isHtmlDeliverable("notes.htm.md")).toBe(false);
 });

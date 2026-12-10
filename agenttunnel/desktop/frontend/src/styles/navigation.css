@@ -680,7 +680,9 @@
   resize: vertical;
   font-family: inherit;
 }
-.wizard-reviewers {
+/* The reviewer count and the workflow pick: one labelled row each, with its hint beneath. */
+.wizard-reviewers,
+.wizard-workflow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -689,7 +691,8 @@
   font-size: var(--fs-sm);
   color: var(--muted);
 }
-.wizard-reviewers .hint {
+.wizard-reviewers .hint,
+.wizard-workflow .hint {
   flex-basis: 100%;
   margin: 0;
 }
