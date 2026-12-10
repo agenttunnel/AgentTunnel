@@ -94,6 +94,27 @@ export function newNode(w: Workflow, kind: NodeKind, x: number, y: number): WfNo
   return { id, key: uniqueKey(w, kind), kind, label: defaultLabel(kind), x, y, ...defaults(kind) };
 }
 
+/** DRAG_TYPE tags a card dragged from the sources panel onto the canvas. */
+export const DRAG_TYPE = "application/x-agenttunnel-wf-source";
+
+/** A card dragged from the sources panel: the context it brings and its title. */
+export type DraggedSource = { source: Source; label: string };
+
+/** parseDragged reads what the sources panel put on a drag, or null for any other drop. */
+export function parseDragged(raw: string): DraggedSource | null {
+  try {
+    const d = JSON.parse(raw) as DraggedSource;
+    return d?.source && (d.source.type === "knowledge" || d.source.type === "deliverable") ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+/** contextNode makes a context node at (x, y) that brings in a dragged card. */
+export function contextNode(w: Workflow, d: DraggedSource, x: number, y: number): WfNode {
+  return { ...newNode(w, "context", x, y), label: d.label, source: d.source };
+}
+
 function defaults(kind: NodeKind): Partial<WfNode> {
   switch (kind) {
     case "review":

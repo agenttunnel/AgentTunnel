@@ -4,8 +4,10 @@ import { setEdgeWhen, expect, test } from "bun:test";
 import {
   connect,
   connectionError,
+  contextNode,
   edgePath,
   newNode,
+  parseDragged,
   setEdgeWhen,
   slugify,
   statusTint,
@@ -93,4 +95,20 @@ test("setEdgeWhen sets, keeps spaces while typing, and clears a blank condition"
   expect(setEdgeWhen(w, 0, "x ").edges[0].when).toBe("x ");
   expect(setEdgeWhen(set, 0, "   ").edges[0]).toEqual({ from: "a", to: "b" });
   expect(w.edges[0]).toEqual({ from: "a", to: "b" });
+});
+
+test("a dragged card becomes a context node that brings its source", () => {
+  const d = { source: { type: "deliverable" as const, ref: "out/turn-1.md", threadId: "th_1" }, label: "turn-1.md" };
+  const n = contextNode(base(), d, 10, 20);
+  expect(n.kind).toBe("context");
+  expect(n.label).toBe("turn-1.md");
+  expect(n.source).toEqual(d.source);
+  expect([n.x, n.y]).toEqual([10, 20]);
+});
+
+test("parseDragged accepts knowledge and deliverable cards only", () => {
+  expect(parseDragged(JSON.stringify({ source: { type: "knowledge", ref: "k1" }, label: "A" }))?.label).toBe("A");
+  expect(parseDragged(JSON.stringify({ source: { type: "url", ref: "x" }, label: "A" }))).toBeNull();
+  expect(parseDragged("")).toBeNull();
+  expect(parseDragged("not json")).toBeNull();
 });
