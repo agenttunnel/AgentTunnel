@@ -62,7 +62,7 @@ function IdleHints({ onNew }: { onNew: () => void }) {
     <div className="threads-idle">
       <img src="/brand-mark.svg" alt="" />
       {/* The key restarts the fade-in, so each tip arrives the same way. */}
-      <p key={at} className="threads-hint" aria-live="polite">
+      <p key={at} className="threads-hint">
         {HINTS[at]}
       </p>
       <button type="button" onClick={onNew}>
@@ -211,7 +211,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   /** Open on the project step, not the tips (arriving from a thread's New thread). */
   startNew?: boolean;
   onOpen: (t: ThreadSummary) => void;
-  /** Starts a thread in the project with the prompt in its composer; the caller opens it. */
+  /** Starts a thread in the project and sends the prompt; the caller opens it beside the list. */
   onStart: (projectId: string, prompt: string) => void | Promise<void>;
 }) {
   const [text, setText] = useState("");
@@ -244,7 +244,7 @@ export const ThreadsPage = memo(function ThreadsPage({
         setPicked(null);
         setFilter("");
         setOpen(true);
-      } else if (e.key === "Escape" && projectStep && !e.isComposing) {
+      } else if (e.key === "Escape" && projectStep && !e.isComposing && !e.defaultPrevented) {
         setOpen(false);
       }
     };
@@ -306,11 +306,12 @@ export const ThreadsPage = memo(function ThreadsPage({
               />
             )}
             <div className="threads-pick-list" role="list" aria-label="Projects">
-              {shown.map((p) => (
+              {shown.map((p, i) => (
                 <button
                   key={p.id}
                   type="button"
                   role="listitem"
+                  autoFocus={i === 0 && projects.length <= 6}
                   className="threads-pick-item"
                   title={p.path || p.name}
                   onClick={() => setPicked(p.id)}

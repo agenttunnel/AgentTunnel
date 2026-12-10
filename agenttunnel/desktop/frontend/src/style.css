@@ -9387,7 +9387,7 @@ textarea.review-rules {
   transition: border-color var(--dur) ease, box-shadow var(--dur) ease;
 }
 .composer.threads-composer .box::before,
-.composer.centered .box::before {
+.composer.centered:not(.command-mode) .box::before {
   content: none;
 }
 .threads-composer .box:focus-within {

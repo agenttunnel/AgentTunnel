@@ -1649,6 +1649,7 @@ export default function App() {
 
   /** From a thread, leave it for its project's board. */
   const showProjectBoard = () => {
+    setFromAllThreads(false);
     setThreadView("board");
     setActiveId(null);
   };
@@ -3667,12 +3668,15 @@ export default function App() {
   // The super view: every project's threads in one overlay, grouped running /
   // finished-but-unseen / quiet. Rides the existing 4s thread.list poll.
   const [superViewOpen, setSuperViewOpen] = useState(false);
+  // Already looking at every project's threads: the page, or a thread opened
+  // from it. The overlay would only repeat that list.
+  const inAllThreads = fromAllThreads || (!projectId && homePage === "threads");
 
   // Option+Tab (Alt+Tab elsewhere) opens the all-threads view from anywhere.
   // While it is open, SuperView owns the same chord to step through rows, and
   // releasing the modifier leaves the overlay open.
   useEffect(() => {
-    if (superViewOpen || (!projectId && homePage === "threads")) return;
+    if (superViewOpen || inAllThreads) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isAllThreadsShortcut(e)) return;
       e.preventDefault();
@@ -3680,7 +3684,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [superViewOpen, projectId, homePage]);
+  }, [superViewOpen, inAllThreads]);
 
   /** Asks the daemon a side question. It runs beside any running turn: no turn
    * slot, no steer, no message. Only the newest ask on a thread may settle. */
@@ -3782,9 +3786,18 @@ export default function App() {
   // soon as it is open and loaded, so the turn never needs the project's composer.
   const [autoSend, setAutoSend] = useState<string | null>(null);
   useEffect(() => {
-    if (!autoSend || autoSend !== activeId || thread?.id !== activeId) return;
-    setAutoSend(null);
-    void send();
+    if (!autoSend) return;
+    // Moved on before it loaded: the prompt stays as that thread's draft.
+    if (autoSend !== activeId) setAutoSend(null);
+    else if (thread?.id === activeId) {
+      setAutoSend(null);
+      void send();
+    }
+  });
+  // The open thread went away (deleted): All threads shows its page again
+  // rather than the project's thread list under a lit Threads tab.
+  useEffect(() => {
+    if (fromAllThreads && !activeId) showHome("threads");
   });
   // One playful verb per thread's setup view, picked when the thread changes.
   const startVerb = useMemo(() => START_VERBS[Math.floor(Math.random() * START_VERBS.length)], [activeId]);
@@ -4468,6 +4481,22 @@ export default function App() {
     if (place) openWorktreeThread(place, t.id);
     else selectThread(t.id);
   };
+  // The super view reads the same thread.list data the views poll; a row opens
+  // the thread the way the palette does, including across projects.
+  // A row click always clears the unseen badge, even for the thread already
+  // open: switching to the same activeId does not re-run the open-time
+  // markSeen in the subscription effect.
+  const openFromAllThreads = (t: ThreadSummary) => {
+    const rpc = rpcRef.current;
+    if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
+    goToThread(t);
+  };
+  // From the All threads page, or from an open thread's sidebar there: the
+  // thread stays inside that view.
+  const openInAllThreads = useLatestCallback((t: ThreadSummary) => {
+    openFromAllThreads(t);
+    setFromAllThreads(true);
+  });
   // Turns that finish or ask while the user is away: title count, dock badge,
   // notifications (lib/attention.ts). A click on a notification opens the thread.
   useAttention({
@@ -4554,7 +4583,7 @@ export default function App() {
         createProject: () => addProject(),
         openSettings: () => openSettings(),
         // The threads page is already that view.
-        openSuperView: () => (!projectId && homePage === "threads" ? undefined : setSuperViewOpen(true)),
+        openSuperView: () => (inAllThreads ? undefined : setSuperViewOpen(true)),
         refresh: () => refreshAll(),
         stopTurn: () => stopTurn(),
         toggleAutoMode: () => thread && toggle("autoMode", !thread.autoMode),
@@ -4615,22 +4644,6 @@ export default function App() {
       onClose={closePalette}
     />
   );
-  // The super view reads the same thread.list data the views poll; a row opens
-  // the thread the way the palette does, including across projects.
-  // A row click always clears the unseen badge, even for the thread already
-  // open: switching to the same activeId does not re-run the open-time
-  // markSeen in the subscription effect.
-  const openFromAllThreads = (t: ThreadSummary) => {
-    const rpc = rpcRef.current;
-    if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
-    goToThread(t);
-  };
-  // From the All threads page, or from an open thread's sidebar there: the
-  // thread stays inside that view.
-  const openInAllThreads = (t: ThreadSummary) => {
-    openFromAllThreads(t);
-    setFromAllThreads(true);
-  };
   const superViewDialog = superViewOpen && (
     <SuperView
       threads={threads}
@@ -4758,7 +4771,9 @@ export default function App() {
             projects={projects}
             startNew={threadsStartNew}
             onOpen={openInAllThreads}
-            onStart={(pid, prompt) => startThreadIn(pid, prompt)}
+            onStart={(pid, prompt) =>
+              startThreadIn(pid, prompt).catch((e) => setError(e instanceof Error ? e.message : String(e), null))
+            }
           />
         </div>
         {overlays}
