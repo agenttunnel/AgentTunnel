@@ -4600,7 +4600,7 @@ table.grid tr.rowlink:active td {
   border-color: var(--border-soft);
   color: var(--text);
 }
-/* The "add" tile at the head of the project and thread grids. */
+/* The "add" tile at the head of the thread grid. */
 .new-card {
   display: flex;
   align-items: center;
@@ -4626,34 +4626,6 @@ table.grid tr.rowlink:active td {
   font-weight: 300;
   line-height: 1;
 }
-.project-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
-  gap: var(--sp-3);
-}
-.project-card {
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  min-width: 0;
-  min-height: 150px;
-  overflow: hidden;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--r-xl);
-  padding: var(--sp-4);
-  background: var(--panel);
-  cursor: pointer;
-  transition:
-    background var(--dur) ease,
-    border-color var(--dur) ease;
-}
-.project-card:hover {
-  border-color: var(--border-strong);
-  background: var(--panel-2);
-}
-.project-card.is-open {
-  border-color: var(--accent-line);
-}
 .pc-name {
   font-weight: var(--fw-semibold);
   font-size: var(--fs-md);
@@ -4662,66 +4634,6 @@ table.grid tr.rowlink:active td {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.pc-path {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 11px;
-  margin-top: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pc-meta {
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: auto;
-  padding-top: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.pc-arrow {
-  color: var(--faint);
-  opacity: 0;
-  transform: translateX(-3px);
-  transition:
-    opacity var(--dur) ease,
-    transform var(--dur) ease;
-}
-.project-card:hover .pc-arrow {
-  opacity: 1;
-  transform: none;
-}
-.pc-del {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--faint);
-  opacity: 0;
-  pointer-events: none;
-  font-size: 15px;
-  line-height: 1;
-}
-.project-card:hover .pc-del,
-.pc-del:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.pc-del:hover:not(:disabled) {
-  color: var(--err);
-  background: var(--err-soft);
-  border-color: var(--err-line);
 }
 .thread-filter {
   width: 220px;
@@ -8559,6 +8471,145 @@ button.danger-text {
   font-size: 11.5px;
   white-space: nowrap;
   flex: none;
+}
+
+/* --- mission control ----------------------------------------------------
+ * The home screen's project filter row, and the lines the running and
+ * needs-you rows add to the super-view classes above. No transitions: the
+ * screen repaints only when its data does. */
+.mc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.mc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mc-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mc-chip[aria-pressed="true"] {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.mc-chip.is-open {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+.mc-chip-project {
+  padding: 0 3px 0 0;
+}
+.mc-chip-name {
+  height: 24px;
+  padding: 0 6px 0 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.mc-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+/* Shown on hover of its chip, or on keyboard focus. Opacity keeps the box, so the chip does not resize. */
+.mc-chip-del {
+  opacity: 0;
+}
+.mc-chip-project:hover .mc-chip-del,
+.mc-chip-del:focus-visible {
+  opacity: 1;
+}
+.mc-chip-del:hover:not(:disabled) {
+  background: var(--err-soft);
+  color: var(--err);
+}
+.mc-chip-add {
+  border-style: dashed;
+  color: var(--faint);
+}
+.mc-toggle {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.mc-ask {
+  display: grid;
+  gap: 8px;
+  margin: 0 18px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.mc-ask-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mc-ask-title {
+  flex: none;
+  max-width: 60%;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mc-ask-title:hover {
+  text-decoration: underline;
+}
+.mc-lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mc-lead .act-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* --- peer chat -----------------------------------------------------------

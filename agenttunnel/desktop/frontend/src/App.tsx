@@ -148,6 +148,7 @@ import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
 import { ThreadsPage, ThreadsSide } from "./components/ThreadsPage";
 import { HomePage as HomeView } from "./components/HomePage";
 import { greeting } from "./lib/home";
+import { MissionControl } from "./components/MissionControl";
 import { PaneLayout } from "./components/PaneLayout";
 import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
@@ -3671,8 +3672,9 @@ export default function App() {
     paletteReturn.current = null;
     if (el?.isConnected) el.focus();
   }, []);
-  // The super view: every project's threads in one overlay, grouped running /
-  // finished-but-unseen / quiet. Rides the existing 4s thread.list poll.
+  // The super view: every project's threads in one overlay, grouped attention /
+  // running / unseen / quiet. Its list is re-read on daemon thread.changed
+  // events (reloadBoardThreads, throttled to 1s), not polled.
   const [superViewOpen, setSuperViewOpen] = useState(false);
 
   // Option+Tab (Alt+Tab elsewhere) opens the all-threads view from anywhere.
@@ -4625,7 +4627,7 @@ export default function App() {
       onClose={closePalette}
     />
   );
-  // The super view reads the same thread.list data the views poll; a row opens
+  // The super view reads the same thread.list data the other views read; a row opens
   // the thread the way the palette does, including across projects.
   // A row click always clears the unseen badge, even for the thread already
   // open: switching to the same activeId does not re-run the open-time
@@ -4997,80 +4999,19 @@ export default function App() {
               </button>
             </div>
           ) : (
-          <>
-          <div className="screen-head">
-            <div className="screen-title">
-              <h2>Projects</h2>
-              <p className="screen-sub">
-                {`${projects.length} project${projects.length === 1 ? "" : "s"}`}
-              </p>
-            </div>
-          </div>
-          <div className="project-grid">
-            <div
-              className="new-card"
-              aria-label="Add project"
-              title="Add project"
-              {...clickable(addProject)}
-            >
-              <span className="new-card-plus" aria-hidden="true">
-                +
-              </span>
-            </div>
-            <div
-              className={`project-card${openProjectIds.includes(GENERAL_ID) ? " is-open" : ""}`}
-              key={GENERAL_ID}
-              {...clickable(() => openProject(GENERAL_ID))}
-            >
-              <div className="pc-name" title="General">
-                {GENERAL_PROJECT.name}
-              </div>
-              <div className="pc-path">Any folder, any project. No worktree.</div>
-              <div className="pc-meta">
-                <span>
-                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length} thread
-                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length === 1 ? "" : "s"}
-                </span>
-                <span className="pc-arrow" aria-hidden="true">
-                  →
-                </span>
-              </div>
-            </div>
-            {projects.map((p) => (
-              <div
-                className={`project-card${openProjectIds.includes(p.id) ? " is-open" : ""}`}
-                key={p.id}
-                {...clickable(() => openProject(p.id))}
-              >
-                <div className="pc-name" title={p.name}>
-                  {p.name}
-                </div>
-                <div className="pc-path" title={p.path || "No path set"}>
-                  {p.path || "No path set"}
-                </div>
-                <div className="pc-meta">
-                  <span>
-                    {p.threads} thread{p.threads === 1 ? "" : "s"}
-                  </span>
-                  <span className="pc-arrow" aria-hidden="true">
-                    →
-                  </span>
-                </div>
-                <button
-                  className="pc-del"
-                  title="Remove project"
-                  aria-label={`Remove ${p.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteProject(p.id).catch(() => undefined);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-          </>
+          <MissionControl
+            rpc={rpcRef.current}
+            resync={resync}
+            threads={threads}
+            projects={projects}
+            roleNames={rolesById}
+            openProjectIds={openProjectIds}
+            onOpenProject={openProject}
+            onAddProject={() => void addProject()}
+            onRemoveProject={deleteProject}
+            onOpenThread={goToThread}
+            onReadList={reloadBoardThreads}
+          />
           )}
         </div>
         {overlays}
