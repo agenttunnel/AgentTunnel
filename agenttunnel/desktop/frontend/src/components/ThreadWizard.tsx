@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
 import { getPref, setPref } from "../lib/prefs";
 import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
+import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
   firstHarness,
   ModeCards,
@@ -26,6 +27,16 @@ export type ThreadWizardProps = ThreadSetupProps & {
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
+  /** Experimental saved workflows. The pick runs the next message as that
+   * workflow's task, the same as the composer's pick. Absent while the
+   * workflows setting is off. */
+  workflows?: {
+    options: DropdownOption[];
+    pick: string;
+    onPick: (id: string) => void;
+    /** Opens the Workflows page, where a new workflow is drawn. */
+    onDefine: () => void;
+  };
 };
 
 /** The mode the user last started a thread with: "team", or the solo runtime. */
@@ -56,7 +67,7 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, openReview, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   const designOn = !!thread?.designRuntime;
   const planOn = !!thread?.planRuntimes?.length;
@@ -190,6 +201,24 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <span className="wizard-step-n">1</span>What are you doing?
         </h3>
         <ModeCards label="What are you doing?" cards={cards} value={modeId} onPick={pickMode} />
+        {workflows && (
+          <div className="wizard-workflow">
+            <span className="wizard-reviewers-label">Workflow</span>
+            <Dropdown
+              value={workflows.pick}
+              options={[{ value: "", label: "None — run the thread below" }, ...workflows.options]}
+              onChange={workflows.onPick}
+            />
+            <button type="button" onClick={workflows.onDefine}>
+              Define a workflow
+            </button>
+            <p className="hint">
+              {workflows.pick
+                ? "Your next message runs as this workflow's task."
+                : "Pick a saved workflow to run your next message as its task, or define one."}
+            </p>
+          </div>
+        )}
         {interviewOn && (
           <>
             <label className="wizard-link">
@@ -344,7 +373,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
       </details>
 
       <div className="wizard-foot">
-        <span className="wizard-summary">{setupSummary(thread)}</span>
+        <span className="wizard-summary">
+          {workflows?.pick
+            ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
+            : setupSummary(thread)}
+        </span>
         <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
           {opening ? "Fetching the request..." : startLabel}
         </button>
