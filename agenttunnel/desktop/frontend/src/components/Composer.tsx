@@ -54,6 +54,10 @@ import type { TurnState } from "./TurnActivity";
 let pasteSeq = 0;
 const MOD_KEY = HOLD_MOD_LABEL === "Command" ? "⌘" : "Ctrl+";
 let imageSeq = 0;
+/** A local id for a draft image, so an image restored elsewhere never collides. */
+export function nextImageId(): number {
+  return ++imageSeq;
+}
 
 export type ComposerProps = {
   activeId: string | null;
