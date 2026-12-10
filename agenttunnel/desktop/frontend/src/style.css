@@ -9340,11 +9340,29 @@ textarea.review-rules {
   overflow-y: auto;
   display: flex;
 }
+/* The input box sits on the pane's centre line: the intro grows upward from it
+ * and the starters downward, so their height never moves the box. */
 .threads-start {
   width: min(720px, 100%);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px;
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+}
+.threads-intro {
+  align-self: end;
   min-height: 0;
-  margin: auto;
-  padding: 32px 24px;
+  padding: 0 0 20px;
+}
+.threads-starters {
+  align-self: start;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px;
+  width: min(560px, 100%);
+  margin: 0 auto;
+  padding-top: 24px;
 }
 .threads-composer {
   width: 100%;
@@ -9356,8 +9374,109 @@ textarea.review-rules {
 .threads-composer .composer-foot {
   flex-wrap: wrap;
 }
-.threads-project {
-  min-width: 0;
+/* A slim, single-line field that grows with the text: a pill with a round send
+ * button, in the UI font. Scoped here; the project composer keeps its own box. */
+.threads-composer .box,
+.composer.centered .box {
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 18px;
+  border-radius: 24px; /* a pill on one line, rounded corners once it grows */
+  background: var(--surface-1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+  transition: border-color var(--dur) ease, box-shadow var(--dur) ease;
+}
+.composer.threads-composer .box::before,
+.composer.centered .box::before {
+  content: none;
+}
+.threads-composer .box:focus-within {
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+}
+.threads-composer textarea {
+  min-height: 0;
+  max-height: min(200px, 30vh);
+  padding: 8px 0;
+  font: 14px/1.5 var(--sans);
+}
+.threads-composer .composer-actions {
+  align-self: center;
+  padding-bottom: 0;
+}
+.threads-composer .composer-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+.threads-composer .composer-foot {
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px;
+  margin-top: 12px;
+}
+.threads-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+}
+.threads-project-chip.static {
+  cursor: default;
+}
+/* The project step: a short list of choices on the pane's centre. */
+.threads-pick {
+  width: min(520px, 100%);
+  margin: auto;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.threads-pick .threads-intro {
+  padding-bottom: 8px;
+}
+.threads-pick-filter {
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+.threads-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(46vh, 420px);
+  overflow-y: auto;
+}
+.threads-pick-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  background: var(--surface-1);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+}
+.threads-pick-item:hover {
+  border-color: var(--accent-line);
+}
+.threads-pick-name {
+  font-weight: 600;
+}
+.threads-pick-path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font: 11px/1.4 var(--mono);
 }
 @media (max-width: 760px) {
   .threads-page {
@@ -9662,4 +9781,77 @@ textarea.review-rules {
   white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
+}
+
+/* An empty thread centres its input: the intro fills the half above the box,
+ * the starters the half below, so the box sits on the pane's middle line and
+ * drops to the bottom once the first turn starts. */
+.stream.is-empty {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-bottom: 0;
+}
+.stream.is-empty .stream-empty {
+  min-height: 0;
+  padding: 0 24px 20px;
+}
+.composer.centered {
+  flex: none;
+  border-top-color: transparent;
+  background: none;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.composer.centered:focus-within {
+  border-top-color: transparent;
+}
+.chat-rest {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 24px 24px 24px;
+}
+
+/* The all-threads page opens on tips, one at a time, in the pane's centre. Only
+ * opacity animates; reduced motion shows each tip at once. */
+.threads-idle {
+  margin: auto;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+.threads-idle img {
+  width: 40px;
+  height: 40px;
+  opacity: 0.7;
+}
+.threads-hint {
+  margin: 0;
+  min-height: 1.5em;
+  color: var(--muted);
+  font-size: 15px;
+  animation: threads-hint-in 0.45s ease both;
+}
+.threads-hint kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font: 12.5px/1.5 var(--mono);
+  color: var(--text);
+}
+@keyframes threads-hint-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }

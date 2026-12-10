@@ -31,13 +31,17 @@ const INTERVIEW_STARTERS = [
  * The empty chat: what to do first. A starter fills the composer (it never
  * sends); the keys are the few worth knowing on day one. The summary says how
  * the thread is set up, with a way back to the setup.
+ * `part` splits it around the composer when the box sits mid-pane: the intro
+ * above it, the starters and keys below.
  */
 export const EmptyChat = memo(function EmptyChat({
   mode,
+  part = "all",
   summary,
   onChangeSetup,
   onStarter,
 }: {
+  part?: "all" | "intro" | "rest";
   mode: "team" | "solo" | "plan" | "design" | "interview";
   summary: string;
   onChangeSetup: () => void;
@@ -51,29 +55,8 @@ export const EmptyChat = memo(function EmptyChat({
         : mode === "design"
           ? DESIGN_STARTERS
           : STARTERS;
-  return (
-    <div className="stream-empty empty-chat">
-      <img src="/brand-mark.svg" alt="" />
-      <div className="stream-empty-title">
-        {mode === "plan" ? "What should we plan?" : mode === "design" ? "What should we design?" : "What should we work on?"}
-      </div>
-      <div className="stream-empty-sub">
-        {mode === "interview"
-          ? "Ask the PR anything: why it was done this way, what it risks, what it left out."
-          : mode === "solo"
-          ? "Describe the task. One agent runs the whole turn."
-          : mode === "plan"
-            ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
-            : mode === "design"
-              ? "Describe the system. A designer draws it as diagrams you can edit; nothing is changed."
-              : "Describe the task. The orchestrator plans it and dispatches your team."}
-      </div>
-      <div className="empty-setup">
-        <span>{summary}</span>
-        <button type="button" onClick={onChangeSetup}>
-          Change setup
-        </button>
-      </div>
+  const rest = (
+    <>
       <div className="starters" role="list" aria-label="Starter prompts">
         {starters.map((s) => (
           <button key={s} type="button" role="listitem" className="starter" onClick={() => onStarter(s)}>
@@ -107,6 +90,33 @@ export const EmptyChat = memo(function EmptyChat({
           <dd>hold to dictate</dd>
         </div>
       </dl>
+    </>
+  );
+  if (part === "rest") return <div className="empty-chat chat-rest">{rest}</div>;
+  return (
+    <div className="stream-empty empty-chat">
+      <img src="/brand-mark.svg" alt="" />
+      <div className="stream-empty-title">
+        {mode === "plan" ? "What should we plan?" : mode === "design" ? "What should we design?" : "What should we work on?"}
+      </div>
+      <div className="stream-empty-sub">
+        {mode === "interview"
+          ? "Ask the PR anything: why it was done this way, what it risks, what it left out."
+          : mode === "solo"
+          ? "Describe the task. One agent runs the whole turn."
+          : mode === "plan"
+            ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
+            : mode === "design"
+              ? "Describe the system. A designer draws it as diagrams you can edit; nothing is changed."
+              : "Describe the task. The orchestrator plans it and dispatches your team."}
+      </div>
+      <div className="empty-setup">
+        <span>{summary}</span>
+        <button type="button" onClick={onChangeSetup}>
+          Change setup
+        </button>
+      </div>
+      {part === "all" && rest}
     </div>
   );
 });

@@ -144,7 +144,7 @@ import {
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
 import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
-import { ThreadsPage } from "./components/ThreadsPage";
+import { ThreadsPage, ThreadsSide } from "./components/ThreadsPage";
 import { HomePage as HomeView } from "./components/HomePage";
 import { greeting } from "./lib/home";
 import { PaneLayout } from "./components/PaneLayout";
@@ -1101,6 +1101,13 @@ export default function App() {
   const [openProjectIds, setOpenProjectIds] = useState<string[]>(loadOpenProjects);
   // Which top-level page shows when no project is open.
   const [homePage, setHomePage] = useState<HomePage>("home");
+  // The open thread was reached from All threads, so it opens inside that view:
+  // the Threads tab stays lit and the sidebar lists every project's threads.
+  // Any other way of changing project or page clears it.
+  const [fromAllThreads, setFromAllThreads] = useState(false);
+  // All threads opens on its project step instead of its tips when the user got
+  // there with "+ New thread" from an open thread.
+  const [threadsStartNew, setThreadsStartNew] = useState(false);
   // Turning the experimental setting off while its page is open falls back to Home.
   useEffect(() => {
     if (settings && !settings.workflows && homePage === "workflows") setHomePage("home");
@@ -1626,11 +1633,14 @@ export default function App() {
    * the project grid and the tab strip both go through here. */
   const openProject = (id: string) => {
     setOpenProjectIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setFromAllThreads(false);
     setProjectId(id);
     setActiveId(rememberedThread(id));
   };
 
   const showHome = (page: HomePage) => {
+    setFromAllThreads(false);
+    setThreadsStartNew(false);
     setProjectId(null);
     setActiveId(null);
     setHomePage(page);
@@ -1649,6 +1659,7 @@ export default function App() {
     delete lastThreadByProject.current[id];
     setOpenProjectIds(next);
     if (projectId !== id) return;
+    setFromAllThreads(false);
     const fallback = next[index] ?? next[index - 1] ?? null;
     setProjectId(fallback);
     setActiveId(rememberedThread(fallback));
@@ -3035,8 +3046,9 @@ export default function App() {
   );
 
   /** Starts a thread in any project and opens it there (the all-threads view
-   * can pick a project other than the open one). A prompt waits in the new
-   * thread's composer, unsent, so the first message is one Enter away. */
+   * can pick a project other than the open one). A prompt is sent as the first
+   * turn and the thread opens inside All threads; the setup step is skipped, so
+   * the thread runs with the defaults. */
   const startThreadIn = async (pid: string, prompt?: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
@@ -3045,9 +3057,14 @@ export default function App() {
     const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
-    if (prompt) setDrafts((prev) => ({ ...prev, [draftKeyOf(pid, created.threadId)]: prompt }));
+    if (prompt) {
+      setDrafts((prev) => ({ ...prev, [draftKeyOf(pid, created.threadId)]: prompt }));
+      setSetupReadyId(created.threadId);
+      setAutoSend(created.threadId);
+    }
     if (pid === projectId) selectThread(created.threadId);
     else openWorktreeThread(pid, created.threadId);
+    if (prompt) setFromAllThreads(true);
   };
 
   const newThread = async () => {
@@ -3761,6 +3778,14 @@ export default function App() {
   useEffect(() => {
     if (setupReadyId) taRef.current?.focus();
   }, [setupReadyId]);
+  // A thread started from the All threads composer sends its first prompt as
+  // soon as it is open and loaded, so the turn never needs the project's composer.
+  const [autoSend, setAutoSend] = useState<string | null>(null);
+  useEffect(() => {
+    if (!autoSend || autoSend !== activeId || thread?.id !== activeId) return;
+    setAutoSend(null);
+    void send();
+  });
   // One playful verb per thread's setup view, picked when the thread changes.
   const startVerb = useMemo(() => START_VERBS[Math.floor(Math.random() * START_VERBS.length)], [activeId]);
   const pendingCaret = useRef<number | null>(null);
@@ -4092,7 +4117,12 @@ export default function App() {
   // "Done"; idle and new say nothing.
   const crumbs: Crumb[] = !projectId
     ? [{ label: HOME_LABEL[homePage] }]
-    : [
+    : fromAllThreads
+      ? [
+          { label: HOME_LABEL.threads, onClick: () => showHome("threads") },
+          ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
+        ]
+      : [
         // "Projects" is the tab strip's first tab, so the trail starts at the project.
         {
           label: selectedProject?.name ?? "Project",
@@ -4171,7 +4201,8 @@ export default function App() {
   // Open projects live in a persistent tab strip, so switching projects is one
   // click and never loses what the other project was doing.
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
-  const homeTabOn = (page: HomePage) => projectId === null && homePage === page;
+  const homeTabOn = (page: HomePage) =>
+    fromAllThreads ? page === "threads" : projectId === null && homePage === page;
   const workflowWaiting = useWaitingRunCount(rpcRef.current, !!settings?.workflows);
   // The composer can run its message as a saved workflow; the list refreshes as threads change.
   const workflowOptions = useWorkflowChoices(rpcRef.current, !!settings?.workflows, activeId);
@@ -4227,8 +4258,8 @@ export default function App() {
           return (
             <div
               key={p.id}
-              className={`ptab${p.id === projectId ? " on" : ""}`}
-              {...tabProps(p.id === projectId, () => openProject(p.id))}
+              className={`ptab${p.id === projectId && !fromAllThreads ? " on" : ""}`}
+              {...tabProps(p.id === projectId && !fromAllThreads, () => openProject(p.id))}
               title={p.path || p.name}
             >
               <span className={`pt-led${busy > 0 ? " run" : ""}`} />
@@ -4594,6 +4625,12 @@ export default function App() {
     if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
     goToThread(t);
   };
+  // From the All threads page, or from an open thread's sidebar there: the
+  // thread stays inside that view.
+  const openInAllThreads = (t: ThreadSummary) => {
+    openFromAllThreads(t);
+    setFromAllThreads(true);
+  };
   const superViewDialog = superViewOpen && (
     <SuperView
       threads={threads}
@@ -4719,7 +4756,8 @@ export default function App() {
           <ThreadsPage
             threads={threads}
             projects={projects}
-            onOpen={openFromAllThreads}
+            startNew={threadsStartNew}
+            onOpen={openInAllThreads}
             onStart={(pid, prompt) => startThreadIn(pid, prompt)}
           />
         </div>
@@ -5120,6 +5158,9 @@ export default function App() {
     tab === "chat" && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0;
   const setupMode = setupPending && setupReadyId !== activeId;
   const composerHidden = setupMode;
+  // An empty thread puts the box mid-pane for the first message; it drops to
+  // the bottom as soon as the turn starts.
+  const chatEmpty = !setupMode && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && !busy;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
   // Autopilot's notes are about the turn, so they are not how it ended.
@@ -5194,18 +5235,28 @@ export default function App() {
                 : setLayout((l) => ({ ...l, sidebarOpen: !l.sidebarOpen }))
             }
           />
-          <button className="new-thread-btn" onClick={newThread} title="New thread in this project (/new)">
-            + New thread
-          </button>
+          {fromAllThreads ? (
+            <button className="new-thread-btn" onClick={() => { showHome("threads"); setThreadsStartNew(true); }} title="New thread from All threads">
+              + New thread
+            </button>
+          ) : (
+            <button className="new-thread-btn" onClick={newThread} title="New thread in this project (/new)">
+              + New thread
+            </button>
+          )}
         </div>
-        <ThreadList
-          threads={threads}
-          projectId={projectId}
-          activeId={activeId}
-          onSelect={selectThreadStable}
-          onMenu={openThreadMenuStable}
-          onDelete={requestDeleteThreadStable}
-        />
+        {fromAllThreads ? (
+          <ThreadsSide threads={threads} projects={projects} activeId={activeId} onOpen={openInAllThreads} />
+        ) : (
+          <ThreadList
+            threads={threads}
+            projectId={projectId}
+            activeId={activeId}
+            onSelect={selectThreadStable}
+            onMenu={openThreadMenuStable}
+            onDelete={requestDeleteThreadStable}
+          />
+        )}
         {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} />}
       </div>
 
@@ -5517,7 +5568,7 @@ export default function App() {
         ) : tab === "chat" || tab === "design" ? (
           <>
             <div
-              className="stream"
+              className={`stream${chatEmpty ? " is-empty" : ""}`}
               ref={streamRef}
               onScroll={(e) => {
                 pinnedRef.current = nearBottom(e.currentTarget);
@@ -5635,8 +5686,9 @@ export default function App() {
                 </div>
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
-              {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
+              {chatEmpty && thread && (
                 <EmptyChat
+                  part="intro"
                   mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
@@ -5743,6 +5795,7 @@ export default function App() {
               stoppable={running.length > 0 || busy || shellThread === activeId}
               onStop={stopTurnStable}
               hidden={composerHidden}
+              centered={chatEmpty}
               taRef={taRef}
               pendingCaret={pendingCaret}
               rpcRef={rpcRef}
@@ -5771,6 +5824,15 @@ export default function App() {
               onToggleLog={toggleLogStable}
               onJumpToQuestion={jumpToQuestion}
             />
+            {chatEmpty && thread && (
+              <EmptyChat
+                part="rest"
+                mode={thread.interview ? "interview" : runMode(thread)}
+                summary={setupSummary(thread)}
+                onChangeSetup={changeSetup}
+                onStarter={pickStarter}
+              />
+            )}
           </>
         ) : tab === "context" ? (
           activeId ? (
