@@ -184,6 +184,7 @@ export function connectionError(w: Workflow, from: string, to: string, revise: b
     if (src.kind !== "review" && src.kind !== "human") return "only a review or a human gate can revise";
     if (!(stageKinds.includes(dst.kind) || dst.kind === "compare")) return "a revise must point at a stage or compare";
     if (w.edges.some((e) => e.revise && e.from === from)) return "this node already has a revise edge";
+    if (!reaches(w, to, from)) return "a loop must go back to a step before the review";
     return "";
   }
   if (dst.kind === "prompt") return "the prompt takes no arrows";
@@ -205,6 +206,27 @@ export function connectionError(w: Workflow, from: string, to: string, revise: b
 export function connect(w: Workflow, from: string, to: string, revise: boolean): Workflow {
   if (connectionError(w, from, to, revise) !== "") return w;
   return { ...w, edges: [...w.edges, { from, to, ...(revise ? { revise: true } : {}) }] };
+}
+
+/** DEFAULT_MAX_LOOPS is a review's revise budget when its node sets none; the daemon uses the same. */
+export const DEFAULT_MAX_LOOPS = 3;
+
+/** reviseEdge is the loop a review or human gate sends work back along, if it has one. */
+export function reviseEdge(w: Workflow, from: string): WfEdge | undefined {
+  return w.edges.find((e) => e.revise && e.from === from);
+}
+
+/** loopTargets lists the earlier steps a review or gate can loop back to, in canvas order. */
+export function loopTargets(w: Workflow, from: string): WfNode[] {
+  return w.nodes.filter(
+    (n) => n.id !== from && (stageKinds.includes(n.kind) || n.kind === "compare") && reaches(w, n.id, from),
+  );
+}
+
+/** setLoop points the node's one revise edge at to, or removes the loop when to is "". */
+export function setLoop(w: Workflow, from: string, to: string): Workflow {
+  const rest = { ...w, edges: w.edges.filter((e) => !(e.revise && e.from === from)) };
+  return to ? connect(rest, from, to, true) : rest;
 }
 
 /** reaches reports whether an ordinary arrow path leads from a to b. */

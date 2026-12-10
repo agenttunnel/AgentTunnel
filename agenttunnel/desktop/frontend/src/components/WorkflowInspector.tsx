@@ -1,5 +1,5 @@
 import { supportsThinking, thinkingLevels } from "./ThinkingPicker";
-import { setEdgeWhen, slugify, uniqueKey, type LeadRuntime, type WfNode, type Workflow } from "../lib/workflow";
+import { DEFAULT_MAX_LOOPS, loopTargets, reviseEdge, setEdgeWhen, setLoop, slugify, uniqueKey, type LeadRuntime, type WfNode, type Workflow } from "../lib/workflow";
 
 /** WorkflowInspector edits the selected node. Every change goes back up whole,
  * so the page owns the workflow and saves it. */
@@ -163,17 +163,35 @@ export function WorkflowInspector({
         </label>
       )}
 
-      {node.kind === "review" && (
-        <label className="wf-field">
-          <span>Most revise passes</span>
-          <input
-            type="number"
-            min={0}
-            max={10}
-            value={node.maxLoops ?? 3}
-            onChange={(e) => patch({ maxLoops: Math.max(0, Math.min(10, Number(e.target.value) || 0)) })}
-          />
-        </label>
+      {(node.kind === "review" || node.kind === "human") && (
+        <>
+          <label className="wf-field">
+            <span>When changes are asked for, loop back to</span>
+            <select
+              value={reviseEdge(workflow, node.id)?.to ?? ""}
+              onChange={(e) => onChange(setLoop(workflow, node.id, e.target.value))}
+            >
+              <option value="">No loop (the run pauses for you)</option>
+              {loopTargets(workflow, node.id).map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.label || n.key}
+                </option>
+              ))}
+            </select>
+          </label>
+          {node.kind === "review" && reviseEdge(workflow, node.id) && (
+            <label className="wf-field">
+              <span>Most passes before it pauses for you</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={node.maxLoops || DEFAULT_MAX_LOOPS}
+                onChange={(e) => patch({ maxLoops: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })}
+              />
+            </label>
+          )}
+        </>
       )}
 
       {node.kind === "context" && node.source && (
@@ -266,6 +284,12 @@ export function EdgeInspector({
       <p className="wf-hint">
         {label(edge.from)} → {label(edge.to)}
       </p>
+      {edge.revise && (
+        <p className="wf-hint">
+          A loop: when {label(edge.from)} asks for changes, the work goes back to {label(edge.to)} and everything after
+          it runs again. Set the pass limit on {label(edge.from)}.
+        </p>
+      )}
       {!edge.revise && (
         <label className="wf-field">
           <span>When (optional)</span>

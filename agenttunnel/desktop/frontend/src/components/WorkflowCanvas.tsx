@@ -6,6 +6,7 @@ import {
   connect,
   connectionError,
   contextNode,
+  DEFAULT_MAX_LOOPS,
   DRAG_TYPE,
   edgePath,
   newNode,
@@ -261,6 +262,7 @@ export function WorkflowCanvas({
               pos={pos}
               selected={selectedEdge === i}
               onPick={pickEdge}
+              cap={e.revise && byId.get(e.from)?.kind === "review" ? byId.get(e.from)?.maxLoops || DEFAULT_MAX_LOOPS : undefined}
             />
           ))}
           {wire && wireFrom && (
@@ -307,9 +309,12 @@ const EdgeView = memo(function EdgeView({
   pos,
   selected,
   onPick,
+  cap,
 }: {
   index: number;
   edge: WfEdge;
+  /** The pass limit a loop arrow shows, when its source has one. */
+  cap?: number;
   from: WfNode | undefined;
   to: WfNode | undefined;
   pos: (n: WfNode) => { x: number; y: number };
@@ -335,6 +340,11 @@ const EdgeView = memo(function EdgeView({
         }}
       />
       <polygon className="wf-head" points={head} />
+      {edge.revise && (
+        <text className="wf-edge-when" x={mx} y={my - 6} textAnchor="middle">
+          {cap ? `↺ up to ${cap}` : "↺ loop"}
+        </text>
+      )}
       {edge.when && (
         <text className="wf-edge-when" x={mx} y={my - 6} textAnchor="middle">
           <title>{edge.when}</title>
@@ -378,7 +388,7 @@ const NodeView = memo(function NodeView({
       <rect width={NODE_W} height={NODE_H} rx={8} style={tint ? { stroke: tint } : undefined} />
       <text className="wf-kind" x={10} y={18}>
         {node.kind}
-        {node.kind === "review" && status?.loops ? ` · loop ${status.loops}` : ""}
+        {node.kind === "review" && status?.loops ? ` · loop ${status.loops}/${node.maxLoops || DEFAULT_MAX_LOOPS}` : ""}
       </text>
       <text className="wf-label" x={10} y={38}>
         {(node.label || node.key).slice(0, 22)}

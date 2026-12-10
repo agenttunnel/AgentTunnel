@@ -6,6 +6,9 @@ import {
   connectionError,
   contextNode,
   edgePath,
+  loopTargets,
+  reviseEdge,
+  setLoop,
   newNode,
   parseDragged,
   setEdgeWhen,
@@ -47,14 +50,20 @@ test("connect refuses what Validate refuses, with a reason", () => {
   expect(connectionError(w, "c", "o", false)).toContain("points only at a stage");
   expect(connectionError(w, "r", "d", false)).toContain("loop");
   expect(connectionError(w, "i", "d", true)).toContain("only a review or a human gate");
-  expect(connectionError(w, "r", "i", true)).toBe("");
+  expect(connectionError(w, "r", "d", true)).toBe("");
+  expect(connectionError(w, "r", "i", true)).toContain("before the review");
   expect(connect(w, "i", "d", true)).toBe(w);
 });
 
 test("a review can have one revise edge", () => {
   const w = connect(base(), "r", "d", true);
   expect(w.edges.filter((e) => e.revise)).toHaveLength(1);
-  expect(connectionError(w, "r", "i", true)).toContain("already has a revise edge");
+  const two: Workflow = {
+    ...w,
+    nodes: [...w.nodes, { id: "d2", key: "design-2", kind: "design", x: 200, y: 100 }],
+    edges: [...w.edges, { from: "p", to: "d2" }, { from: "d2", to: "r" }],
+  };
+  expect(connectionError(two, "r", "d2", true)).toContain("already has a revise edge");
 });
 
 test("keys are slugs and never collide", () => {
@@ -111,4 +120,17 @@ test("parseDragged accepts knowledge and deliverable cards only", () => {
   expect(parseDragged(JSON.stringify({ source: { type: "url", ref: "x" }, label: "A" }))).toBeNull();
   expect(parseDragged("")).toBeNull();
   expect(parseDragged("not json")).toBeNull();
+});
+
+test("a review loops back to an earlier step, and the loop can be moved or removed", () => {
+  const w = base();
+  expect(loopTargets(w, "r").map((n) => n.id)).toEqual(["d"]);
+  expect(loopTargets(w, "d")).toEqual([]);
+  const looped = setLoop(w, "r", "d");
+  expect(reviseEdge(looped, "r")).toEqual({ from: "r", to: "d", revise: true });
+  // Setting it again replaces the edge: a review keeps one loop.
+  expect(setLoop(looped, "r", "d").edges.filter((e) => e.revise)).toHaveLength(1);
+  expect(setLoop(looped, "r", "").edges.some((e) => e.revise)).toBe(false);
+  // A step after the review is no loop target.
+  expect(setLoop(w, "r", "i")).toEqual(w);
 });
