@@ -2,6 +2,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, 
 import type { ImageRef } from "../lib/rpc";
 import { LIVE_LIMIT, liveLogStore, type LiveLine, type ReplySource } from "../lib/liveLog";
 import { parseToolDiff } from "../lib/toolCalls";
+import { parseShellMessage } from "../lib/shellMessage";
 import { Markdown } from "./Markdown";
 import { PathText } from "./PathText";
 import { StreamingReply } from "./LiveLog";
@@ -138,6 +139,45 @@ export function useCopyState(copy: (text: string) => Promise<boolean>) {
   return [state, run] as const;
 }
 
+/** One shell-message copy button; it shows its own result for a moment. */
+function CopyPart({ label, title, text }: { label: string; title: string; text: string }) {
+  const actions = useContext(MessageActionsContext);
+  const [state, copy] = useCopyState((t) => actions?.copyText(t) ?? Promise.resolve(false));
+  return (
+    <button
+      type="button"
+      className={`msg-icon-btn msg-copy-btn${state === "idle" ? "" : ` ${state}`}`}
+      onClick={() => void copy(text)}
+      title={state === "failed" ? "Could not copy" : title}
+      aria-label={title}
+    >
+      <CopyIcon />
+      <span className="msg-btn-label" aria-live="polite">
+        {state === "copied" ? "Copied" : state === "failed" ? "Failed" : label}
+      </span>
+    </button>
+  );
+}
+
+/** A shell message copies its command, its output, or both, in place of the
+ * single whole-message copy. */
+function ShellCopyButtons({ text }: { text: string }) {
+  const parsed = useMemo(() => parseShellMessage(text), [text]);
+  if (!parsed) return null;
+  const { command, output } = parsed;
+  return (
+    <>
+      <CopyPart label="Command" title="Copy the command" text={command} />
+      <CopyPart label="Output" title="Copy the output" text={output} />
+      <CopyPart
+        label="Both"
+        title="Copy the command and its output"
+        text={output ? `$ ${command}\n${output}` : `$ ${command}`}
+      />
+    </>
+  );
+}
+
 /** One chat message. Memoized on its message plus its nav edge flags:
  * refreshing a busy thread re-renders only the blocks whose own message (or
  * first/last position) changed, and the action handlers arrive via
@@ -155,6 +195,7 @@ export const MessageBlock = memo(function MessageBlock({
   const imageConn = useContext(MessageImageContext);
   const [copyState, copy] = useCopyState((t) => actions?.copyText(t) ?? Promise.resolve(false));
   const answer = isAnswer(m);
+  const shellParts = m.author === "shell" && parseShellMessage(m.text) !== null;
   const lineCount = useMemo(() => (answer ? 0 : m.text.split("\n").length), [answer, m.text]);
   const long = !answer && (lineCount > CLAMP_LINES || m.text.length > CLAMP_CHARS);
   const [showAll, setShowAll] = useState(false);
@@ -185,18 +226,22 @@ export const MessageBlock = memo(function MessageBlock({
         </time>
       </div>
       <div className="msg-actions" role="toolbar" aria-label="Message actions">
-        <button
-          type="button"
-          className={`msg-icon-btn msg-copy-btn${copyState === "idle" ? "" : ` ${copyState}`}`}
-          onClick={() => void copy(m.text)}
-          title={copyState === "failed" ? "Could not copy" : "Copy"}
-          aria-label="Copy this message"
-        >
-          <CopyIcon />
-          <span className="msg-btn-label" aria-live="polite">
-            {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : ""}
-          </span>
-        </button>
+        {shellParts ? (
+          <ShellCopyButtons text={m.text} />
+        ) : (
+          <button
+            type="button"
+            className={`msg-icon-btn msg-copy-btn${copyState === "idle" ? "" : ` ${copyState}`}`}
+            onClick={() => void copy(m.text)}
+            title={copyState === "failed" ? "Could not copy" : "Copy"}
+            aria-label="Copy this message"
+          >
+            <CopyIcon />
+            <span className="msg-btn-label" aria-live="polite">
+              {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : ""}
+            </span>
+          </button>
+        )}
         {m.author === "user" && (
           <button
             type="button"

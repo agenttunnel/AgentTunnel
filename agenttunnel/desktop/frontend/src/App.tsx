@@ -37,6 +37,7 @@ import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
 import { ThreadWizard } from "./components/ThreadWizard";
+import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
   PANEL_BOUNDS,
@@ -3195,6 +3196,12 @@ export default function App() {
       setError("Remove the image that failed to upload before sending.", threadId);
       return;
     }
+    // Sending a message or a command follows it to the bottom of the thread,
+    // wherever the user had scrolled.
+    pinnedRef.current = true;
+    const stream = streamRef.current;
+    if (stream) stream.scrollTop = stream.scrollHeight;
+    setAtBottom(true);
     setInput("");
     setPastes((prev) => {
       const rest = { ...prev };
@@ -4005,8 +4012,11 @@ export default function App() {
   );
   const composerSlashCommands = useLatestCallback(() => slashCommands());
   const composerPickSlash = useLatestCallback((cmd: SlashCommand, runNow: boolean) => pickSlash(cmd, runNow));
+  // ArrowUp recalls sent prompts and `! command` lines alike, in sent order.
   const composerUserPrompts = useLatestCallback(() =>
-    (thread?.messages ?? []).filter((m) => m.author === "user").map((m) => m.text),
+    (thread?.messages ?? []).flatMap((m) =>
+      m.author === "user" ? [m.text] : m.author === "shell" ? (shellRecall(m.text) ?? []) : [],
+    ),
   );
 
   /** Makes the view on screen the default for threads that have not set their own. */
