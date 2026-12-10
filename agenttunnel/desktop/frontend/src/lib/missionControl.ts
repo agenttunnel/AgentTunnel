@@ -6,6 +6,7 @@
 
 import type { ThreadState, ThreadSummary } from "../App";
 import { leadStatus, type LeadStatus } from "../components/TurnActivity";
+import { placeOf } from "./threads";
 import { createFrameQueue, dropSnapshotOverlap, pushLiveLine, type LiveLine, type LogChunk } from "./liveLog";
 
 type Agent = NonNullable<ThreadState["agents"]>[string];
@@ -52,20 +53,86 @@ export function askerName(agents: ThreadState["agents"], roleNames: Record<strin
   return a ? a.name || roleNames[a.role] || a.role : "Agent";
 }
 
-/** The summary fields whose change means a thread's details are read again. */
+/**
+ * The summary fields whose change means a thread's details are read again.
+ * updatedAt moves on every durable event (usage, tasks, mailbox), so it counts
+ * only for an idle thread; a running one is re-read on its lifecycle events.
+ */
 export function detailKey(t: ThreadSummary): string {
-  return [t.updatedAt ?? "", t.pendingQuestions ?? 0, t.runningAgents ?? 0].join("\u001e");
+  const running = t.runningAgents ?? 0;
+  return [t.pendingQuestions ?? 0, running, running === 0 ? (t.updatedAt ?? "") : ""].join("\u001e");
 }
 
-/** Keeps the newest ROW_LINES lines. The newest lead line stays even when it
- * is older than that, so a long helper run cannot hide the lead's status. */
-export function trimLines(lines: LiveLine[], leads: ReadonlySet<string>): LiveLine[] {
+/** Events that can change a thread's leads, turn start or questions. Output and usage never do. */
+const DETAIL_EVENTS: ReadonlySet<string> = new Set([
+  "agent.status-changed",
+  "agent.task-dispatched",
+  "thread.message-sent",
+  "thread.leads-set",
+  "thread.subthread-spawned",
+  "thread.question-asked",
+  "thread.question-closed",
+]);
+
+/** Whether a thread event means the thread's details must be read again. */
+export function changesDetails(eventType: string): boolean {
+  return DETAIL_EVENTS.has(eventType);
+}
+
+/** Keeps the newest ROW_LINES lines, plus the newest line of each agent that
+ * fell before the cut. A status never depends on which agent leads (the trim can
+ * run before the turn is known), and the extra lines are bounded by the agent count. */
+export function trimLines(lines: LiveLine[]): LiveLine[] {
   if (lines.length <= ROW_LINES) return lines;
   const cut = lines.length - ROW_LINES;
-  for (let i = cut - 1; i >= 0; i--) {
-    if (leads.has(lines[i].agentId)) return [lines[i], ...lines.slice(cut)];
-  }
-  return lines.slice(cut);
+  const newestBefore = new Map<string, number>();
+  for (let i = 0; i < cut; i++) newestBefore.set(lines[i].agentId, i);
+  const head = [...newestBefore.values()].sort((a, b) => a - b).map((i) => lines[i]);
+  return [...head, ...lines.slice(cut)];
+}
+
+/** Orders items as `shown` ordered their ids, keeping each in its place; new ids
+ * come after, in the order given. A card does not move under the pointer. */
+export function keepOrder<T extends { id: string }>(shown: readonly string[], items: readonly T[]): T[] {
+  const byId = new Map(items.map((t): [string, T] => [t.id, t]));
+  const kept = shown.flatMap((id) => byId.get(id) ?? []);
+  const seen = new Set(shown);
+  return [...kept, ...items.filter((t) => !seen.has(t.id))];
+}
+
+/** The threads whose place is one of `places`: General or a configured project.
+ * A thread with no place (or a removed project) is left out. */
+export function threadsInPlaces<T extends { projectId?: string; general?: boolean }>(
+  threads: readonly T[],
+  places: ReadonlySet<string>,
+): T[] {
+  return threads.filter((t) => {
+    const place = placeOf(t);
+    return place !== undefined && places.has(place);
+  });
+}
+
+/**
+ * createReader runs one read per key at a time. A request that lands while a
+ * read is in flight runs once more after it, however many arrive meanwhile, so
+ * a slow reply is applied rather than superseded. `read` must settle, not throw.
+ */
+export function createReader(read: (key: string) => Promise<void>): (key: string) => void {
+  const busy = new Set<string>();
+  const again = new Set<string>();
+  const run = (key: string): void => {
+    if (busy.has(key)) {
+      again.add(key);
+      return;
+    }
+    busy.add(key);
+    const done = () => {
+      busy.delete(key);
+      if (again.delete(key)) run(key);
+    };
+    read(key).then(done, done);
+  };
+  return run;
 }
 
 const DETAIL_CHARS = 80;
@@ -129,7 +196,7 @@ export function createRunStore() {
     const touched = new Set<Row>();
     for (const { r, token, chunk } of items) {
       if (!r.open || r.token !== token || r.pending) continue;
-      r.lines = trimLines(pushLiveLine(r.lines, chunk), r.leads);
+      r.lines = trimLines(pushLiveLine(r.lines, chunk));
       touched.add(r);
     }
     for (const r of touched) refresh(r);
@@ -175,7 +242,7 @@ export function createRunStore() {
       if (!r || !r.open || r.token !== token || !r.pending) return;
       const fresh = dropSnapshotOverlap(entries, r.pending);
       r.pending = null;
-      r.lines = trimLines([...entries, ...fresh].reduce<LiveLine[]>(pushLiveLine, []), r.leads);
+      r.lines = trimLines([...entries, ...fresh].reduce<LiveLine[]>(pushLiveLine, []));
       refresh(r);
     },
 

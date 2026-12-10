@@ -8539,6 +8539,14 @@ button.danger-text {
   line-height: 1;
   cursor: pointer;
 }
+/* Shown on hover of its chip, or on keyboard focus. Opacity keeps the box, so the chip does not resize. */
+.mc-chip-del {
+  opacity: 0;
+}
+.mc-chip-project:hover .mc-chip-del,
+.mc-chip-del:focus-visible {
+  opacity: 1;
+}
 .mc-chip-del:hover:not(:disabled) {
   background: var(--err-soft);
   color: var(--err);
