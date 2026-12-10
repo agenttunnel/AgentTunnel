@@ -10,7 +10,7 @@
  * already runs the picked runtime instead of the roles' defaults.
  */
 
-import type { LeadRuntimeView } from "../App";
+import type { LeadRuntimeView } from "./appTypes";
 
 export type LaunchMode = "implement" | "plan" | "design" | "review";
 

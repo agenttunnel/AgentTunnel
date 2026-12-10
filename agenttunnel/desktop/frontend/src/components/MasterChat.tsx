@@ -27,7 +27,7 @@ import {
 import { REMOTE_DOT, remoteStateLabel, type RemoteStatus, type RemoteItem } from "../lib/remote";
 import { switchProps } from "../lib/switchProps";
 import { Dropdown, type DropdownOption } from "./Dropdown";
-import type { Project } from "../App";
+import type { Project } from "../lib/appTypes";
 import { Markdown } from "./Markdown";
 
 /** One rendered line, with a stable local key. A reply that failed validation

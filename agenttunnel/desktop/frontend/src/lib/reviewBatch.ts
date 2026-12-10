@@ -1,4 +1,4 @@
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "./appTypes";
 
 /** The most requests one batch takes; the daemon refuses more. */
 export const MAX_REVIEW_BATCH = 8;

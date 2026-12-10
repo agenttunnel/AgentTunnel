@@ -4,7 +4,7 @@
 // per running thread (not the whole log) and tells a row's listeners only when
 // its status label changes, so a streamed chunk re-renders at most one row.
 
-import type { ThreadState, ThreadSummary } from "../App";
+import type { ThreadState, ThreadSummary } from "./appTypes";
 import { leadStatus, type LeadStatus } from "../components/TurnActivity";
 import { placeOf } from "./threads";
 import { createFrameQueue, dropSnapshotOverlap, pushLiveLine, type LiveLine, type LogChunk } from "./liveLog";

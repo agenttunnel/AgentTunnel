@@ -32,7 +32,7 @@ import {
   parseLastLaunch,
 } from "../lib/launch";
 import type { LaunchConfig, LaunchMode } from "../lib/launch";
-import type { HarnessInfo, SettingsView } from "../App";
+import type { HarnessInfo, SettingsView } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
 import { chatTitle, newMasterThread, sendMaster, type MasterMessage } from "../lib/master";
 import { LaunchPanel } from "./LaunchPanel";

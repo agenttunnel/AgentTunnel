@@ -6,7 +6,7 @@
 // splits it on the side the pointer is nearest.
 
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { droppedThreadId, endThreadDrag, isThreadDrag } from "../lib/threadDrag";
 import { leaves, nearestSide, paneRects, type PaneLayout as Layout, type PaneLeaf, type Side } from "../lib/panes";

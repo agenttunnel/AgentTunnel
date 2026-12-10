@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ThreadState, ThreadSummary, Project } from "../App";
+import type { ThreadState, ThreadSummary, Project } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import type { LogChunk } from "../lib/liveLog";
 import { parseThreadEvent } from "../lib/threadFold";

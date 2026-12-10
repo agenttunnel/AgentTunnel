@@ -4,7 +4,7 @@
 // list, not in the project's own view.
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Project, ThreadSummary } from "../App";
+import type { Project, ThreadSummary } from "../lib/appTypes";
 import { soloHue } from "../lib/soloIdentity";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../lib/threadStatus";

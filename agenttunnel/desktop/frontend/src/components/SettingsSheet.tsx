@@ -10,7 +10,7 @@ import type {
   LeadRuntimeView,
   RoleConfigView,
   SettingsView,
-} from "../App";
+} from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { createStore, useStoreField } from "../lib/store";
 import { switchProps } from "../lib/switchProps";

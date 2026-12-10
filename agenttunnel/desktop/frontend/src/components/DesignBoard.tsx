@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ThreadState } from "../App";
+import type { ThreadState } from "../lib/appTypes";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
 import type { Rpc } from "../lib/rpc";
 import { DesignExport } from "./DesignExport";

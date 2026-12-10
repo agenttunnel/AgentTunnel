@@ -9,7 +9,7 @@ import {
   type LaunchConfig,
   type LaunchTeam,
 } from "../lib/launch";
-import type { LeadRuntimeView } from "../App";
+import type { LeadRuntimeView } from "../lib/appTypes";
 import type { OverlayProject } from "../lib/overlay";
 import { Dropdown } from "./Dropdown";
 

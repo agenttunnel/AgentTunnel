@@ -7,9 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
-  type ReactNode,
 } from "react";
 import { Events, Window } from "@wailsio/runtime";
 import {
@@ -30,9 +28,6 @@ import {
   fmtTokens,
   totalTokens,
   type ThreadUsage,
-  type TurnUsage,
-  type UsageEntry,
-  type UsageStep,
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
@@ -44,7 +39,6 @@ import {
   PANEL_BOUNDS,
   PanelToggle,
   SplitHandle,
-  clampWidth,
 } from "./components/PanelSplit";
 import { AgentGraph } from "./components/AgentGraph";
 import { DrawerToggle } from "./components/DrawerToggle";
@@ -54,7 +48,6 @@ import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { groupBoard } from "./lib/board";
-import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DiffLike, type DraftLike } from "./components/DiffView";
 import { RewindDialog, TurnChangesDialog } from "./components/RewindDialogs";
 import {
@@ -107,7 +100,6 @@ import { createMarkdownWriteTracker, readerPath } from "./lib/markdownWrites";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
 import { QuestionCard } from "./components/QuestionCard";
-import type { AgentQuestion } from "./lib/questions";
 import { AgentDetail } from "./components/AgentDetail";
 import { AgentTree, type DetailTab } from "./components/AgentTree";
 import { TeamProgress } from "./components/TeamProgress";
@@ -125,15 +117,14 @@ import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useHistory, type HistoryChange } from "./lib/history";
-import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
+import { isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
-import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
+import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
@@ -168,7 +159,6 @@ import {
   MessageActionsContext,
   MessageImageContext,
   TurnBlock,
-  type Message,
   type MessageActions,
   type MessageImageConn,
 } from "./components/Transcript";
@@ -214,648 +204,54 @@ import { appendLive, dropSnapshotOverlap, resetLive, type ReplySource } from "./
 import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } from "./lib/threadFold";
 import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
-import { useDialogFocus } from "./lib/dialogFocus";
-
-type Role = {
-  id: string;
-  name: string;
-  defaultHarness: string;
-  defaultModel: string;
-  builtin: boolean;
-};
-type Agent = {
-  id: string;
-  threadId?: string;
-  parentAgentId?: string;
-  name?: string;
-  role: string;
-  harness: string;
-  model: string;
-  /** The harness's own id for the latest run; set once the harness reports it. */
-  harnessSession?: string;
-  task: string;
-  dependsOn?: string[];
-  status: string;
-  reason?: string;
-  pipelineId?: string;
-  startedAt?: string;
-  endedAt?: string;
-};
-type LogEntry = { agentId: string; kind: string; text: string; at: string; tool?: ToolCall };
-/** submitted comments were already handed to the team in a review turn. */
-type ReviewComment = {
-  id: string;
-  file: string;
-  line: number;
-  endLine: number;
-  side?: "old" | "new";
-  body: string;
-  submitted: boolean;
-};
-/** A reviewer's inline thread on a diff line; replies run oldest first. */
-type ReviewThread = {
-  id: string;
-  file: string;
-  line: number;
-  endLine: number;
-  side?: "old" | "new";
-  body: string;
-  authorId: string;
-  status: "open" | "resolved";
-  replies?: { authorId: string; body: string; at: string }[] | null;
-  openedAt: string;
-  updatedAt: string;
-};
-/** One lead's runtime override. Empty fields inherit the Orchestrator role's runtime. */
-export type LeadRuntimeView = { harness?: string; model?: string; variant?: string };
-
-export type ThreadState = {
-  id: string;
-  title: string;
-  autoMode: boolean;
-  /** The thread's own auto-mode allowlist; empty inherits the environment's. */
-  autoApprovedModels?: Record<string, string[]> | null;
-  peerMailbox: boolean;
-  /** Ralph loop: a solo turn re-runs until its reply reports done. */
-  ralph?: boolean;
-  /** Seconds between workflow status reports while a turn runs; 0 is off. */
-  statusPeriodSeconds?: number;
-  /** Orchestrator team size; zero or absent means one lead. */
-  leads?: number;
-  /** Per-lead runtime overrides by lead index; an empty harness inherits the Orchestrator role. */
-  leadRuntimes?: LeadRuntimeView[];
-  /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
-  soloRuntime?: LeadRuntimeView;
-  /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
-  planRuntimes?: LeadRuntimeView[];
-  /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
-  designRuntime?: LeadRuntimeView;
-  /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
-  interview?: boolean;
-  /** The pull or merge request a review opened on; absent for the project's own branch. */
-  reviewUrl?: string;
-  /** The fixes a review handed off, oldest first: which findings went to which thread. */
-  reviewFixes?: ReviewFixLink[] | null;
-  /** The first review of a multi-request batch; absent for a single review. */
-  reviewBatch?: string;
-  /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
-  reviewAgents?: number;
-  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
-  pipelineFrom?: string;
-  messages: Message[] | null;
-  mailbox: MailboxMessage[] | null;
-  agents: Record<string, Agent> | null;
-  agentOrder: string[] | null;
-  usage: Record<string, UsageEntry> | null;
-  steps: Record<string, UsageStep[]> | null;
-  turn: number;
-  turns: TurnUsage[] | null;
-  shared: Record<string, string> | null;
-  /** Who last wrote each shared key; empty means the orchestrator. Absent on older daemons. */
-  sharedAuthors?: Record<string, string> | null;
-  sharedOrder?: string[] | null;
-  reviewComments: ReviewComment[] | null;
-  /** Reviewer threads on diff lines. Absent on daemons that predate them. */
-  reviewThreads?: ReviewThread[] | null;
-  /** Who started this thread; absent on daemons that predate it means user. */
-  owner?: "user" | "orchestrator";
-  /** A General thread: no project, no worktree. Absent means it has a project. */
-  general?: boolean;
-  /** Agent questions for the human, oldest first. Pending ones await an answer. */
-  questions?: AgentQuestion[] | null;
-  /** The agreed task list, in the order the leads added it. */
-  tasks?: TaskItem[] | null;
-};
-/** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
-export type ReviewFixKind = "subthread" | "thread" | "build";
-export type ReviewFindingRef = { key: string; title: string };
-/** One fix a review handed off, recorded by the daemon on the review thread. */
-export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
-
-export type ThreadSummary = {
-  id: string;
-  title: string;
-  projectId?: string;
-  /** A General thread: no project, no worktree. Absent means it has a project. */
-  general?: boolean;
-  /** The first human message, truncated by the daemon for list search. */
-  firstPrompt?: string;
-  /** Set on a subthread: the thread that started it. */
-  parentThreadId?: string;
-  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
-  pipelineFrom?: string;
-  /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
-  mode?: "design" | "plan" | "implement" | "review";
-  /** Who started this thread; absent (older threads) means user. */
-  owner?: "user" | "orchestrator";
-  updatedAt?: string;
-  messages: number;
-  agents: number;
-  /** The only agent's harness on a solo thread; drives the row's tint. */
-  harness?: string;
-  autoMode: boolean;
-  /** Filed by the user; shown in the board's Archived column. */
-  archived?: boolean;
-  runningAgents?: number;
-  staleAfterSeconds?: number;
-  stale?: boolean;
-  /** When the user last opened the thread; absent means never. */
-  lastSeenAt?: string;
-  /** A finished turn ended after the last view (derived by the daemon). */
-  unseen?: boolean;
-  /** Agent questions still waiting on the human. */
-  pendingQuestions?: number;
-  /** The thread's own worktree; its branch is what a PR is opened from. */
-  worktree?: { path: string; branch: string; base: string } | null;
-  /** The pull or merge request a review opened on. */
-  reviewUrl?: string;
-  /** The first review of a multi-request batch; the strip lists its members. */
-  reviewBatch?: string;
-  /** A draft has not had its first turn yet. */
-  draft?: boolean;
-  /** The GitLab issue the thread was started from, if any. */
-  issue?: { provider: string; iid: number; title: string; url: string } | null;
-  /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
-  soloRuntime?: LeadRuntimeView;
-  /** Plan panel; absent means not a plan thread. */
-  planRuntimes?: LeadRuntimeView[];
-  /** Design mode runtime; absent means not a design thread. */
-  designRuntime?: LeadRuntimeView;
-  /** Set while the thread is scheduled: it starts once these threads finish. */
-  waiting?: { dependsOn: string[]; prompt: string };
-  /** Thread ids whose completion has triggered relaunches of this one. */
-  triggeredFrom?: string[];
-  /** The thread that relaunched this one, when another thread controls it. */
-  controlledBy?: string;
-  /** The reviews that handed this thread findings to fix, with those findings. */
-  fixOf?: { reviewId: string; findings: ReviewFindingRef[] }[];
-};
-
-export type Project = { id: string; name: string; path: string; threads: number };
-
-/** The top-level pages shown when no project is open. */
-type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge" | "workflows";
-const HOME_LABEL: Record<HomePage, string> = {
-  home: "Home",
-  projects: "Projects",
-  threads: "All threads",
-  inherited: "Inherited context",
-  orchestrator: "Orchestrator",
-  worktrees: "Worktrees",
-  deliverables: "Deliverables",
-  stats: "Stats",
-  knowledge: "Knowledge",
-  workflows: "Workflows",
-};
-
-type DiffLine = { old?: number; new?: number; kind: string; text: string };
-type DiffFile = {
-  path: string;
-  oldPath?: string;
-  additions: number;
-  deletions: number;
-  lines: DiffLine[] | null;
-};
-type Diff = { files: DiffFile[] | null; raw: string; empty: boolean };
-export type HarnessInfo = {
-  all: string[];
-  available: string[];
-  enabled: string[] | null;
-  models: Record<string, string[]> | null;
-};
-export type RoleConfigView = {
-  id: string;
-  name: string;
-  harness: string;
-  model: string;
-  variant: string;
-  builtin: boolean;
-  enabled: boolean;
-  required: boolean;
-  experimental: boolean;
-};
-export type AutopilotModelView = { harness: string; model?: string; note?: string };
-/** The experimental Autopilot's setup. */
-export type AutopilotView = {
-  mode: "off" | "shadow" | "on";
-  endpoint: string;
-  decisionModel: string;
-  rules: string;
-  models: AutopilotModelView[];
-};
-export type SettingsView = {
-  /** Absent on a daemon that predates Autopilot. */
-  autopilot?: AutopilotView;
-  workdir: string;
-  autoMode: boolean;
-  /** Every harness key, each with its sorted approved model list. Saved per harness. */
-  approvedByHarness?: Record<string, string[]>;
-  /** Union across harnesses, kept for older readers. Do not send it back. */
-  approvedModels: string[] | null;
-  experimentalRoles: boolean;
-  /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
-  fluidUI?: boolean;
-  /** Experimental: the workflow builder shows, and workflows can be saved and run. */
-  workflows?: boolean;
-  roles: RoleConfigView[];
-  /** Master orchestrator override; empty fields inherit the Orchestrator role. */
-  lead?: LeadRuntimeView;
-  configPath: string;
-  staleAfterMinutes?: number;
-  /** The user's standing rules for review mode, sent to every reviewer pass. */
-  reviewRules?: string;
-};
-export type DependencyStatus = "ok" | "outdated" | "missing";
-export type DependencyView = {
-  name: string;
-  installed: boolean;
-  version?: string;
-  minVersion: string;
-  status: DependencyStatus;
-};
-
-/** Aside panel tabs: agents + usage are pinned; the rest are addable.
- * (The team graph, the file editor, and the shared context live as center tabs
- * beside Chat and Review. See `tab`.) */
-const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
-/** Environment-level pages, left of the open projects in the tab strip. */
-const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode; experimental?: boolean }[] = [
-  {
-    page: "home",
-    label: "Home",
-    title: "What needs you, what is running, and where to pick up",
-    icon: (
-      <>
-        <path d="M3 10.5 12 3l9 7.5" />
-        <path d="M5 9.5V21h14V9.5" />
-        <path d="M10 21v-6h4v6" />
-      </>
-    ),
-  },
-  {
-    page: "projects",
-    label: "Projects",
-    title: "All projects",
-    icon: (
-      <>
-        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-      </>
-    ),
-  },
-  {
-    page: "threads",
-    label: "Threads",
-    title: `Every project's threads in one list (${ALT}Tab)`,
-    icon: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
-  },
-  {
-    page: "inherited",
-    label: "Inherited",
-    title: "Context every agent inherits, and suggested harness improvements",
-    icon: (
-      <>
-        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-      </>
-    ),
-  },
-  {
-    page: "orchestrator",
-    label: "Orchestrator",
-    title: "Master orchestrator: work across projects",
-    icon: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
-  },
-  {
-    page: "worktrees",
-    label: "Worktrees",
-    title: "Every project's worktrees",
-    icon: (
-      <>
-        <line x1="6" y1="3" x2="6" y2="15" />
-        <circle cx="18" cy="6" r="3" />
-        <circle cx="6" cy="18" r="3" />
-        <path d="M18 9a9 9 0 0 1-9 9" />
-      </>
-    ),
-  },
-  {
-    page: "deliverables",
-    label: "Deliverables",
-    title: "Each thread's turn output as markdown, with a link back to the thread",
-    icon: (
-      <>
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <path d="M14 2v6h6M8 13h8M8 17h5" />
-      </>
-    ),
-  },
-  {
-    page: "stats",
-    label: "Stats",
-    title: "Harness stats across all projects",
-    icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
-  },
-  {
-    page: "workflows",
-    label: "Workflows",
-    title: "Experimental: draw a workflow once and run it on any task",
-    experimental: true,
-    icon: (
-      <>
-        <rect x="3" y="3" width="6" height="5" rx="1" />
-        <rect x="15" y="16" width="6" height="5" rx="1" />
-        <rect x="15" y="3" width="6" height="5" rx="1" />
-        <path d="M9 5.5h6M18 8v8M9 5.5 15 18.5" />
-      </>
-    ),
-  },
-  {
-    page: "knowledge",
-    label: "Knowledge",
-    title: "Knowledge graph: what every project's threads found",
-    icon: (
-      <>
-        <circle cx="6" cy="6" r="2.5" />
-        <circle cx="18" cy="8" r="2.5" />
-        <circle cx="10" cy="18" r="2.5" />
-        <path d="M8.3 7l7.4 1M7 8.3l2.2 7.4M16.5 10l-4.8 6" />
-      </>
-    ),
-  },
-];
-
-/** How the project's threads are laid out: the card list or the status board. */
-type ThreadView = "list" | "board";
-/** A modal sheet over a dimmed overlay: role, modal, name, and focus held inside. */
-function ModalSheet({
-  label,
-  onDismiss,
-  children,
-}: {
-  label: string;
-  onDismiss: () => void;
-  children: ReactNode;
-}) {
-  const box = useDialogFocus<HTMLDivElement>();
-  return (
-    <div className="overlay" onClick={onDismiss}>
-      <div
-        ref={box}
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function loadThreadView(): ThreadView {
-  if (getPref("at.threadView") === "board") return "board";
-  return "list";
-}
-
-/** When the daily worktree scan last completed, or 0 when it never has. */
-function loadWorktreeScanAt(): number {
-  try {
-    const at = Number(window.localStorage.getItem(WORKTREE_SCAN_KEY));
-    return Number.isFinite(at) && at > 0 ? at : 0;
-  } catch {
-    /* private mode: scan once per launch */
-  }
-  return 0;
-}
-
-function saveWorktreeScanAt(at: number) {
-  try {
-    window.localStorage.setItem(WORKTREE_SCAN_KEY, String(at));
-  } catch {
-    /* private mode: the next launch scans again */
-  }
-}
-
-/** How often the board re-reads PR state while it is open. */
-const THREAD_PR_POLL_MS = 20_000;
-/** The Worktrees page leans on PR state for its merged highlights, so it checks
- * sooner and more often than the board. pr.states is a cache peek; the forge
- * refresh keeps its own TTL, so polling does not add CLI calls. */
-const WORKTREE_PR_POLL_MS = 10_000;
-const WORKTREE_PR_WARM_MS = 3_000;
-/** Worktree lists run git in every checkout, so the global page loads a few
- * projects at a time instead of forking every project's git at once. */
-const WORKTREE_PROJECT_BATCH = 3;
-/** The daily prune scan runs in the background, once per day per client. It
- * looks at every project's checkouts, waits for pr.states to answer (the first
- * peek starts the forge fetch), then asks before removing anything. */
-const WORKTREE_SCAN_MS = 24 * 60 * 60_000;
-const WORKTREE_SCAN_CHECK_MS = 15 * 60_000;
-const WORKTREE_SCAN_RETRY_MS = 4_000;
-const WORKTREE_SCAN_TIMEOUT_MS = 90_000;
-const WORKTREE_SCAN_START_DELAY_MS = 2_500;
-const WORKTREE_SCAN_KEY = "at.worktreeScan";
-/** After a detached send, how long to wait for the turn to appear before
- * treating a busy flag with no visible turn as stale (the start failed before
- * any agent existed). */
-const DETACHED_START_GRACE_MS = 60_000;
-/** Playful verbs for the setup view's Start button. */
-const START_VERBS = [
-  "Brewing",
-  "Noodling",
-  "Wrangling",
-  "Tinkering",
-  "Conjuring",
-  "Herding",
-  "Scheming",
-  "Juggling",
-  "Puzzling",
-  "Dreaming",
-];
-
-/** How long a visible diff waits after a finished tool call before it re-reads the working tree. */
-const DIFF_LIVE_MS = 1500;
-
-/** The activity log box is shown unless the viewer collapsed it; the choice persists. */
-function loadLogsOpen(): boolean {
-  return getPref("at.logsOpen") !== "false";
-}
-
-function sameThreadState(a: BoardThreadState, b: BoardThreadState): boolean {
-  if (a.dirty !== b.dirty || a.prKnown !== b.prKnown) return false;
-  const p = a.pr;
-  const q = b.pr;
-  if (!p || !q) return p === q;
-  return p.number === q.number && p.url === q.url && p.state === q.state && p.draft === q.draft && p.reviewDecision === q.reviewDecision;
-}
-
-/** Keeps the entries that did not change, so memoized board cards keep their props. */
-function mergeThreadStates(
-  prev: Record<string, BoardThreadState>,
-  next: Record<string, BoardThreadState>,
-): Record<string, BoardThreadState> {
-  const ids = Object.keys(next);
-  let changed = ids.length !== Object.keys(prev).length;
-  const out: Record<string, BoardThreadState> = {};
-  for (const id of ids) {
-    const old = prev[id];
-    const cur = next[id];
-    if (old && sameThreadState(old, cur)) {
-      out[id] = old;
-    } else {
-      out[id] = cur;
-      changed = true;
-    }
-  }
-  return changed ? out : prev;
-}
-
-/** Structural equality for wire JSON: walks both values and stops at the first difference, allocating nothing. */
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  const ra = a as Record<string, unknown>;
-  const rb = b as Record<string, unknown>;
-  const keys = Object.keys(ra);
-  if (keys.length !== Object.keys(rb).length) return false;
-  for (const k of keys) {
-    if (!Object.prototype.hasOwnProperty.call(rb, k) || !sameValue(ra[k], rb[k])) return false;
-  }
-  return true;
-}
-
-/** Returns `prev` when `next` holds the same data, so state setters keep the old reference and skip the re-render. */
-function keepSame<T>(prev: T, next: T): T {
-  return sameValue(prev, next) ? prev : next;
-}
-
-/** Projects opened as tabs, remembered across restarts. */
-function loadOpenProjects(): string[] {
-  try {
-    const raw = getPref("at.openProjects");
-    if (raw) {
-      const ids = JSON.parse(raw) as unknown;
-      if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === "string");
-    }
-  } catch {
-    /* corrupt: start with no tabs */
-  }
-  return [];
-}
-
-function loadAsideTabs(): AsideTabId[] {
-  try {
-    const raw = getPref("at.asideTabs");
-    if (raw) {
-      const ids = (JSON.parse(raw) as string[]).filter((id): id is AsideTabId => id in ASIDE_META);
-      for (const p of ASIDE_PINNED) if (!ids.includes(p)) ids.unshift(p);
-      if (ids.length > 0) return ids;
-    }
-  } catch {
-    /* corrupt: fall through to defaults */
-  }
-  return [...ASIDE_PINNED];
-}
-
-type PanelLayout = {
-  sidebarW: number;
-  sidebarOpen: boolean;
-};
-
-/** Panel sizes and collapsed state persist per viewer; a corrupt entry falls back. */
-function loadLayout(): PanelLayout {
-  const { sidebar } = PANEL_BOUNDS;
-  const fallback: PanelLayout = {
-    sidebarW: sidebar.def,
-    sidebarOpen: true,
-  };
-  try {
-    const raw = getPref("at.layout");
-    if (!raw) return fallback;
-    const v = JSON.parse(raw) as Partial<PanelLayout>;
-    const width = (n: unknown, b: { min: number; max: number; def: number }) =>
-      typeof n === "number" && Number.isFinite(n) ? clampWidth(n, b.min, b.max) : b.def;
-    return {
-      sidebarW: width(v.sidebarW, sidebar),
-      sidebarOpen: v.sidebarOpen !== false,
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-// Release notes for the build that an update just installed. The daemon hands
-// them out once, on the first start of that version.
-interface ReleaseNotes {
-  version: string;
-  body: string;
-}
-
-/** Tab strips stay divs so they can hold a close control, which a button may
- * not. They get the keyboard behavior a button would otherwise provide. */
-function tabProps(selected: boolean, onSelect: () => void) {
-  return {
-    role: "tab" as const,
-    "aria-selected": selected,
-    tabIndex: 0,
-    onClick: onSelect,
-    onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onSelect();
-      }
-    },
-  };
-}
-
-/** UI state that belongs to one thread. A thread with no value of its own reads
- * the global default; writing sets only that thread's value. Writing while no
- * thread is selected changes the default. `storageKey` keeps the default across
- * launches; a thread's own values live for the session. */
-function useThreadScoped<T>(threadId: string | null, initial: T | (() => T), storageKey?: string) {
-  const [fallback, setFallback] = useState<T>(() => {
-    if (storageKey) {
-      try {
-        const raw = getPref(storageKey);
-        if (raw !== null) return JSON.parse(raw) as T;
-      } catch {
-        /* corrupt: use the built-in default */
-      }
-    }
-    return typeof initial === "function" ? (initial as () => T)() : initial;
-  });
-  const [byThread, setByThread] = useState<Record<string, T>>({});
-  const threadRef = useRef(threadId);
-  threadRef.current = threadId;
-  const fallbackRef = useRef(fallback);
-  fallbackRef.current = fallback;
-  useEffect(() => {
-    if (!storageKey) return;
-    setPref(storageKey, JSON.stringify(fallback));
-  }, [fallback, storageKey]);
-  const value = threadId !== null && threadId in byThread ? byThread[threadId] : fallback;
-  const set = useCallback((next: T | ((prev: T) => T)) => {
-    const id = threadRef.current;
-    const apply = (prev: T) => (typeof next === "function" ? (next as (p: T) => T)(prev) : next);
-    if (id === null) setFallback((prev) => apply(prev));
-    else setByThread((prev) => ({ ...prev, [id]: apply(id in prev ? prev[id] : fallbackRef.current) }));
-  }, []);
-  return [value, set, setFallback] as const;
-}
-
-// The jump-to-top pill appears once the stream is scrolled this far down.
-const TOP_SHOW = 240;
+import { ModalSheet } from "./components/ModalSheet";
+import { ENV_PAGES } from "./components/EnvPages";
+import {
+  ASIDE_PINNED,
+  loadAsideTabs,
+  loadLayout,
+  loadLogsOpen,
+  loadOpenProjects,
+  loadThreadView,
+  loadWorktreeScanAt,
+  saveWorktreeScanAt,
+  type PanelLayout,
+} from "./lib/persisted";
+import {
+  DETACHED_START_GRACE_MS,
+  DIFF_LIVE_MS,
+  START_VERBS,
+  THREAD_PR_POLL_MS,
+  TOP_SHOW,
+  WORKTREE_PR_POLL_MS,
+  WORKTREE_PR_WARM_MS,
+  WORKTREE_PROJECT_BATCH,
+  WORKTREE_SCAN_CHECK_MS,
+  WORKTREE_SCAN_MS,
+  WORKTREE_SCAN_RETRY_MS,
+  WORKTREE_SCAN_START_DELAY_MS,
+  WORKTREE_SCAN_TIMEOUT_MS,
+} from "./lib/appConstants";
+import { keepSame, mergeThreadStates } from "./lib/merge";
+import { tabProps } from "./lib/tabProps";
+import { useThreadScoped } from "./lib/useThreadScoped";
+import {
+  HOME_LABEL,
+  type Agent,
+  type Diff,
+  type HarnessInfo,
+  type HomePage,
+  type LogEntry,
+  type Project,
+  type ReleaseNotes,
+  type Role,
+  type SettingsView,
+  type ThreadState,
+  type ThreadSummary,
+  type ThreadView,
+  type LeadRuntimeView,
+  type RoleConfigView,
+} from "./lib/appTypes";
 
 export default function App() {
   const [status, setStatus] = useState<"connecting" | "online" | "reconnecting" | "offline">("connecting");
