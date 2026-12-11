@@ -159,7 +159,11 @@ func frameEvents(raw map[string]any) []Event {
 	// adds every usage event and would double count.
 	if frameType == "assistant" || frameType == "user" {
 		if msg, ok := raw["message"].(map[string]any); ok {
-			out := contentEvents(msg["content"])
+			content := msg["content"]
+			if frameType == "user" {
+				content = toolResultBlocks(content)
+			}
+			out := contentEvents(content)
 			// The assistant frame names the model that answered, which can
 			// differ from the one requested when the harness runs its default.
 			if model := firstString(msg, "model"); frameType == "assistant" && model != "" {
@@ -435,6 +439,22 @@ func contentEvents(v any) []Event {
 			out = append(out, toolUseEvent(m)...)
 		case "tool_result":
 			out = append(out, toolResultEvent(m)...)
+		}
+	}
+	return out
+}
+
+// toolResultBlocks keeps only the tool_result blocks of a user message. Text in
+// a user frame is never the agent's answer: it is the prompt echoed back, or
+// text the harness injected on the model's behalf (a loaded skill's "Base
+// directory for this skill" body, system reminders). Showing it leaks harness
+// internals into the transcript.
+func toolResultBlocks(v any) []any {
+	blocks, _ := v.([]any)
+	var out []any
+	for _, block := range blocks {
+		if m, ok := block.(map[string]any); ok && strings.EqualFold(firstString(m, "type"), "tool_result") {
+			out = append(out, block)
 		}
 	}
 	return out
