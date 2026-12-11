@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ReviewFindingRef, ReviewFixKind, ReviewFixLink, ThreadState, ThreadSummary } from "../App";
+import type { ReviewFindingRef, ReviewFixKind, ReviewFixLink, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { useEscapeClose } from "../lib/escape";
 import { getPref, setPref } from "../lib/prefs";
 import { useStreamingLine, type ReplySource } from "../lib/liveLog";

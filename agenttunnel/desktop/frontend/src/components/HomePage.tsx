@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Project, ThreadSummary } from "../App";
+import type { Project, ThreadSummary } from "../lib/appTypes";
 import { getMasterSummary, type MasterSummary } from "../lib/master";
 import type { Rpc } from "../lib/rpc";
 import { homeInsights } from "../lib/home";

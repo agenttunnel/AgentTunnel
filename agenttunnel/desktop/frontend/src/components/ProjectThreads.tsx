@@ -3,7 +3,7 @@
 // keeps a keystroke in the search box from re-rendering the app.
 
 import { memo, type MouseEvent } from "react";
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "../lib/appTypes";
 import { soloHue } from "../lib/soloIdentity";
 import { clickable } from "../lib/switchProps";
 import { useProjectThreads } from "./Sidebar/ThreadList";

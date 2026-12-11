@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Project, ThreadSummary } from "../App";
+import type { Project, ThreadSummary } from "../lib/appTypes";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
 import { useDialogFocus } from "../lib/dialogFocus";
 

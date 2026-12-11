@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
+import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
 import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
 import { Dropdown, type DropdownOption } from "./Dropdown";
