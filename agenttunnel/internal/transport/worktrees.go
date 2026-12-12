@@ -414,3 +414,51 @@ func (d *Dispatcher) worktreePrune(ctx context.Context, projectID string) (any, 
 	}
 	return map[string]any{"ok": true}, nil
 }
+
+// registerWorktreeHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerWorktreeHandlers(m map[string]handler) {
+	addHandler(m, "worktree.list", d.rpcWorktreeList)
+	addHandler(m, "worktree.create", d.rpcWorktreeCreate)
+	addHandler(m, "worktree.remove", d.rpcWorktreeRemove)
+	addHandler(m, "worktree.prune", d.rpcWorktreePrune)
+}
+
+func (d *Dispatcher) rpcWorktreeList(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ProjectID string `json:"projectId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.worktreeList(ctx, p.ProjectID)
+}
+
+func (d *Dispatcher) rpcWorktreeCreate(ctx context.Context, req Request) (any, error) {
+	var p threadParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.worktreeCreate(ctx, p.ThreadID)
+}
+
+func (d *Dispatcher) rpcWorktreeRemove(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ProjectID string `json:"projectId"`
+		Path      string `json:"path"`
+		Force     bool   `json:"force"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.worktreeRemove(ctx, p.ProjectID, p.Path, p.Force)
+}
+
+func (d *Dispatcher) rpcWorktreePrune(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ProjectID string `json:"projectId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.worktreePrune(ctx, p.ProjectID)
+}

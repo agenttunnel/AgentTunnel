@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -202,4 +203,14 @@ func renderSearch(g *knowledge.Graph, query string) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// registerKnowledgeHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerKnowledgeHandlers(m map[string]handler) {
+	addHandler(m, "knowledge.graph", d.rpcKnowledge)
+	addHandler(m, "knowledge.node", d.rpcKnowledge)
+}
+
+func (d *Dispatcher) rpcKnowledge(ctx context.Context, req Request) (any, error) {
+	return d.handleKnowledge(req)
 }

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 )
 
 // RemoteItem is one connectivity row in the desktop's Remote section. State is
@@ -111,4 +112,72 @@ func (d *Dispatcher) BroadcastRemoteStatus() {
 		return
 	}
 	d.remoteNotifier(d.RemoteStatus())
+}
+
+// registerRemoteHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerRemoteHandlers(m map[string]handler) {
+	addHandler(m, "remote.status", d.rpcRemoteStatus)
+	addHandler(m, "remote.whatsapp.connect", d.rpcRemoteWhatsappConnect)
+	addHandler(m, "remote.whatsapp.disconnect", d.rpcRemoteWhatsappDisconnect)
+	addHandler(m, "remote.whatsapp.control", d.rpcRemoteWhatsappControl)
+}
+
+func (d *Dispatcher) rpcRemoteStatus(ctx context.Context, req Request) (any, error) {
+	st := d.RemoteStatus()
+	if isRelayedSession(ctx) {
+		// A pairing QR is a secret: the phone that reaches this daemon
+		// through the relay must never be handed another surface's link.
+		for i := range st.Items {
+			st.Items[i].QR = ""
+		}
+	}
+	return st, nil
+}
+
+func (d *Dispatcher) rpcRemoteWhatsappConnect(ctx context.Context, req Request) (any, error) {
+	if d.remote == nil {
+		return nil, errors.New("WhatsApp is unavailable")
+	}
+	err := d.remote.Connect(ctx)
+	// The bridge may finish connecting later, but a failure is already a
+	// state change every client should see.
+	d.BroadcastRemoteStatus()
+	if err != nil {
+		return nil, err
+	}
+	return d.RemoteStatus(), nil
+}
+
+func (d *Dispatcher) rpcRemoteWhatsappDisconnect(ctx context.Context, req Request) (any, error) {
+	if d.remote == nil {
+		return nil, errors.New("WhatsApp is unavailable")
+	}
+	err := d.remote.Disconnect()
+	d.BroadcastRemoteStatus()
+	if err != nil {
+		return nil, err
+	}
+	return d.RemoteStatus(), nil
+}
+
+func (d *Dispatcher) rpcRemoteWhatsappControl(ctx context.Context, req Request) (any, error) {
+	// Inbound control lets the linked account's own chat drive the
+	// orchestrator, so it is a desktop-only setting: a relayed phone cannot
+	// reach remote.whatsapp.* at all.
+	if d.remote == nil {
+		return nil, errors.New("WhatsApp is unavailable")
+	}
+	var p struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if p.Enabled != nil {
+		if err := d.remote.SetControl(*p.Enabled); err != nil {
+			return nil, err
+		}
+		d.BroadcastRemoteStatus()
+	}
+	return ControlState{Enabled: d.remote.Control()}, nil
 }

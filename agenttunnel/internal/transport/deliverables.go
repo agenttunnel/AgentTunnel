@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
 )
 
@@ -39,4 +40,27 @@ func (d *Dispatcher) deliverableList(ctx context.Context) (any, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedAt.After(out[j].ModifiedAt) })
 	return map[string]any{"deliverables": out}, nil
+}
+
+// registerDeliverableHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerDeliverableHandlers(m map[string]handler) {
+	addHandler(m, "deliverable.read", d.rpcDeliverableRead)
+	addHandler(m, "deliverable.list", d.rpcDeliverableList)
+}
+
+func (d *Dispatcher) rpcDeliverableRead(ctx context.Context, req Request) (any, error) {
+	// Like markdown.read, a thread's own checkout only: the client names a
+	// file in the thread's deliverables folder, never a workdir.
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Path     string             `json:"path"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return files.ReadDeliverable(d.threadWorkdir(ctx, p.ThreadID), string(p.ThreadID), p.Path)
+}
+
+func (d *Dispatcher) rpcDeliverableList(ctx context.Context, req Request) (any, error) {
+	return d.deliverableList(ctx)
 }

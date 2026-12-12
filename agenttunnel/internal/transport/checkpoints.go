@@ -394,3 +394,37 @@ func (d *Dispatcher) dropCheckpointRefs(ctx context.Context, st *domain.ThreadSt
 		d.auditLog("checkpoint.refs.failed", map[string]any{"threadId": string(id), "error": err.Error()})
 	}
 }
+
+// registerCheckpointHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerCheckpointHandlers(m map[string]handler) {
+	addHandler(m, "thread.checkpoints", d.rpcThreadCheckpoints)
+	addHandler(m, "thread.checkpoint.diff", d.rpcThreadCheckpointDiff)
+	addHandler(m, "thread.rewind", d.rpcThreadRewind)
+}
+
+func (d *Dispatcher) rpcThreadCheckpoints(ctx context.Context, req Request) (any, error) {
+	var p threadParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.checkpointList(ctx, p.ThreadID)
+}
+
+func (d *Dispatcher) rpcThreadCheckpointDiff(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID     contracts.ThreadID `json:"threadId"`
+		CheckpointID string             `json:"checkpointId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.checkpointDiff(ctx, p.ThreadID, p.CheckpointID)
+}
+
+func (d *Dispatcher) rpcThreadRewind(ctx context.Context, req Request) (any, error) {
+	var p rewindParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.rewindThread(ctx, p)
+}

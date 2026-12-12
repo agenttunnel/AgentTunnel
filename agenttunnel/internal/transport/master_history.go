@@ -361,3 +361,62 @@ func (d *Dispatcher) MasterReport(ctx context.Context) string {
 func (d *Dispatcher) MasterReporterEnabled() bool {
 	return d.settings != nil && d.settings.MasterReporter()
 }
+
+// registerMasterHistoryHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerMasterHistoryHandlers(m map[string]handler) {
+	addHandler(m, "master.history.new", d.rpcMasterHistoryNew)
+	addHandler(m, "master.history.list", d.rpcMasterHistoryList)
+	addHandler(m, "master.history.open", d.rpcMasterHistoryOpen)
+	addHandler(m, "master.history.delete", d.rpcMasterHistoryDelete)
+}
+
+func (d *Dispatcher) rpcMasterHistoryNew(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		Title string `json:"title"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if d.engine == nil {
+		return nil, errors.New("threads are unavailable")
+	}
+	id, st, err := d.newMasterConversation(ctx, p.Title)
+	if err != nil {
+		return nil, err
+	}
+	return MasterThreadDetail{ID: id, Title: st.Title, UpdatedAt: st.UpdatedAt, Messages: []MasterHistoryMessage{}}, nil
+}
+
+func (d *Dispatcher) rpcMasterHistoryList(ctx context.Context, req Request) (any, error) {
+	return d.masterThreadSummaries(ctx)
+}
+
+func (d *Dispatcher) rpcMasterHistoryOpen(ctx context.Context, req Request) (any, error) {
+	var p threadParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	st, err := d.masterThreadState(ctx, p.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	return MasterThreadDetail{
+		ID: p.ThreadID, Title: st.Title, UpdatedAt: st.UpdatedAt,
+		Messages: openMasterMessages(st),
+	}, nil
+}
+
+func (d *Dispatcher) rpcMasterHistoryDelete(ctx context.Context, req Request) (any, error) {
+	var p threadParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if _, err := d.masterThreadState(ctx, p.ThreadID); err != nil {
+		return nil, err
+	}
+	// A master conversation owns no worktree; there is never one to remove.
+	if err := d.deleteThread(ctx, p.ThreadID, false); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}

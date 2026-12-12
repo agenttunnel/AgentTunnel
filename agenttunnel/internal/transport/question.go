@@ -285,3 +285,43 @@ func pendingQuestions(st *domain.ThreadState) int {
 	}
 	return n
 }
+
+// registerQuestionHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerQuestionHandlers(m map[string]handler) {
+	addHandler(m, "question.answer", d.rpcQuestionAnswer)
+	addHandler(m, "question.dismiss", d.rpcQuestionDismiss)
+}
+
+func (d *Dispatcher) rpcQuestionAnswer(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID   contracts.ThreadID `json:"threadId"`
+		QuestionID string             `json:"questionId"`
+		Selected   []string           `json:"selected"`
+		Text       string             `json:"text"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.resolveQuestion(ctx, p.ThreadID, p.QuestionID, contracts.QuestionClosed{
+		Answered: true, Selected: p.Selected, Text: p.Text,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (d *Dispatcher) rpcQuestionDismiss(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID   contracts.ThreadID `json:"threadId"`
+		QuestionID string             `json:"questionId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.resolveQuestion(ctx, p.ThreadID, p.QuestionID, contracts.QuestionClosed{
+		Reason: contracts.ReasonQuestionDeclined,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -379,4 +380,146 @@ func firstLine(title, task string) string {
 		t = string(r[:80])
 	}
 	return t
+}
+
+// registerReviewHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerReviewHandlers(m map[string]handler) {
+	addHandler(m, "review.submit", d.rpcReviewSubmit)
+	addHandler(m, "review.diff", d.rpcReviewDiff)
+	addHandler(m, "review.open", d.rpcReviewOpen)
+	addHandler(m, "review.openMany", d.rpcReviewOpenMany)
+	addHandler(m, "review.branch", d.rpcReviewBranch)
+	addHandler(m, "review.fix", d.rpcReviewFix)
+	addHandler(m, "review.comment", d.rpcReviewComment)
+}
+
+func (d *Dispatcher) rpcReviewSubmit(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	st, err := d.engine.State(ctx, p.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Exists {
+		return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
+	}
+	if st.SoloRuntime != nil {
+		return nil, errors.New("turn solo mode off to submit review comments")
+	}
+	if st.Planning() {
+		return nil, errors.New("turn plan mode off to submit review comments")
+	}
+	var pending []contracts.ReviewCommentAdded
+	var ids []string
+	for _, c := range st.ReviewComments {
+		if c.Submitted {
+			continue
+		}
+		pending = append(pending, c.ReviewCommentAdded)
+		ids = append(ids, c.ID)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("no pending review comments")
+	}
+	text := domain.ReviewRequest(pending)
+	return d.runTurn(ctx, p.ThreadID, text, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdReviewSubmit, ThreadID: p.ThreadID, Text: text,
+		ReviewSubmit: &contracts.ReviewCommentsSubmitted{CommentIDs: ids},
+	})
+}
+
+func (d *Dispatcher) rpcReviewDiff(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Workdir  string             `json:"workdir"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	wd := p.Workdir
+	if wd == "" {
+		if d.isGeneral(ctx, p.ThreadID) {
+			return gitdiff.Diff{Files: []gitdiff.File{}, Empty: true}, nil
+		}
+		wd = d.threadWorkdir(ctx, p.ThreadID)
+	}
+	return gitdiff.WorkingTreeDiff(ctx, wd)
+}
+
+func (d *Dispatcher) rpcReviewOpen(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		URL      string             `json:"url"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.reviewOpen(ctx, p.ThreadID, p.URL)
+}
+
+func (d *Dispatcher) rpcReviewOpenMany(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		URLs     []string           `json:"urls"`
+		Prompt   string             `json:"prompt"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.reviewOpenMany(ctx, p.ThreadID, p.URLs, p.Prompt)
+}
+
+func (d *Dispatcher) rpcReviewBranch(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.reviewBranch(ctx, p.ThreadID)
+}
+
+func (d *Dispatcher) rpcReviewFix(ctx context.Context, req Request) (any, error) {
+	var p reviewFixParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.reviewFix(ctx, p)
+}
+
+func (d *Dispatcher) rpcReviewComment(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		File     string             `json:"file"`
+		Line     int                `json:"line"`
+		EndLine  int                `json:"endLine"`
+		Side     string             `json:"side"`
+		Body     string             `json:"body"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	comment := &contracts.ReviewCommentAdded{
+		ID:        d.nextID(),
+		File:      p.File,
+		Line:      p.Line,
+		EndLine:   p.EndLine,
+		Side:      p.Side,
+		Body:      p.Body,
+		AuthorID:  "user",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := d.engine.Dispatch(ctx, contracts.Command{
+		ID:            d.nextID(),
+		Type:          contracts.CmdReviewCommentAdd,
+		ThreadID:      p.ThreadID,
+		ReviewComment: comment,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
 }
