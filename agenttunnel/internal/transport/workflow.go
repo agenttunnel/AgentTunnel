@@ -31,8 +31,11 @@ type workflowRunner struct {
 }
 
 // SetWorkflowNotifier installs the callback the daemon uses to tell clients a
-// run changed. The argument is the run id.
+// run changed. The argument is the run id. The runner reads it under its lock,
+// so the write takes the lock too.
 func (d *Dispatcher) SetWorkflowNotifier(fn func(runID string)) {
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
 	d.workflowNotifier = fn
 }
 
