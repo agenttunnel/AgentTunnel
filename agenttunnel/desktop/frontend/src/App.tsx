@@ -78,7 +78,6 @@ import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
 import { FluidUIContext } from "./components/FluidFrame";
 import { createMarkdownWriteTracker } from "./lib/markdownWrites";
-import { docBasename } from "./lib/markdownDocs";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
 import { QuestionCard } from "./components/QuestionCard";
@@ -171,6 +170,7 @@ import {
   unqueue,
 } from "./lib/composerStore";
 import { useLatestCallback } from "./lib/store";
+import { useThreadSetupActions } from "./state/useThreadSetupActions";
 import { EMPTY_STACKS, goBackPlace, goForwardPlace, pushPlace, samePlace, type NavPlace, type NavStacks } from "./lib/navHistory";
 import { TurnLog, useReplyStreaming, type TurnState } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
@@ -191,7 +191,8 @@ import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } fr
 import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
 import { ModalSheet } from "./components/ModalSheet";
-import { ENV_PAGES } from "./components/EnvPages";
+import { ProjectTabs } from "./components/ProjectTabs";
+import { ThreadTabs } from "./components/ThreadTabs";
 import {
   ASIDE_PINNED,
   loadAsideTabs,
@@ -215,7 +216,6 @@ import {
   WORKTREE_SCAN_START_DELAY_MS,
 } from "./lib/appConstants";
 import { keepSame, mergeThreadStates } from "./lib/merge";
-import { tabProps } from "./lib/tabProps";
 import { useThreadScoped } from "./lib/useThreadScoped";
 import {
   HOME_LABEL,
@@ -232,7 +232,6 @@ import {
   type ThreadState,
   type ThreadSummary,
   type ThreadView,
-  type LeadRuntimeView,
   type RoleConfigView,
 } from "./lib/appTypes";
 
@@ -1113,27 +1112,6 @@ export default function App() {
   useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
     if (event.data) recordChange(event.data);
   }), [recordChange]);
-  /** Records a change to one thread's setting: undo restores `before`, redo
-   * reapplies `after`, both through the same RPC. */
-  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
-    history.record({
-      label,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, ...before }),
-      redo: () => callDaemon(method, { threadId, ...after }),
-    });
-
-  /** The last value this window wrote for each thread setting. A quick repeat click
-   * reads it before the rendered thread catches up, so undo returns to the value
-   * the daemon actually had. The rendered value is the fallback. */
-  const settled = useRef(new Map<string, unknown>());
-  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
-    const key = `${threadId}\u0000${field}`;
-    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
-  };
-  const settle = (threadId: string, field: string, value: unknown) => {
-    settled.current.set(`${threadId}\u0000${field}`, value);
-  };
 
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
@@ -2486,231 +2464,33 @@ export default function App() {
     }
   };
 
-  const toggle = async (field: "autoMode" | "peerMailbox" | "ralph", value: boolean) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
-    // Callers flip the current value, so the previous one is its negation.
-    const before = settledValue(threadId, field, !value);
-    await rpc.call(method, { threadId, enabled: value });
-    settle(threadId, field, value);
-    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
-    if (before !== value) {
-      history.record({
-        label: `${name} ${value ? "on" : "off"}`,
-        threadIds: [threadId],
-        undo: () => callDaemon(method, { threadId, enabled: before }),
-        redo: () => callDaemon(method, { threadId, enabled: value }),
-      });
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Replaces the active thread's auto-mode allowlist; empty inherits the
-   * environment's approved models. */
-  const setAutoApprovedModels = async (models: Record<string, string[]>) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
-    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
-    try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
-      settle(threadId, "autoApprovedModels", models);
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Sets how often a running turn reports workflow status; 0 turns it off. */
-  const setStatusPeriod = async (seconds: number) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
-    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
-    try {
-      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
-      settle(threadId, "statusPeriod", seconds);
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  const [addingLead, setAddingLead] = useState(false);
-
-  /** Schedules the active thread: it starts once every listed thread finishes. */
-  const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
-    history.record({
-      label: "schedule",
-      threadIds: [threadId],
-      undo: () => callDaemon("thread.unschedule", { threadId }),
-      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
-    });
-    refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, history.record]);
-
-  /** Cancels the active thread's schedule, back to a plain thread. */
-  const unscheduleThread = useCallback(async () => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const waiting = threads.find((t) => t.id === threadId)?.waiting;
-    await rpc.call("thread.unschedule", { threadId });
-    if (waiting) {
-      history.record({
-        label: "cancel schedule",
-        threadIds: [threadId],
-        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
-        redo: () => callDaemon("thread.unschedule", { threadId }),
-      });
-    }
-    refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, threads, history.record]);
-
-  /** Grows the lead team by one from the next turn on. */
-  const addLead = async (count: number) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId || addingLead) return;
-    setAddingLead(true);
-    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
-    try {
-      await rpc.call("thread.setLeads", { threadId: activeId, count });
-      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAddingLead(false);
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Sets one lead's runtime override from the next turn on. */
-  const setLeadRuntime = async (index: number, rt: LeadRuntimeView) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const runtime = (r?: LeadRuntimeView | null) => ({
-      harness: r?.harness ?? "",
-      model: r?.model ?? "",
-      variant: r?.variant ?? "",
-    });
-    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
-    try {
-      await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
-      if (before) {
-        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Turns solo mode on (a non-empty harness) or off (an empty harness);
-   * from the next turn the thread runs one agent with no orchestrator team. */
-  const setSolo = async (rt: LeadRuntimeView | null) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const runtime = (r?: LeadRuntimeView | null) => ({
-      harness: r?.harness ?? "",
-      model: r?.model ?? "",
-      variant: r?.variant ?? "",
-    });
-    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
-    try {
-      await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Turns design mode on (a non-empty harness) or off (an empty harness);
-   * from the next turn one designer draws the system and changes nothing.
-   * Same flat params as thread.setSolo. */
-  const setDesign = async (rt: LeadRuntimeView | null) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const runtime = (r?: LeadRuntimeView | null) => ({
-      harness: r?.harness ?? "",
-      model: r?.model ?? "",
-      variant: r?.variant ?? "",
-    });
-    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
-    try {
-      await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Turns the PR interview on or off, and sets how many reviewers read the
-   * change first (omitted keeps the current count). It needs solo mode, and
-   * ending solo mode ends it. */
-  const setInterview = async (enabled: boolean, agents?: number) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? !!thread.interview : null;
-    const before = settledValue<boolean | null>(threadId, "interview", shown);
-    try {
-      const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
-      await rpc.call("thread.setInterview", args);
-      settle(threadId, "interview", enabled);
-      if (before !== null && before !== enabled) {
-        history.record({
-          label: enabled ? "interview on" : "interview off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
-          redo: () => callDaemon("thread.setInterview", args),
-        });
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
-
-  /** Turns plan mode on (a non-empty panel) or off (null); from the next turn
-   * the thread's planners draft a plan and change nothing. */
-  const setPlan = async (rts: LeadRuntimeView[] | null) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const planParams = (list: LeadRuntimeView[] | null) => ({
-      threadId,
-      runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
-    });
-    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
-    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
-    try {
-      await rpc.call("thread.setPlan", planParams(rts));
-      settle(threadId, "planRuntimes", rts ?? []);
-      if (before !== null) {
-        history.record({
-          label: rts ? "plan mode" : "plan mode off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setPlan", planParams(before)),
-          redo: () => callDaemon("thread.setPlan", planParams(rts)),
-        });
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    refresh(activeId).catch(() => undefined);
-  };
+  // The thread-setup actions — mode toggles, runtimes, leads, scheduling — live
+  // in state/useThreadSetupActions.ts, moved whole: each is an RPC plus
+  // refresh, undo history, and the settled-value map that keeps quick repeat
+  // clicks honest.
+  const {
+    toggle,
+    setAutoApprovedModels,
+    setStatusPeriod,
+    scheduleThread,
+    unscheduleThread,
+    addLead,
+    addingLead,
+    setLeadRuntime,
+    setSolo,
+    setDesign,
+    setInterview,
+    setPlan,
+  } = useThreadSetupActions({
+    rpcRef,
+    activeId,
+    thread,
+    threads,
+    refresh,
+    setError,
+    record: history.record,
+    callDaemon,
+  });
 
   /** Stops the turn running on the active thread, if any. */
   const stopTurn = async () => {
@@ -3475,8 +3255,6 @@ export default function App() {
   // Open projects live in a persistent tab strip, so switching projects is one
   // click and never loses what the other project was doing.
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
-  const homeTabOn = (page: HomePage) =>
-    fromAllThreads ? page === "threads" : projectId === null && homePage === page;
   const workflowWaiting = useWaitingRunCount(rpcRef.current, !!settings?.workflows);
   // The composer can run its message as a saved workflow; the list refreshes as threads change.
   const workflowOptions = useWorkflowChoices(rpcRef.current, !!settings?.workflows, activeId);
@@ -3484,93 +3262,20 @@ export default function App() {
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const pickWorkflow = useCallback((id: string) => setWorkflowPick(id), []);
   const projectTabs = (
-    <div className="project-tabs">
-      <div className="env-switch" role="tablist" aria-label="Environment">
-        {ENV_PAGES.filter((pg) => !pg.experimental || !!settings?.workflows).map((pg) => {
-          const on = homeTabOn(pg.page);
-          const open = () => showHome(pg.page);
-          return (
-            <div
-              key={pg.page}
-              className={`ptab pt-home${on ? " on" : ""}`}
-              {...tabProps(on, open)}
-              title={pg.title}
-              aria-label={pg.label}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                {pg.icon}
-              </svg>
-              <span className="ptab-label">{pg.label}</span>
-              {pg.page === "worktrees" && pruneReadyCount > 0 && (
-                <span className="pt-count ok" title={`${pruneReadyCount} ready to prune`}>
-                  {pruneReadyCount}
-                </span>
-              )}
-              {pg.page === "workflows" && workflowWaiting > 0 && (
-                <span className="pt-count" title={`${workflowWaiting} workflow run${workflowWaiting === 1 ? "" : "s"} waiting for you`}>
-                  {workflowWaiting}
-                </span>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <span className="pt-divider" aria-hidden="true" />
-      <div className="pt-scroll" role="tablist" aria-label="Open projects">
-        {openProjects.map((p) => {
-          const busy = runningByProject[p.id] ?? 0;
-          return (
-            <div
-              key={p.id}
-              className={`ptab${p.id === projectId && !fromAllThreads ? " on" : ""}`}
-              {...tabProps(p.id === projectId && !fromAllThreads, () => openProject(p.id))}
-              title={p.path || p.name}
-            >
-              <span className={`pt-led${busy > 0 ? " run" : ""}`} />
-              <span className="pt-name">{p.name}</span>
-              {busy > 0 && (
-                <span className="pt-count" title={`${busy} running agent${busy === 1 ? "" : "s"}`}>
-                  {busy}
-                </span>
-              )}
-              <span
-                className="pt-x"
-                role="button"
-                tabIndex={0}
-                title={`Close ${p.name}`}
-                aria-label={`Close ${p.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeProjectTab(p.id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeProjectTab(p.id);
-                  }
-                }}
-              >
-                ×
-              </span>
-            </div>
-          );
-        })}
-      </div>
-      <button className="pt-add" onClick={showProjects} title="Projects" aria-label="Projects">
-        +
-      </button>
-    </div>
+    <ProjectTabs
+      homePage={homePage}
+      projectId={projectId}
+      fromAllThreads={fromAllThreads}
+      workflowsOn={!!settings?.workflows}
+      openProjects={openProjects}
+      runningByProject={runningByProject}
+      pruneReadyCount={pruneReadyCount}
+      workflowWaiting={workflowWaiting}
+      onHome={showHome}
+      onOpenProject={openProject}
+      onCloseProject={closeProjectTab}
+      onShowProjects={showProjects}
+    />
   );
 
   const menuItems: MenuItem[] = threadMenu
@@ -4514,158 +4219,26 @@ export default function App() {
         <>
         <div className="chat-head" hidden={reviewMode}>
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
-          <div className="tabs" role="tablist" aria-label="Thread view">
-            <div
-              className={`tab ${tab === "chat" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "chat", () => setTab("chat"))}
-              title="Chat"
-            >
-              Chat
-            </div>
-            {hasDesign && (
-              <div
-                className={`tab ${tab === "design" ? "on" : ""}`}
-                {...tabProps(tab === "design", () => setTab("design"))}
-                title="The architecture diagrams: edit by hand or ask the planner or designer"
-              >
-                Design
-              </div>
-            )}
-            {(minimal.shows("review") || tab === "review") && !activeSummary?.general && (
-            <div
-              className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "review", () => setTab("review"))}
-              title="Review"
-            >
-              Review
-              {comments.length > 0 && <span className="pill">{comments.length}</span>}
-            </div>
-            )}
-            {(minimal.shows("files") || tab === "files") && (
-            <div
-              className={`tab ${tab === "files" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "files", () => setTab("files"))}
-              title="Files"
-            >
-              Files
-            </div>
-            )}
-            <div
-              className={`tab ${tab === "context" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "context", () => setTab("context"))}
-              title="Context cards and the shared notebook"
-            >
-              Context
-              {Object.keys(thread?.shared ?? {}).length > 0 && (
-                <span className="pill">{Object.keys(thread?.shared ?? {}).length}</span>
-              )}
-            </div>
-            {!soloOnly && (minimal.shows("graph") || tab === "graph") && (
-              <div
-                className={`tab ${tab === "graph" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-                {...tabProps(tab === "graph", () => setTab("graph"))}
-                title="Graph"
-              >
-                Graph
-                {(thread?.mailbox?.length ?? 0) > 0 && (
-                  <span className="pill">{thread?.mailbox?.length}</span>
-                )}
-              </div>
-            )}
-            {!soloOnly && (minimal.shows("p2p") || tab === "p2p") && (
-              <div
-                className={`tab ${tab === "p2p" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-                {...tabProps(tab === "p2p", () => setTab("p2p"))}
-                title="Agent messages"
-              >
-                P2P
-                {(thread?.mailbox?.length ?? 0) > 0 && (
-                  <span className="pill">{thread?.mailbox?.length}</span>
-                )}
-              </div>
-            )}
-            {(minimal.shows("board") || tab === "board") && (
-            <div
-              className={`tab ${tab === "board" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
-              {...tabProps(tab === "board", () => setTab("board"))}
-              title="This thread's tasks and agents"
-            >
-              Tasks
-              {boardCount > 0 && <span className="pill">{boardCount}</span>}
-            </div>
-            )}
-            {docs.open.length > 0 && (
-              <div
-                className={`tab ${tab === "doc" ? "on" : ""}`}
-                title={`Documents: ${docs.open.join(", ")}`}
-                {...tabProps(tab === "doc", () => setTab("doc"))}
-              >
-                {docs.panes[0] ? docBasename(docs.panes[0]) : "Docs"}
-                {docs.open.length > 1 && <span className="pill">{docs.open.length}</span>}
-              </div>
-            )}
-            {/* Left of the rule the tabs switch the view; right of it, detail panels. */}
-            {showPanels && <span className="tabs-sep" aria-hidden="true" />}
-            {showPanels && asideTabs.filter((id) => !(soloOnly && id === "agents")).map((id) => (
-              <div
-                key={id}
-                className={`tab ${shownPanel === id ? "on" : ""}`}
-                {...tabProps(shownPanel === id, () => showPanel(id))}
-              >
-                {id === "agents" ? (
-                  <>
-                    Agents <span className="pill">{agents.length}</span>
-                  </>
-                ) : (
-                  ASIDE_META[id].label
-                )}
-                {!ASIDE_PINNED.includes(id) && (
-                  <span
-                    className="tab-x"
-                    role="button"
-                    tabIndex={0}
-                    title={`Close ${ASIDE_META[id].label}`}
-                    aria-label={`Close ${ASIDE_META[id].label}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closePanel(id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        closePanel(id);
-                      }
-                    }}
-                  >
-                    ×
-                  </span>
-                )}
-              </div>
-            ))}
-            {showPanels && (
-            <div
-              className="tab tab-add"
-              role="button"
-              tabIndex={0}
-              aria-label="Add panel"
-              title="Add panel"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setPanelMenu({ x: r.left, y: r.bottom + 4 });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setPanelMenu({ x: r.left, y: r.bottom + 4 });
-                }
-              }}
-            >
-              +
-            </div>
-            )}
-          </div>
+          <ThreadTabs
+            tab={tab}
+            setTab={setTab}
+            soloTint={soloTint}
+            thread={thread}
+            activeSummary={activeSummary}
+            hasDesign={hasDesign}
+            soloOnly={soloOnly}
+            commentsCount={comments.length}
+            boardCount={boardCount}
+            agentsCount={agents.length}
+            docs={docs}
+            minimalShows={minimal.shows}
+            showPanels={showPanels}
+            asideTabs={asideTabs}
+            shownPanel={shownPanel}
+            showPanel={showPanel}
+            closePanel={closePanel}
+            setPanelMenu={setPanelMenu}
+          />
           {panelMenu && (
             <ContextMenu
               x={panelMenu.x}
