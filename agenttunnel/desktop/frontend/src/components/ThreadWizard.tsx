@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
+import {
+  exportPresets,
+  loadPresets,
+  mergePresets,
+  parsePresets,
+  presetFromThread,
+  savePresets,
+} from "../lib/presets";
+import { saveTextFile } from "../lib/saveFile";
 import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
@@ -38,6 +47,181 @@ export type ThreadWizardProps = ThreadSetupProps & {
     onDefine: () => void;
   };
 };
+
+/** Saved thread setups (lib/presets.ts), surfaced in the wizard: apply
+ * replays the same thread-set calls this page makes, save reads the thread's
+ * choices, and the list moves between environments as one JSON file. */
+function PresetRow({ thread, setup, setInterview, general }: {
+  thread: ThreadState | null;
+  setup: ThreadSetupProps;
+  setInterview: (on: boolean, agents?: number) => Promise<void>;
+  general: boolean;
+}) {
+  const [list, setList] = useState(loadPresets);
+  const [applied, setApplied] = useState("");
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const options: DropdownOption[] = [
+    { value: "", label: list.length ? "Apply a saved setup…" : "No saved setups yet" },
+    ...list.map((p): DropdownOption => ({ value: p.id, label: p.name })),
+  ];
+
+  /** Replays a preset's choices over the thread, through the setup page's own
+   * calls, so each step stays reversible. Mode off first, then the shape on. */
+  const apply = async (id: string) => {
+    const p = list.find((x) => x.id === id);
+    if (!p) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      if (general && p.mode === "review") {
+        setMsg("PR review needs a project's branch; a General thread has none.");
+        return;
+      }
+      await setup.setSolo(null);
+      await setup.setPlan(null);
+      await setup.setDesign(null);
+      setInterview(false).catch(() => undefined);
+      if (p.mode === "design" && p.runtime) await setup.setDesign(p.runtime);
+      else if (p.mode === "plan" && p.runtimes) await setup.setPlan(p.runtimes);
+      else if (p.mode === "solo" && p.runtime) await setup.setSolo(p.runtime);
+      else if (p.mode === "review" && p.runtime) {
+        await setup.setSolo(p.runtime);
+        await setInterview(true, p.interview ?? 1);
+      } else if (p.mode === "team" && p.runtimes) {
+        const have = thread?.leadRuntimes?.length ?? 0;
+        if (p.runtimes.length > have) await setup.addLead(p.runtimes.length - have);
+        for (let i = 0; i < p.runtimes.length; i++) {
+          if (p.runtimes[i].harness || p.runtimes[i].model) {
+            await setup.setLeadRuntime(i, p.runtimes[i]);
+          }
+        }
+      }
+      setApplied(id);
+      setMsg(`Applied “${p.name}”.`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const preset = presetFromThread(trimmed, thread ?? {});
+    if (!preset) {
+      setMsg("Choose a mode or a runtime first; there is nothing to save yet.");
+      return;
+    }
+    const next = [...list.filter((p) => p.name !== trimmed), preset];
+    setList(next);
+    savePresets(next);
+    setSaveOpen(false);
+    setName("");
+    setMsg(`Saved “${trimmed}”.`);
+  };
+
+  const remove = (id: string) => {
+    const gone = list.find((p) => p.id === id);
+    const next = list.filter((p) => p.id !== id);
+    setList(next);
+    savePresets(next);
+    if (applied === id) setApplied("");
+    if (gone) setMsg(`Deleted “${gone.name}”.`);
+  };
+
+  const exportAll = async () => {
+    if (list.length === 0) {
+      setMsg("Nothing to export yet.");
+      return;
+    }
+    try {
+      const saved = await saveTextFile("agenttunnel-presets.json", exportPresets(list), "application/json");
+      if (saved) setMsg("Exported presets.");
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    setMsg("");
+    try {
+      const text = await file.text();
+      const merged = mergePresets(list, parsePresets(text));
+      setList(merged.list);
+      savePresets(merged.list);
+      setMsg(merged.names.length === 1 ? `Imported “${merged.names[0]}”.` : `Imported ${merged.names.length} presets.`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div className="wizard-workflow">
+      <span className="wizard-reviewers-label">Presets</span>
+      <Dropdown
+        value={applied}
+        options={options}
+        disabled={busy}
+        onChange={(id) => void apply(id)}
+      />
+      {applied && (
+        <button type="button" onClick={() => remove(applied)} disabled={busy}>
+          Delete
+        </button>
+      )}
+      <button type="button" onClick={() => setSaveOpen((v) => !v)} disabled={busy}>
+        Save as preset…
+      </button>
+      <button type="button" onClick={() => void exportAll()} disabled={busy}>
+        Export
+      </button>
+      <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}>
+        Import
+      </button>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/json,.json"
+        hidden
+        onChange={(e) => {
+          void importFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {saveOpen && (
+        <span className="wizard-preset-save">
+          <input
+            autoFocus
+            value={name}
+            placeholder="Name this setup"
+            aria-label="Preset name"
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void save();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setSaveOpen(false);
+              }
+            }}
+          />
+          <button type="button" className="primary" onClick={() => void save()} disabled={!name.trim()}>
+            Save
+          </button>
+        </span>
+      )}
+      <p className="hint">{msg || "Save this setup once, then start the next thread with it in one pick."}</p>
+    </div>
+  );
+}
 
 /** The mode the user last started a thread with: "team", or the solo runtime. */
 const LAST_MODE_KEY = "at.lastThreadMode";
@@ -200,6 +384,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
         <h3 className="wizard-section-head">
           <span className="wizard-step-n">1</span>What are you doing?
         </h3>
+        <PresetRow thread={thread} setup={setup} setInterview={setInterview} general={general} />
         <ModeCards label="What are you doing?" cards={cards} value={modeId} onPick={pickMode} />
         {workflows && (
           <div className="wizard-workflow">
