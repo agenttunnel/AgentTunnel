@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // ReviewFinding is one reviewer finding to post on its request. File is empty
@@ -24,10 +25,15 @@ type ReviewFinding struct {
 // which is usual for a line outside the request's diff.
 var errPosition = errors.New("the forge refused the comment's position")
 
+// unanswered is a forge call that failed without the forge refusing it, such as
+// a timeout or a server error: what it sent may have arrived.
+type unanswered struct{ error }
+
 // PublishFinding posts f as a comment on the request at link and returns the
 // comment's web URL. It is an inline comment when f names a file and line the
-// forge accepts, and a comment on the request otherwise. Any other failure is
-// returned and nothing is posted in its place.
+// forge accepts and dir holds that file as the request's head has it, so the
+// line number means the same there; otherwise it is a comment on the request.
+// Any other failure is returned and nothing is posted in its place.
 func (c Client) PublishFinding(ctx context.Context, dir, link string, f ReviewFinding) (string, error) {
 	ref, err := ParseRequestURL(link)
 	if err != nil {
@@ -56,6 +62,8 @@ func (c Client) publishGitHub(ctx context.Context, dir, link string, ref Request
 		}
 		return reply.URL
 	}
+	// head is set when the comment can be inline.
+	var head string
 	if f.File != "" && f.Line > 0 {
 		out, err := c.api(ctx, dir, ref, fmt.Sprintf("repos/%s/pulls/%d", ref.Repo, ref.Number))
 		if err != nil {
@@ -69,10 +77,15 @@ func (c Client) publishGitHub(ctx context.Context, dir, link string, ref Request
 		if json.Unmarshal(out, &pr) != nil || pr.Head.SHA == "" {
 			return "", fmt.Errorf("could not read the head commit of #%d from gh", ref.Number)
 		}
+		if c.atHead(ctx, dir, pr.Head.SHA, f.File) {
+			head = pr.Head.SHA
+		}
+	}
+	if head != "" {
 		// -F is only for the line number, which must be sent as one: it reads
 		// "@path" values from disk, so no finding text goes through it.
-		out, err = c.api(ctx, dir, ref, fmt.Sprintf("repos/%s/pulls/%d/comments", ref.Repo, ref.Number),
-			"-f", "body="+f.body(false), "-f", "commit_id="+pr.Head.SHA, "-f", "path="+f.File,
+		out, err := c.post(ctx, dir, link, ref, fmt.Sprintf("repos/%s/pulls/%d/comments", ref.Repo, ref.Number),
+			"-f", "body="+f.body(false), "-f", "commit_id="+head, "-f", "path="+f.File,
 			"-F", fmt.Sprintf("line=%d", f.Line), "-f", "side=RIGHT")
 		if err == nil {
 			return posted(out), nil
@@ -81,7 +94,7 @@ func (c Client) publishGitHub(ctx context.Context, dir, link string, ref Request
 			return "", err
 		}
 	}
-	out, err := c.api(ctx, dir, ref, fmt.Sprintf("repos/%s/issues/%d/comments", ref.Repo, ref.Number), "-f", "body="+f.body(true))
+	out, err := c.post(ctx, dir, link, ref, fmt.Sprintf("repos/%s/issues/%d/comments", ref.Repo, ref.Number), "-f", "body="+f.body(true))
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +125,7 @@ func (c Client) publishGitLab(ctx context.Context, dir, link string, ref Request
 		return fmt.Sprintf("%s#note_%d", mr.WebURL, id)
 	}
 
-	if f.File != "" && f.Line > 0 {
+	if f.File != "" && f.Line > 0 && c.atHead(ctx, dir, mr.DiffRefs.Head, f.File) {
 		// The position is a nested object, which glab's field flags cannot
 		// express, so the request goes as a JSON file.
 		body, err := json.Marshal(map[string]any{
@@ -130,7 +143,7 @@ func (c Client) publishGitLab(ctx context.Context, dir, link string, ref Request
 		if err != nil {
 			return "", err
 		}
-		out, err := c.postJSON(ctx, dir, ref, mrPath+"/discussions", body)
+		out, err := c.postJSON(ctx, dir, link, ref, mrPath+"/discussions", body)
 		if err == nil {
 			var discussion struct {
 				Notes []struct {
@@ -146,7 +159,7 @@ func (c Client) publishGitLab(ctx context.Context, dir, link string, ref Request
 			return "", err
 		}
 	}
-	out, err = c.api(ctx, dir, ref, mrPath+"/notes", "-f", "body="+gitlabText(f.body(true)))
+	out, err = c.post(ctx, dir, link, ref, mrPath+"/notes", "-f", "body="+gitlabText(f.body(true)))
 	if err != nil {
 		return "", err
 	}
@@ -181,21 +194,26 @@ func (f ReviewFinding) body(located bool) string {
 }
 
 // gitlabText escapes lines GitLab would run as quick actions ("/merge",
-// "/approve"): the text is an agent's, read from code it did not write. Fenced
-// blocks are left alone, since GitLab ignores commands there.
+// "/approve"): the text is an agent's, read from code it did not write. Code
+// blocks are escaped too, at the cost of a visible backslash: telling what
+// GitLab takes for code is where a command slips through. GitLab drops carriage
+// returns, so they go first.
 func gitlabText(body string) string {
-	lines := strings.Split(body, "\n")
-	fenced := false
+	lines := strings.Split(strings.ReplaceAll(body, "\r", ""), "\n")
 	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		switch {
-		case strings.HasPrefix(trimmed, "```"):
-			fenced = !fenced
-		case !fenced && strings.HasPrefix(trimmed, "/"):
+		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
+		if strings.HasPrefix(trimmed, "/") {
 			lines[i] = line[:len(line)-len(trimmed)] + `\` + trimmed
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// atHead reports whether dir's copy of file is the one in commit. It is false
+// when dir does not have that commit, such as after a push it has not fetched.
+func (c Client) atHead(ctx context.Context, dir, commit, file string) bool {
+	_, _, err := c.Run(ctx, dir, "git", "diff", "--quiet", "--no-ext-diff", "--no-textconv", commit, "--", ":(top,literal)"+file)
+	return err == nil
 }
 
 // cli is the command line tool of the request's forge.
@@ -207,7 +225,7 @@ func (r RequestURL) cli() string {
 }
 
 // postJSON posts body to a forge API path through a temporary file.
-func (c Client) postJSON(ctx context.Context, dir string, ref RequestURL, path string, body []byte) ([]byte, error) {
+func (c Client) postJSON(ctx context.Context, dir, link string, ref RequestURL, path string, body []byte) ([]byte, error) {
 	file, err := os.CreateTemp("", "agenttunnel-comment-*.json")
 	if err != nil {
 		return nil, err
@@ -217,7 +235,17 @@ func (c Client) postJSON(ctx context.Context, dir string, ref RequestURL, path s
 	if err := errors.Join(err, file.Close()); err != nil {
 		return nil, err
 	}
-	return c.api(ctx, dir, ref, path, "--method", "POST", "--input", file.Name(), "-H", "Content-Type: application/json")
+	return c.post(ctx, dir, link, ref, path, "--method", "POST", "--input", file.Name(), "-H", "Content-Type: application/json")
+}
+
+// post is api for a call that creates a comment. When the forge did not answer,
+// the error says the comment may exist, so a retry is not made blind.
+func (c Client) post(ctx context.Context, dir, link string, ref RequestURL, args ...string) ([]byte, error) {
+	out, err := c.api(ctx, dir, ref, args...)
+	if errors.As(err, &unanswered{}) {
+		err = fmt.Errorf("%w. The comment may have been posted anyway: check %s before publishing again", err, link)
+	}
+	return out, err
 }
 
 // api runs one forge API call against the request's host.
@@ -231,14 +259,23 @@ func (c Client) api(ctx context.Context, dir string, ref RequestURL, args ...str
 	lower := strings.ToLower(stderr)
 	// The CLIs have no stable exit codes, so the match is on their wording.
 	// GitLab's reason can be in the response body, which is on stdout.
-	reply := lower + strings.ToLower(string(out))
+	body := strings.ToLower(string(out))
+	reply := lower + body
 	switch {
-	case ref.Provider == "github" && strings.Contains(lower, "http 422"),
-		ref.Provider == "gitlab" && strings.Contains(reply, "400") && (strings.Contains(reply, "line_code") || strings.Contains(reply, "position")):
+	// GitHub also answers 422 for other things, such as a pending review of the
+	// user's, so the body has to name the line or the path.
+	case ref.Provider == "github" && strings.Contains(lower, "http 422") &&
+		(strings.Contains(body, "review_thread.line") || strings.Contains(body, "review_thread.path") || strings.Contains(body, "review_thread.diff_hunk")),
+		ref.Provider == "gitlab" && (strings.Contains(lower, "http 400") || strings.Contains(reply, "400 bad request")) &&
+			(strings.Contains(reply, "line_code") || strings.Contains(reply, "position")):
 		return nil, fmt.Errorf("%w: %s", errPosition, reason)
 	case strings.Contains(lower, "auth login") || strings.Contains(lower, "not logged in") ||
 		strings.Contains(lower, "http 401") || strings.Contains(lower, "401 unauthorized"):
 		return nil, fmt.Errorf("%s is not logged in to %s. Run %s auth login --hostname %s.", cli, ref.Host, cli, ref.Host)
 	}
-	return nil, fmt.Errorf("%s api: %s", cli, reason)
+	err = fmt.Errorf("%s api: %s", cli, reason)
+	if !strings.Contains(lower, "http 4") {
+		err = unanswered{err}
+	}
+	return nil, err
 }
