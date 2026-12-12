@@ -1435,6 +1435,48 @@ body.is-resizing * {
   border-color: var(--agent-line);
   background: var(--agent-soft);
 }
+/* A thread whose workflow run is in flight: the running tint the app colors
+ * live work with, a gear chip counting its settled steps, and a dot that
+ * breathes while the machine works. The run behind it is read by clicking
+ * the row, the same way any thread opens. */
+.thread-row.wf-row {
+  background: var(--status-running-soft);
+}
+.thread-row.wf-row:hover {
+  background: var(--hover);
+}
+.row-dot.wf {
+  background: var(--status-running);
+  animation: wf-pulse 1.6s ease-in-out infinite;
+}
+@keyframes wf-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.thread-row .row-wf {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--status-running);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.thread-row .row-wf svg {
+  display: block;
+}
+/* A run held at its gate waits on a person; the chip carries the warning
+ * color the app already uses for questions that need an answer. */
+.thread-row .row-wf.waiting {
+  color: var(--warn);
+}
 
 /* --- chat --------------------------------------------------------------- */
 .chat-head {
@@ -2758,7 +2800,8 @@ body.is-resizing * {
 @media (prefers-reduced-motion: reduce) {
   .act-led,
   .rec-pulse,
-  .rec-wave.css .rec-bar {
+  .rec-wave.css .rec-bar,
+  .row-dot.wf {
     animation: none;
   }
   * {

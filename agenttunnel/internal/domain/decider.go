@@ -292,6 +292,17 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{contracts.ThreadControlled{Controller: cmd.Controller}}, nil
 
+	case contracts.CmdWorkflowRunSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if strings.TrimSpace(cmd.WorkflowRun) == "" {
+			return nil, fmt.Errorf("%w: workflow run id is required", ErrInvalidCommand)
+		}
+		// The decider is pure and sees one thread: whether the run exists is
+		// the workflow runner's to know, since it is the only caller.
+		return []contracts.EventPayload{contracts.WorkflowRunSet{RunID: cmd.WorkflowRun}}, nil
+
 	case contracts.CmdModelSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

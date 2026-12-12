@@ -85,6 +85,8 @@ export type ThreadState = {
   reviewUrl?: string;
   /** The fixes a review handed off, oldest first: which findings went to which thread. */
   reviewFixes?: ReviewFixLink[] | null;
+  /** The workflow run this thread shows; the run itself is read via workflow.runGet. */
+  workflowRun?: string;
   /** Findings posted as comments on the request, by finding key. */
   reviewPublished?: { key: string; url: string }[] | null;
   /** The first review of a multi-request batch; absent for a single review. */
@@ -185,6 +187,9 @@ export type ThreadSummary = {
   triggeredFrom?: string[];
   /** The thread that relaunched this one, when another thread controls it. */
   controlledBy?: string;
+  /** The workflow run this thread shows — the one its composer started, or
+   * the one it was opened for. The run itself is read via workflow.runGet. */
+  workflowRun?: string;
   /** The reviews that handed this thread findings to fix, with those findings. */
   fixOf?: { reviewId: string; findings: ReviewFindingRef[] }[];
 };

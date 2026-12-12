@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -572,16 +573,64 @@ func wfTitle(r *workflow.Run, n *workflow.Node) string {
 	return prefix + label
 }
 
-// WorkflowBegin starts a run of def and drives it until it needs a human or
-// finishes. The run is saved before its first turn starts.
-func (d *Dispatcher) WorkflowBegin(ctx context.Context, def workflow.Workflow, projectID string, general bool, task string, inputs map[string]string) (*workflow.Run, error) {
+// wfTitleRunes is how much of a task names its run's thread.
+const wfTitleRunes = 60
+
+// wfThreadTitle names a run's thread by the first line of its task.
+func wfThreadTitle(task string) string {
+	line, _, _ := strings.Cut(task, "\n")
+	title := strings.Join(strings.Fields(line), " ")
+	if r := []rune(title); len(r) > wfTitleRunes {
+		title = strings.TrimSpace(string(r[:wfTitleRunes])) + "…"
+	}
+	if title == "" {
+		return "Workflow run"
+	}
+	return title
+}
+
+// WorkflowStart is how a run begins: what it runs, and the thread that shows it.
+type WorkflowStart struct {
+	Def    workflow.Workflow
+	Task   string
+	Inputs map[string]string
+	// ThreadID is the thread the run was started from, such as the composer
+	// it was sent in. The run then takes that thread's project.
+	ThreadID string
+	// ProjectID and General place a run that names no thread.
+	ProjectID string
+	General   bool
+}
+
+// WorkflowBegin starts a run and drives it until it needs a human or finishes.
+// The run is saved before its first turn starts. It shows on one thread: the
+// one it was started from, or a new thread in its project.
+func (d *Dispatcher) WorkflowBegin(ctx context.Context, start WorkflowStart) (*workflow.Run, error) {
 	if d.workflows == nil {
 		return nil, errors.New("workflows are unavailable")
 	}
+	projectID, general := start.ProjectID, start.General
+	threadID := contracts.ThreadID(start.ThreadID)
+	if threadID != "" {
+		st, err := d.engine.State(ctx, threadID)
+		if err != nil {
+			return nil, err
+		}
+		if !st.Exists {
+			return nil, fmt.Errorf("thread %q is gone", threadID)
+		}
+		projectID, general = st.ProjectID, st.General
+	}
 	d.wf.mu.Lock()
 	defer d.wf.mu.Unlock()
-	r, err := workflow.NewRun(def, "", projectID, general, task, inputs, time.Now())
+	// The run is named before it is stored, so the thread can be told about
+	// it first: a thread pointing at a missing run shows an error, where a
+	// stored run nothing started would wait forever.
+	r, err := workflow.NewRun(start.Def, d.workflows.NewRunID(), projectID, general, start.Task, start.Inputs, time.Now())
 	if err != nil {
+		return nil, err
+	}
+	if err := d.wfShow(ctx, threadID, r); err != nil {
 		return nil, err
 	}
 	if err := d.workflows.SaveRun(r); err != nil {
@@ -594,6 +643,42 @@ func (d *Dispatcher) WorkflowBegin(ctx context.Context, def workflow.Workflow, p
 	d.wfDrain(ctx, r, workflow.Start(r))
 	d.wfPersist(r)
 	return wfCopy(r), nil
+}
+
+// wfShow puts a run on the thread that shows it. A run that names no thread
+// gets a new one in its project, as its first stage does. A thread still
+// called New thread takes the task as its title. The caller holds wf.mu.
+func (d *Dispatcher) wfShow(ctx context.Context, id contracts.ThreadID, r *workflow.Run) error {
+	cmds := []contracts.Command{{Type: contracts.CmdWorkflowRunSet, WorkflowRun: r.ID}}
+	if id == "" {
+		id = d.newThreadID()
+		err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: id,
+			Title: wfThreadTitle(r.Task), ProjectID: r.ProjectID, General: r.General, Owner: contracts.ThreadOwnerUser,
+		})
+		if err != nil {
+			return err
+		}
+	} else if st, err := d.engine.State(ctx, id); err != nil {
+		return err
+	} else if st.Title == contracts.DefaultThreadTitle {
+		cmds = append(cmds, contracts.Command{Type: contracts.CmdThreadRename, Title: wfThreadTitle(r.Task)})
+	}
+	return d.wfDispatchAll(ctx, id, cmds...)
+}
+
+// wfActiveRuns lists the runs in flight, newest first. They are the runner's
+// own copies, so the store is not read. Empty when the runner is not holding
+// them, which is the caller's cue to fall back to the store.
+func (d *Dispatcher) wfActiveRuns() []*workflow.Run {
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	out := make([]*workflow.Run, 0, len(d.wf.runs))
+	for _, r := range d.wf.runs {
+		out = append(out, wfCopy(r))
+	}
+	slices.SortFunc(out, func(a, b *workflow.Run) int { return b.StartedAt.Compare(a.StartedAt) })
+	return out
 }
 
 // WorkflowDecide applies a human's answer to a paused node and drives the run on.

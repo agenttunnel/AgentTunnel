@@ -53,6 +53,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		ReviewFindingPublished{Key: "a.go:1:x", URL: "https://github.com/o/r/pull/7#discussion_r1"},
 		InterviewSet{Enabled: true},
 		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Checkouts: []Checkout{{URL: "https://github.com/o/r/pull/8", Worktree: WorktreeRef{Path: "/wt/8", Branch: "b8", Base: "main"}}}, Agents: 3},
+		WorkflowRunSet{RunID: "run-1a2b3c4d5e6f"},
 	}
 
 	for _, payload := range payloads {

@@ -61,6 +61,9 @@ const (
 	CmdSteeringInjected     CommandType = "thread.steering.injected"
 	CmdCheckpointCapture    CommandType = "thread.checkpoint.capture"
 	CmdThreadRewind         CommandType = "thread.rewind"
+	// CmdWorkflowRunSet is the workflow runner's: it records on a thread the
+	// run the thread shows. Clients start runs through workflow.run instead.
+	CmdWorkflowRunSet CommandType = "thread.workflow.set"
 )
 
 // IsBuiltinRole reports whether id names a role every daemon registers. The
@@ -148,6 +151,7 @@ type Command struct {
 	Subthread       *SubthreadSpawned          `json:"subthread,omitempty"`
 	Schedule        *ScheduleSpec              `json:"schedule,omitempty"`
 	Controller      ThreadID                   `json:"controller,omitempty"`
+	WorkflowRun     string                     `json:"workflowRun,omitempty"`
 	TaskAdd         *TaskAdded                 `json:"taskAdd,omitempty"`
 	TaskStatus      *TaskStatusChanged         `json:"taskStatus,omitempty"`
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`

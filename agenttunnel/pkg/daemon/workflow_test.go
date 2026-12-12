@@ -117,6 +117,148 @@ func TestWorkflowsSettingRoundTrip(t *testing.T) {
 	}
 }
 
+// gatedWorkflow waits at its human gate, so its run stays in flight.
+func gatedWorkflow() map[string]any {
+	return map[string]any{
+		"name": "gate",
+		"nodes": []map[string]any{
+			{"id": "p", "key": "p", "kind": "prompt", "prompt": "{{task}}"},
+			{"id": "h", "key": "h", "kind": "human", "label": "Gate"},
+		},
+		"edges": []map[string]any{{"from": "p", "to": "h"}},
+	}
+}
+
+// wfWaitDone blocks until the run's status reads done, following its changes.
+func wfWaitDone(t *testing.T, in *wsInbox, runID string) {
+	t.Helper()
+	for {
+		if id := in.nextChange(); id != runID {
+			continue
+		}
+		var got struct {
+			Status string `json:"status"`
+		}
+		json.Unmarshal(in.call("poll", "workflow.runGet", map[string]any{"runId": runID}).Result, &got)
+		if got.Status != "active" {
+			return
+		}
+	}
+}
+
+type wfListRow struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	WorkflowRun string `json:"workflowRun"`
+}
+
+func wfThreadList(t *testing.T, in *wsInbox, callID string) []wfListRow {
+	t.Helper()
+	var rows []wfListRow
+	if err := json.Unmarshal(in.call(callID, "thread.list", map[string]any{}).Result, &rows); err != nil {
+		t.Fatalf("thread.list: %v", err)
+	}
+	return rows
+}
+
+// A run shows on the thread it was started from, and a blank thread there
+// takes the task as its title. A run that names no thread opens one of its
+// own, also titled by its task. The active list holds only the runs in flight.
+func TestWorkflowRunShowsOnItsThread(t *testing.T) {
+	d := newTestDaemon(t)
+	conn, _ := dialWS(t, d)
+	in := &wsInbox{t: t, c: conn}
+
+	in.call("s", "settings.set", map[string]any{"workflows": true})
+	var design, gate struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(in.call("w1", "workflow.save", onlyDesignWorkflow()).Result, &design)
+	json.Unmarshal(in.call("w2", "workflow.save", gatedWorkflow()).Result, &gate)
+	if design.ID == "" || gate.ID == "" {
+		t.Fatal("a saved workflow has no id")
+	}
+
+	var proj struct {
+		Project struct {
+			ID string `json:"id"`
+		} `json:"project"`
+	}
+	json.Unmarshal(in.call("p", "project.create", map[string]any{"name": "P", "path": t.TempDir()}).Result, &proj)
+	mkThread := func(callID, title string) string {
+		var created struct {
+			ThreadID string `json:"threadId"`
+		}
+		params := map[string]any{"projectId": proj.Project.ID}
+		if title != "" {
+			params["title"] = title
+		}
+		json.Unmarshal(in.call(callID, "thread.create", params).Result, &created)
+		return created.ThreadID
+	}
+	// The named thread keeps its title; the blank one takes the task's.
+	named := mkThread("t1", "T")
+	blank := mkThread("t2", "")
+
+	var run1, run2, run3 struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(
+		in.call("r1", "workflow.run", map[string]any{"workflowId": design.ID, "threadId": named, "task": "the login page"}).Result,
+		&run1)
+	wfWaitDone(t, in, run1.ID)
+	json.Unmarshal(
+		in.call("r2", "workflow.run", map[string]any{"workflowId": gate.ID, "threadId": blank, "task": "cache the tokens"}).Result,
+		&run2)
+	// A run that names no thread opens one of its own.
+	json.Unmarshal(
+		in.call("r3", "workflow.run", map[string]any{"workflowId": gate.ID, "projectId": proj.Project.ID, "task": "shrink the bundle"}).Result,
+		&run3)
+	if run1.ID == "" || run2.ID == "" || run3.ID == "" {
+		t.Fatal("a started run has no id")
+	}
+
+	byID := map[string]wfListRow{}
+	for _, r := range wfThreadList(t, in, "l1") {
+		byID[r.ID] = r
+	}
+	if r := byID[named]; r.WorkflowRun != run1.ID || r.Title != "T" {
+		t.Fatalf("named thread: title=%q run=%q, want run %s titled \"T\"", r.Title, r.WorkflowRun, run1.ID)
+	}
+	if r := byID[blank]; r.WorkflowRun != run2.ID || r.Title != "cache the tokens" {
+		t.Fatalf("blank thread: title=%q run=%q, want run %s titled by its task", r.Title, r.WorkflowRun, run2.ID)
+	}
+	openedRow := wfListRow{}
+	for _, r := range wfThreadList(t, in, "l2") {
+		if r.WorkflowRun == run3.ID {
+			openedRow = r
+		}
+	}
+	if openedRow.Title != "shrink the bundle" {
+		t.Fatalf("the opened thread's title = %q, want \"shrink the bundle\"", openedRow.Title)
+	}
+
+	// The active list carries only the runs in flight; the list of every run
+	// keeps the finished one too.
+	var active []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	json.Unmarshal(in.call("l3", "workflow.runs", map[string]any{"active": true}).Result, &active)
+	if len(active) != 2 || active[0].Status != "active" || active[1].Status != "active" ||
+		(active[0].ID != run2.ID && active[0].ID != run3.ID) || (active[1].ID != run2.ID && active[1].ID != run3.ID) {
+		t.Fatalf("active runs = %+v, want runs %s and %s, both active", active, run2.ID, run3.ID)
+	}
+	var all []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	json.Unmarshal(in.call("l4", "workflow.runs", map[string]any{}).Result, &all)
+	if len(all) != 3 {
+		t.Fatalf("every run = %+v, want the three this test started", all)
+	}
+}
+
 // Saving, duplicating and running are refused while the setting is off. With
 // it on, a saved workflow runs headless over the socket and reports its change.
 func TestWorkflowsGateAndHeadlessRunOverSocket(t *testing.T) {

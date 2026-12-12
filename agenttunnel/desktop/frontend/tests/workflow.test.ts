@@ -8,9 +8,11 @@ import {
   edgePath,
   newNode,
   parseDragged,
+  runOfThread,
   setEdgeWhen,
   slugify,
   statusTint,
+  stepProgress,
   uniqueKey,
   waitingRuns,
   type Workflow,
@@ -85,6 +87,22 @@ test("waiting runs count only active runs that need a human", () => {
   const run = (status: WorkflowRun["status"], node: string): WorkflowRun =>
     ({ id: status + node, status, nodes: { g: { status: node as never } }, task: "", workflowId: "", def: base(), startedAt: "" }) as WorkflowRun;
   expect(waitingRuns([run("active", "waiting"), run("active", "running"), run("done", "waiting"), run("active", "failed")])).toBe(2);
+});
+
+test("step progress counts settled steps of a run's executable nodes", () => {
+  const run = (nodes: Record<string, { status: string }>): WorkflowRun =>
+    ({ id: "r", status: "active", nodes: nodes as never, task: "", workflowId: "", def: base(), startedAt: "" }) as WorkflowRun;
+  expect(stepProgress(run({ p: { status: "done" }, d: { status: "running" }, r: { status: "pending" }, i: { status: "skipped" }, o: { status: "" } }))).toEqual({ done: 2, total: 5 });
+  expect(stepProgress(run({}))).toEqual({ done: 0, total: 0 });
+});
+
+test("a thread's run is the one its id names, when it is in flight", () => {
+  const run = (id: string): WorkflowRun =>
+    ({ id, status: "active", nodes: {}, task: "", workflowId: "", def: base(), startedAt: "" }) as WorkflowRun;
+  const runsById = new Map([["run-1", run("run-1")], ["run-2", run("run-2")]]);
+  expect(runOfThread({ workflowRun: "run-1" }, runsById)?.id).toBe("run-1");
+  expect(runOfThread({ workflowRun: "run-gone" }, runsById)).toBeUndefined();
+  expect(runOfThread({}, runsById)).toBeUndefined();
 });
 
 test("setEdgeWhen sets, keeps spaces while typing, and clears a blank condition", () => {

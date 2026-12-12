@@ -8,6 +8,8 @@ import type { Project, ThreadSummary } from "../lib/appTypes";
 import { soloHue } from "../lib/soloIdentity";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../lib/threadStatus";
+import { runOfThread, stepProgress, type WorkflowRun } from "../lib/workflow";
+import { WfGlyph } from "./Sidebar/ThreadList";
 import { STARTERS } from "./EmptyChat";
 import { ALT, MOD } from "../lib/navKeys";
 import { isAllThreadsShortcut } from "./SuperView";
@@ -17,19 +19,21 @@ import { ThreadAge } from "./ThreadClock";
 const REST_PAGE = 60;
 
 /**
- * splitRunning divides the list into threads with live agents and everything
- * else. Archived threads stay out. Each side sorts newest first unless the
- * caller already ranked the list for a search. Pure, so it is testable.
+ * splitRunning divides the list into threads with live agents or in-flight
+ * workflow runs and everything else. Archived threads stay out. Each side
+ * sorts newest first unless the caller already ranked the list for a search.
+ * Pure, so it is testable.
  */
 export function splitRunning(
   threads: ThreadSummary[],
   preserveOrder = false,
+  runOf?: (t: ThreadSummary) => WorkflowRun | undefined,
 ): { running: ThreadSummary[]; rest: ThreadSummary[] } {
   const running: ThreadSummary[] = [];
   const rest: ThreadSummary[] = [];
   for (const t of threads) {
     if (t.archived) continue;
-    if ((t.runningAgents ?? 0) > 0) running.push(t);
+    if ((t.runningAgents ?? 0) > 0 || runOf?.(t)) running.push(t);
     else rest.push(t);
   }
   if (!preserveOrder) {
@@ -72,22 +76,42 @@ function IdleHints({ onNew }: { onNew: () => void }) {
   );
 }
 
-function PageRow({ t, active, project, onOpen }: { t: ThreadSummary; active?: boolean; project?: string; onOpen: (t: ThreadSummary) => void }) {
+function PageRow({
+  t,
+  active,
+  project,
+  runsById,
+  onOpen,
+}: {
+  t: ThreadSummary;
+  active?: boolean;
+  project?: string;
+  runsById: ReadonlyMap<string, WorkflowRun>;
+  onOpen: (t: ThreadSummary) => void;
+}) {
   const status = threadStatus(t);
   const asks = t.pendingQuestions ?? 0;
   const tint = t.harness ? ` solo-identity ${soloHue(t.id)}` : "";
+  const run = runOfThread(t, runsById);
+  const steps = run ? stepProgress(run) : null;
   return (
     <button
       id={rowId(t.id)}
       type="button"
-      className={`thread-row threads-row${active ? " active" : ""}${needsAttention(status) ? " attn" : ""}${tint}`}
+      className={`thread-row threads-row${active ? " active" : ""}${needsAttention(status) ? " attn" : ""}${run ? " wf-row" : ""}${tint}`}
       aria-current={active ? "true" : undefined}
       title={t.firstPrompt || t.title}
       onClick={() => onOpen(t)}
     >
       <div className="t">
-        <span className={`row-dot ${status}`} aria-label={STATUS_LABEL[status] || undefined} />
+        <span className={`row-dot ${run ? "wf" : status}`} aria-label={STATUS_LABEL[status] || undefined} />
         <span className="row-title">{t.title || "Untitled thread"}</span>
+        {run && steps && (
+          <span className={`row-wf ${run.status}`} title={`${run.def.name} — ${run.status}`}>
+            <WfGlyph />
+            {steps.done}/{steps.total}
+          </span>
+        )}
         {asks > 0 && <span className="super-state ask">? {asks}</span>}
         <ThreadAge at={t.updatedAt} />
       </div>
@@ -104,11 +128,14 @@ function PageRow({ t, active, project, onOpen }: { t: ThreadSummary; active?: bo
 export const ThreadsSide = memo(function ThreadsSide({
   threads,
   projects,
+  runsById,
   activeId,
   onOpen,
 }: {
   threads: ThreadSummary[];
   projects: Project[];
+  /** The runs in flight by id: a thread showing one is a running row. */
+  runsById: ReadonlyMap<string, WorkflowRun>;
   activeId?: string | null;
   onOpen: (t: ThreadSummary) => void;
 }) {
@@ -132,7 +159,10 @@ export const ThreadsSide = memo(function ThreadsSide({
     return ranked.map((r) => r.thread);
   }, [threads, names, q]);
 
-  const { running, rest } = useMemo(() => splitRunning(matches, q !== ""), [matches, q]);
+  const { running, rest } = useMemo(
+    () => splitRunning(matches, q !== "", (t) => runOfThread(t, runsById)),
+    [matches, q, runsById],
+  );
   const restVisible = q === "" ? rest.slice(0, restShown) : rest;
 
   // Option/Alt+Tab steps through the rows, as it does on the other screens.
@@ -175,7 +205,7 @@ export const ThreadsSide = memo(function ThreadsSide({
               Running <span className="home-block-count">{running.length}</span>
             </h3>
             {running.map((t) => (
-              <PageRow key={t.id} t={t} active={t.id === activeId} project={names.get(placeOf(t) ?? "")} onOpen={onOpen} />
+              <PageRow key={t.id} t={t} active={t.id === activeId} project={names.get(placeOf(t) ?? "")} runsById={runsById} onOpen={onOpen} />
             ))}
           </section>
         )}
@@ -185,7 +215,7 @@ export const ThreadsSide = memo(function ThreadsSide({
               Threads <span className="home-block-count">{rest.length}</span>
             </h3>
             {restVisible.map((t) => (
-              <PageRow key={t.id} t={t} active={t.id === activeId} project={names.get(placeOf(t) ?? "")} onOpen={onOpen} />
+              <PageRow key={t.id} t={t} active={t.id === activeId} project={names.get(placeOf(t) ?? "")} runsById={runsById} onOpen={onOpen} />
             ))}
             {q === "" && rest.length > restVisible.length && (
               <button type="button" className="super-more" onClick={() => setRestShown((n) => n + REST_PAGE)}>
@@ -202,12 +232,15 @@ export const ThreadsSide = memo(function ThreadsSide({
 export const ThreadsPage = memo(function ThreadsPage({
   threads,
   projects,
+  runsById,
   onOpen,
   onStart,
   startNew = false,
 }: {
   threads: ThreadSummary[];
   projects: Project[];
+  /** The runs in flight by id, shared with the app's one active-runs list. */
+  runsById: ReadonlyMap<string, WorkflowRun>;
   /** Open on the project step, not the tips (arriving from a thread's New thread). */
   startNew?: boolean;
   onOpen: (t: ThreadSummary) => void;
@@ -274,7 +307,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   return (
     <div className="threads-page">
       <aside className="threads-side" aria-label="Threads in every project">
-        <ThreadsSide threads={threads} projects={projects} onOpen={onOpen} />
+        <ThreadsSide threads={threads} projects={projects} runsById={runsById} onOpen={onOpen} />
       </aside>
 
       <section className="threads-main">

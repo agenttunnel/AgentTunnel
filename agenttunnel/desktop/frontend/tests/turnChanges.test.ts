@@ -7,12 +7,21 @@ import type { LiveLine } from "../src/lib/liveLog";
 
 // liveLog loads prefs, which listens on window at import time. Only that hook is
 // needed, so a stub stands in for the import and is removed right after, so no
-// other test file sees a window.
+// other test file sees a window. The stub carries no-op timers: files load
+// concurrently, and the wails drag module polls window.setInterval when its
+// import races this one — a timer-less window is a trap for it.
 const g = globalThis as { window?: unknown };
 const hadWindow = "window" in g;
-g.window = { addEventListener() {}, removeEventListener() {} };
+const prevWindow = g.window;
+g.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  setInterval: () => 0,
+  clearInterval() {},
+};
 const { turnChanges } = await import("../src/lib/turnChanges");
-if (!hadWindow) delete g.window;
+if (hadWindow) g.window = prevWindow;
+else delete g.window;
 
 function edit(id: number, at: string, path: string, diff: string): LiveLine {
   return {

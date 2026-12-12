@@ -199,7 +199,11 @@ type ThreadState struct {
 	// ControlledBy names the thread that controls this one — it relaunches the
 	// thread while it stays in charge. Empty means the user runs it.
 	ControlledBy contracts.ThreadID `json:"controlledBy,omitempty"`
-	Messages     []Message          `json:"messages"`
+	// WorkflowRun is the id of the workflow run this thread shows: the one its
+	// composer started or the one it was opened for. Empty for an ordinary
+	// thread. The run itself lives in the workflow store.
+	WorkflowRun string    `json:"workflowRun,omitempty"`
+	Messages    []Message `json:"messages"`
 	// Checkpoints are the workspace snapshots of recent turns, oldest first,
 	// capped at contracts.MaxCheckpoints.
 	Checkpoints []contracts.Checkpoint `json:"checkpoints,omitempty"`
