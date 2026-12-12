@@ -324,7 +324,7 @@ func TestTUISessionTabsViewsAndPalette(t *testing.T) {
 // app views by their Order field.
 func TestTUIViewOrderIsDeliberate(t *testing.T) {
 	want := "" // the thread list
-	for _, id := range []string{"master", "files", "review", "pr", "usage", "settings", "remote", "projects", "issues", "worktrees"} {
+	for _, id := range []string{"master", "files", "design", "review", "pr", "usage", "settings", "remote", "projects", "issues", "worktrees"} {
 		want += "," + id
 	}
 	if got := strings.Join(tuiViewOrder(), ","); got != want {

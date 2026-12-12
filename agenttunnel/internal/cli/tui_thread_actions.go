@@ -44,6 +44,8 @@ func tuiThreadCommands() []tuiThreadCommand {
 		{name: "peer", title: "Thread: toggle peer mailbox", run: tuiPeerMailbox},
 		{name: "solo", args: "[off|<harness> [model]]", title: "Thread: toggle solo mode", run: tuiSolo},
 		{name: "solo-runtime", title: "Thread: choose the solo harness and model", run: tuiSoloPick},
+		{name: "design", args: "[off|<harness> [model]]", title: "Thread: toggle design mode", run: tuiDesign},
+		{name: "plan", args: "[off|<harness> [model]]", title: "Thread: toggle plan mode", run: tuiPlanRuntime},
 		{name: "advance", args: "[note]", title: "Thread: advance to the next pipeline stage", run: tuiAdvance},
 		{name: "return", args: "<text>", title: "Thread: send text back to the earlier stage", run: tuiReturn},
 		{name: "leads", args: "[n]", title: "Thread: set the lead count", run: tuiLeads},
@@ -834,6 +836,75 @@ func tuiSoloPick(m *tuiModel, _ string) {
 	m.pickRuntimeOrClear("solo harness", "(off: orchestrator team)", func(m *tuiModel, rt contracts.LeadRuntime) {
 		m.startJob(tuiSoloSetJob(id, rt))
 	})
+}
+
+// tuiDesign is /design: set or clear the thread's design runtime — one
+// designer that answers with mermaid diagrams and never changes the
+// repository. "off" clears it; "<harness> [model]" sets it; a bare call
+// opens the runtime menu with the clearing entry first.
+func tuiDesign(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	fields := strings.Fields(arg)
+	switch {
+	case len(fields) == 1 && fields[0] == "off":
+		m.startJob(tuiDesignSetJob(id, contracts.LeadRuntime{}))
+	case len(fields) >= 1:
+		rt := contracts.LeadRuntime{Harness: contracts.Harness(fields[0]), Model: strings.Join(fields[1:], " ")}
+		m.startJob(tuiDesignSetJob(id, rt))
+	default:
+		m.pickRuntimeOrClear("design harness", "(off: no designer)", func(m *tuiModel, rt contracts.LeadRuntime) {
+			m.startJob(tuiDesignSetJob(id, rt))
+		})
+	}
+}
+
+// tuiDesignSetJob sets the thread's design runtime; an empty harness turns
+// design mode off, the daemon's own rule.
+func tuiDesignSetJob(threadID string, rt contracts.LeadRuntime) tuiJob {
+	ok := "design mode off: the orchestrator team runs the next turn"
+	if rt.Harness != "" {
+		ok = "design mode on: " + tuiRuntime(string(rt.Harness), rt.Model, rt.Variant) + " drafts the next turn"
+	}
+	return tuiRuntimeJob(threadID, "thread.setDesign", ok, rt, nil)
+}
+
+// tuiPlanRuntime is /plan: set or clear the thread's plan panel — the
+// planners that draft a plan and change nothing. The list is one runtime from
+// the command line and empty clears the panel.
+func tuiPlanRuntime(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	fields := strings.Fields(arg)
+	switch {
+	case len(fields) == 1 && fields[0] == "off":
+		m.startJob(tuiPlanSetJob(id, nil))
+	case len(fields) >= 1:
+		rt := contracts.LeadRuntime{Harness: contracts.Harness(fields[0]), Model: strings.Join(fields[1:], " ")}
+		m.startJob(tuiPlanSetJob(id, []contracts.LeadRuntime{rt}))
+	default:
+		m.pickRuntimeOrClear("plan harness", "(off: no planners)", func(m *tuiModel, rt contracts.LeadRuntime) {
+			m.startJob(tuiPlanSetJob(id, []contracts.LeadRuntime{rt}))
+		})
+	}
+}
+
+// tuiPlanSetJob sets the thread's plan panel; an empty list clears plan mode.
+func tuiPlanSetJob(threadID string, runtimes []contracts.LeadRuntime) tuiJob {
+	ok := "plan mode off: the orchestrator team runs the next turn"
+	if len(runtimes) > 0 {
+		labels := make([]string, 0, len(runtimes))
+		for _, rt := range runtimes {
+			labels = append(labels, tuiRuntime(string(rt.Harness), rt.Model, rt.Variant))
+		}
+		ok = fmt.Sprintf("plan mode on: %s drafts the next plan", strings.Join(labels, ", "))
+	}
+	params := map[string]any{"threadId": threadID, "runtimes": runtimes}
+	return tuiCallJob(threadID, "thread.setPlan", params, ok)
 }
 
 // pipelineReply is what pipeline.advance and pipeline.return answer: where

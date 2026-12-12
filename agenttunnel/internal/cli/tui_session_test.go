@@ -661,6 +661,143 @@ func TestTUIEventSeqCountsGraphEventsOnly(t *testing.T) {
 	}
 }
 
+// /design and /plan set the thread's design runtime and plan panel the way
+// /solo sets the solo one, with the same "off" and "<harness> [model]" args.
+func TestTUISlashDesign(t *testing.T) {
+	s := tuiServer("th_1", "idle")
+	s.results["thread.setDesign"] = map[string]any{"ok": true}
+	s.results["thread.setPlan"] = map[string]any{"ok": true}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	var rt struct {
+		ThreadID string `json:"threadId"`
+		Harness  string `json:"harness"`
+		Model    string `json:"model"`
+	}
+	typeLine(run.keys, "/design claude opus")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setDesign").params, &rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.ThreadID != "th_1" || rt.Harness != "claude" || rt.Model != "opus" {
+		t.Fatalf("thread.setDesign params = %+v", rt)
+	}
+	run.term.waitNextDraw(t, containsLine("design mode on: claude/opus"))
+
+	typeLine(run.keys, "/design off")
+	designCalls := tuiCallCount(s, "thread.setDesign")
+	waitMoreCalls(t, s, "thread.setDesign", designCalls)
+	rt = struct {
+		ThreadID string `json:"threadId"`
+		Harness  string `json:"harness"`
+		Model    string `json:"model"`
+	}{}
+	if err := json.Unmarshal(s.waitCall(t, "thread.setDesign").params, &rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.Harness != "" {
+		t.Fatalf("design off params = %+v, want an empty harness", rt)
+	}
+
+	var plan struct {
+		ThreadID string                  `json:"threadId"`
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	typeLine(run.keys, "/plan claude opus")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setPlan").params, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Harness != "claude" || plan.Runtimes[0].Model != "opus" || plan.ThreadID != "th_1" {
+		t.Fatalf("thread.setPlan params = %+v", plan)
+	}
+	run.term.waitNextDraw(t, containsLine("plan mode on: claude/opus drafts the next plan"))
+
+	typeLine(run.keys, "/plan off")
+	planCallBase := tuiCallCount(s, "thread.setPlan")
+	waitMoreCalls(t, s, "thread.setPlan", planCallBase)
+	var cleared struct {
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "thread.setPlan").params, &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.Runtimes) != 0 {
+		t.Fatalf("plan off runtimes = %+v, want an empty panel", cleared.Runtimes)
+	}
+}
+
+// The Design tab shows the focused design thread's text as cards — one per
+// mermaid fence, with the prose dimmed — and ctrl+g hands the whole text to
+// $EDITOR, saving what comes back through design.save. The daemon's refusal
+// to save mid-turn lands on the status row.
+func TestTUIDesignView(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewDesign)
+	if !ok {
+		t.Fatal("the design view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	design := "Some intro prose.\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nClosing words.\n"
+	s.results["thread.get"] = map[string]any{
+		"designRuntime": map[string]any{"harness": "claude"},
+		"shared":        map[string]any{"design": design},
+	}
+	s.results["design.save"] = map[string]any{"ok": true}
+	term := newTuiLoudTerm(100, 30)
+	run := startTuiSession(t, s, "th_1", term, nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	run.keys <- tuiKey{Kind: keyTab}
+	frame := run.term.waitNextDraw(t, containsLine("Design · the tui job"))
+	for _, want := range []string{"◆ flowchart LR", "A-->B", "Some intro prose."} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("design frame missing %q:\n%s", want, frame)
+		}
+	}
+
+	// Ctrl+G opens the whole text in the editor; the loud term's editor
+	// appends a line, which is saved back through design.save.
+	getCalls := tuiCallCount(s, "thread.get")
+	run.keys <- tuiKey{Kind: keyEditor}
+	waitMoreCalls(t, s, "design.save", 0)
+	var saved struct {
+		ThreadID string `json:"threadId"`
+		Design   string `json:"design"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "design.save").params, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.ThreadID != "th_1" || !strings.Contains(saved.Design, "added in the editor") || !strings.Contains(saved.Design, "A-->B") {
+		t.Fatalf("design.save = %+v", saved)
+	}
+	// The save forces the view to read the thread again.
+	waitMoreCalls(t, s, "thread.get", getCalls)
+	run.term.waitNextDraw(t, containsLine("saved design"))
+}
+
+// The daemon refuses a design.save while the designer's turn runs; the
+// refusal shows on the status row instead of a silent drop.
+func TestTUIDesignSaveRefusalShowsOnTheStatusRow(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewDesign)
+	if !ok {
+		t.Fatal("the design view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	s.results["thread.get"] = map[string]any{
+		"designRuntime": map[string]any{"harness": "claude"},
+		"shared":        map[string]any{"design": "```mermaid\nflowchart TD\nA\n```"},
+	}
+	// design.save is left unanswered, so the daemon refuses it.
+	term := newTuiLoudTerm(100, 30)
+	run := startTuiSession(t, s, "th_1", term, nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+	run.keys <- tuiKey{Kind: keyTab}
+	run.term.waitNextDraw(t, containsLine("Design · the tui job"))
+	run.keys <- tuiKey{Kind: keyEditor}
+	run.term.waitNextDraw(t, containsLine("✗ unsupported design.save"))
+}
+
 // A review.changed push forces the review view to read the watched thread
 // again: the desktop's watch beat, only event-driven.
 func TestTUIReviewChangedForce(t *testing.T) {
