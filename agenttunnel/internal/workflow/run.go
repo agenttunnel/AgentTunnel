@@ -134,6 +134,27 @@ func NewRun(def Workflow, id, projectID string, general bool, task string, input
 	if strings.TrimSpace(task) == "" {
 		return nil, errors.New("a task is required")
 	}
+	resolved, err := resolveInputs(def, inputs)
+	if err != nil {
+		return nil, err
+	}
+	r := &Run{
+		ID: id, WorkflowID: def.ID, Def: def, ProjectID: projectID, General: general,
+		Task: strings.TrimSpace(task), Inputs: resolved, Status: RunActive,
+		Nodes: map[string]*NodeRun{}, StartedAt: now,
+	}
+	for _, n := range def.Nodes {
+		if n.Kind.executable() {
+			r.Nodes[n.ID] = &NodeRun{Status: StatusPending}
+		}
+	}
+	return r, nil
+}
+
+// resolveInputs fills declared input defaults and refuses names the workflow
+// does not declare. A run started by hand and one started by a schedule share
+// it, so both record the same resolved values.
+func resolveInputs(def Workflow, inputs map[string]string) (map[string]string, error) {
 	declared := map[string]Input{}
 	for _, in := range def.Inputs {
 		declared[in.Name] = in
@@ -151,17 +172,7 @@ func NewRun(def Workflow, id, projectID string, general bool, task string, input
 		}
 		resolved[in.Name] = v
 	}
-	r := &Run{
-		ID: id, WorkflowID: def.ID, Def: def, ProjectID: projectID, General: general,
-		Task: strings.TrimSpace(task), Inputs: resolved, Status: RunActive,
-		Nodes: map[string]*NodeRun{}, StartedAt: now,
-	}
-	for _, n := range def.Nodes {
-		if n.Kind.executable() {
-			r.Nodes[n.ID] = &NodeRun{Status: StatusPending}
-		}
-	}
-	return r, nil
+	return resolved, nil
 }
 
 // Start opens the run: the prompt node is done, and whatever it feeds starts.
