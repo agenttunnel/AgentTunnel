@@ -220,12 +220,72 @@ func (d *Dispatcher) rpcThreadList(ctx context.Context, req Request) (any, error
 	return out, nil
 }
 
+// rpcThreadGet reads a thread. Without windowing params it returns the whole
+// read model, as every existing client expects. With them it returns a view
+// whose messages hold only the newest window, plus the counts a client needs
+// to page older turns lazily instead of shipping a multi-megabyte payload
+// for a long thread.
 func (d *Dispatcher) rpcThreadGet(ctx context.Context, req Request) (any, error) {
-	var p threadParams
+	var p struct {
+		ThreadID       contracts.ThreadID `json:"threadId"`
+		MessagesLimit  int                `json:"messagesLimit,omitempty"`
+		MessagesBefore string             `json:"messagesBefore,omitempty"`
+	}
 	if err := decode(req.Params, &p); err != nil {
 		return nil, err
 	}
-	return d.engine.State(ctx, p.ThreadID)
+	st, err := d.engine.State(ctx, p.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	if p.MessagesLimit <= 0 && p.MessagesBefore == "" {
+		return st, nil
+	}
+	all := st.Messages
+	// A before-id pages backward: the window ends strictly before that
+	// message. An id no longer in the thread (a rewind removed it) refuses
+	// rather than quietly showing a different window than was asked for.
+	end := len(all)
+	if p.MessagesBefore != "" {
+		found := -1
+		for i, m := range all {
+			if m.ID == p.MessagesBefore {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return nil, fmt.Errorf("message %q is not in thread %s", p.MessagesBefore, p.ThreadID)
+		}
+		end = found
+	}
+	limit := p.MessagesLimit
+	if limit <= 0 {
+		limit = end
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+	return threadWindow{
+		ThreadState:    st,
+		Messages:       append([]domain.Message(nil), all[start:end]...),
+		MessagesTotal:  len(all),
+		MessagesRemain: start,
+	}, nil
+}
+
+// threadWindow is the windowed thread.get view. Messages shadows the embedded
+// state's own slice, so a windowed reply carries everything else the read
+// model holds, with only messages narrowed to the window.
+type threadWindow struct {
+	*domain.ThreadState
+	Messages []domain.Message `json:"messages"`
+
+	// MessagesTotal is the thread's full message count.
+	MessagesTotal int `json:"messagesTotal"`
+	// MessagesRemain is how many messages older than the window exist.
+	MessagesRemain int `json:"messagesRemain"`
 }
 
 func (d *Dispatcher) rpcThreadEvents(ctx context.Context, req Request) (any, error) {

@@ -76,6 +76,9 @@ export function ChatCenter({
   stopTurn,
   rewindingHere,
   rewindNote,
+  olderRemaining,
+  olderBusy,
+  onLoadOlder,
   composer,
 }: {
   streamRef: RefObject<HTMLDivElement | null>;
@@ -132,6 +135,10 @@ export function ChatCenter({
   stopTurn: () => void;
   rewindingHere: boolean;
   rewindNote: { threadId: string; text: string } | null;
+  /** Messages older than the loaded window, fetchable from the stream's top. */
+  olderRemaining: number;
+  olderBusy: boolean;
+  onLoadOlder: () => void;
   composer: ComposerProps;
 }) {
   return (
@@ -141,6 +148,18 @@ export function ChatCenter({
             never shifts the transcript (it overlays, unlike a plain
             sticky sibling, which would push content down). */}
         <div className="scroll-top-anchor">
+          {olderRemaining > 0 && (
+            <button
+              type="button"
+              className="scroll-top"
+              disabled={olderBusy}
+              onClick={onLoadOlder}
+              aria-label={`Load ${olderRemaining} older messages`}
+              title="Older turns load on demand"
+            >
+              {olderBusy ? "Loading…" : `Load ${olderRemaining} older`}
+            </button>
+          )}
           {atTop && !setupMode && (
             <button
               type="button"

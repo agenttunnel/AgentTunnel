@@ -114,6 +114,10 @@ export type ThreadState = {
   questions?: AgentQuestion[] | null;
   /** The agreed task list, in the order the leads added it. */
   tasks?: TaskItem[] | null;
+  /** The thread's full message count, when the read arrived windowed. */
+  messagesTotal?: number | null;
+  /** How many messages older than the arrived window exist, when windowed. */
+  messagesRemain?: number | null;
 };
 /** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
 export type ReviewFixKind = "subthread" | "thread" | "build";

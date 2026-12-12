@@ -19,9 +19,9 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 )
 
-// buildThread builds one synthetic thread of `turns` turns. A turn is a user
-// prompt, two agent replies (a lead's reply and one subagent report), and a
-// dispatched task with its status — the shape an ordinary team thread leaves.
+// buildThread builds one synthetic thread of `turns` turns. A turn is a
+// 200-char user prompt and two agent replies (the lead's and one subagent
+// report), each reply about 1 KB — three messages per turn.
 func buildThread(tb testing.TB, eng *domain.Engine, turns int) context.Context {
 	tb.Helper()
 	ctx := context.Background()
@@ -33,16 +33,6 @@ func buildThread(tb testing.TB, eng *domain.Engine, turns int) context.Context {
 	for i := 0; i < turns; i++ {
 		if err := eng.Dispatch(ctx, contracts.Command{ID: next(), Type: contracts.CmdTurnStart, ThreadID: "t1", Text: prompt}); err != nil {
 			tb.Fatalf("turn start: %v", err)
-		}
-		for _, author := range []string{"lead", "executor-1"} {
-			msg := &contracts.MessageSent{
-				MessageID: fmt.Sprintf("m-%d-%s", i, author),
-				Author:    author,
-				Text:      reply,
-			}
-			if err := eng.Dispatch(ctx, contracts.Command{ID: next(), Type: contracts.CmdMessageAppend, ThreadID: "t1", Message: msg}); err != nil {
-				tb.Fatalf("message append: %v", err)
-			}
 		}
 		for _, author := range []string{"lead", "executor-1"} {
 			msg := &contracts.MessageSent{

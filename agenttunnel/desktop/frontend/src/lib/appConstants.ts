@@ -17,6 +17,11 @@ export const WORKTREE_SCAN_RETRY_MS = 4_000;
 export const WORKTREE_SCAN_TIMEOUT_MS = 90_000;
 export const WORKTREE_SCAN_START_DELAY_MS = 2_500;
 export const WORKTREE_SCAN_KEY = "at.worktreeScan";
+/** The newest messages one windowed thread.get ships for the open thread.
+ * Cost grows linearly (see thread_get_scale_test.go: ~2.5 MB per 1000 turns),
+ * so the open thread reads the newest window; older turns page in on demand
+ * at the stream's top. */
+export const MESSAGES_WINDOW = 400;
 /** After a detached send, how long to wait for the turn to appear before
  * treating a busy flag with no visible turn as stale (the start failed before
  * any agent existed). */

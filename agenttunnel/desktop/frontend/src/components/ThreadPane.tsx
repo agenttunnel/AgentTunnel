@@ -42,7 +42,9 @@ export const ThreadPane = memo(function ThreadPane({
     };
     const load = () => {
       rpc
-        .call<ThreadState>("thread.get", { threadId })
+        // Windowed: this pane shows only the newest SHOWN lines, so fetching
+        // the whole history would ship megabytes to paint the same delta.
+        .call<ThreadState>("thread.get", { threadId, messagesLimit: SHOWN * 2 })
         .then((s) => {
           if (stale) return;
           setFailed(false);

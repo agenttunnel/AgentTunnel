@@ -136,6 +136,7 @@ import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
 import {
   groupTurns,
+  type Message,
   type MessageActions,
   type MessageImageConn,
 } from "./components/Transcript";
@@ -202,6 +203,7 @@ import {
   DIFF_LIVE_MS,
   START_VERBS,
   THREAD_PR_POLL_MS,
+  MESSAGES_WINDOW,
   TOP_SHOW,
   WORKTREE_PR_POLL_MS,
   WORKTREE_PR_WARM_MS,
@@ -602,7 +604,10 @@ export default function App() {
     const rpc = rpcRef.current;
     if (!rpc) return;
     const [fetched, list, usage] = await Promise.all([
-      rpc.call<ThreadState>("thread.get", { threadId: id }),
+      // The windowed read: the newest MESSAGES_WINDOW messages and the counts
+      // the stream's load-older pill reads. Long threads stay lean without
+      // losing the turns a scroll-up loads on demand.
+      rpc.call<ThreadState>("thread.get", { threadId: id, messagesLimit: MESSAGES_WINDOW }),
       rpc.call<ThreadSummary[]>("thread.list"),
       rpc.call<ThreadUsage>("usage.get"),
     ]);
@@ -812,14 +817,26 @@ export default function App() {
     [forkFromMessage, scrollToMessage, editPrompt, openReview, askRewind, openChanges],
   );
 
+  // Older-message pages: thread.get's window ships the newest MESSAGES_WINDOW
+  // messages; the turns before it page in on demand from the stream's top.
+  // Kept apart from the (windowed) thread state so refreshes never drop what a
+  // scroll-up already loaded; folding events only appends to the window.
+  const [olderPages, setOlderPages] = useState<Record<string, Message[]>>({});
+  const [olderRemaining, setOlderRemaining] = useState(0);
+  const [olderBusy, setOlderBusy] = useState(false);
+
   // Flat DOM position and total of the rendered messages, so each row knows
   // whether a prev/next neighbor exists. Props only — a position map in a
   // context would re-render every row each refresh.
+  const shownMessages = useMemo(
+    () => [...(activeId ? (olderPages[activeId] ?? []) : []), ...(thread?.messages ?? [])],
+    [olderPages, activeId, thread?.messages],
+  );
   const messageIndex = useMemo(() => {
     const map = new Map<string, number>();
-    (thread?.messages ?? []).forEach((m, i) => map.set(m.id, i));
+    shownMessages.forEach((m, i) => map.set(m.id, i));
     return map;
-  }, [thread?.messages]);
+  }, [shownMessages]);
   const messageTotal = messageIndex.size;
 
   // The connection details transcript images fetch with, memoized so memoized
@@ -835,7 +852,61 @@ export default function App() {
   // Turn groupings memoized on the message list: App re-renders on keystrokes
   // and live log lines, but only a changed transcript regroups, so memoized
   // turns and their message rows stay untouched.
-  const turnBlocks = useMemo(() => groupTurns(thread?.messages ?? []), [thread?.messages]);
+  const turnBlocks = useMemo(() => groupTurns(shownMessages), [shownMessages]);
+
+  // Leaving a thread forgets its loaded pages — depth reloads on demand; a
+  // rewind removes messages, so its pages no longer line up and also go.
+  useEffect(() => {
+    setOlderPages({});
+  }, [activeId]);
+  useEffect(() => {
+    const cut = rewindNote?.threadId;
+    if (!cut) return;
+    setOlderPages((prev) => {
+      if (!(cut in prev)) return prev;
+      const next = { ...prev };
+      delete next[cut];
+      return next;
+    });
+  }, [rewindNote?.threadId]);
+  // The windowed read reports what is older than the newest window; loaded
+  // pages count against it, so the pill says what one more load still holds.
+  useEffect(() => {
+    if (!activeId) return;
+    setOlderRemaining(
+      Math.max((thread?.messagesRemain ?? 0) - (olderPages[activeId]?.length ?? 0), 0),
+    );
+  }, [activeId, thread?.messagesRemain, olderPages]);
+  const loadOlder = useLatestCallback(async () => {
+    const rpc = rpcRef.current;
+    const id = activeIdRef.current;
+    if (!rpc || !id || olderBusy) return;
+    const first = olderPages[id]?.[0]?.id ?? thread?.messages?.[0]?.id;
+    if (!first) return;
+    setOlderBusy(true);
+    try {
+      const res = await rpc.call<ThreadState>("thread.get", {
+        threadId: id,
+        messagesLimit: MESSAGES_WINDOW,
+        messagesBefore: first,
+      });
+      setOlderPages((prev) => ({
+        ...prev,
+        [id]: [...(res.messages ?? []), ...(prev[id] ?? [])],
+      }));
+      setOlderRemaining(res.messagesRemain ?? 0);
+    } catch {
+      // A rewind or truncation removed the before-id; start the pages over.
+      setOlderPages((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } finally {
+      setOlderBusy(false);
+    }
+  });
 
   const loadDiff = useCallback(async (id: string | null) => {
     const rpc = rpcRef.current;
@@ -4468,6 +4539,9 @@ export default function App() {
             stopTurn={stopTurn}
             rewindingHere={rewindingHere}
             rewindNote={rewindNote}
+            olderRemaining={olderRemaining}
+            olderBusy={olderBusy}
+            onLoadOlder={() => void loadOlder()}
             composer={{
               activeId,
               workflowOptions: settings?.workflows ? workflowOptions : [],
