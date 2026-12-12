@@ -17,6 +17,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -92,6 +93,9 @@ type DispatcherDeps struct {
 	Checkpoints *checkpoint.Store
 	// Knowledge is the environment's knowledge graph; nil leaves it unavailable.
 	Knowledge *knowledge.Graph
+	// AutopilotServe runs the decision model when Autopilot asks for it; nil
+	// leaves serving unavailable.
+	AutopilotServe *autopilot.Server
 	// Workflows stores saved workflows and their runs. Nil leaves them unavailable.
 	Workflows *workflow.Store
 	// BaseCtx is the daemon's lifetime context. Detached turns run against it,
@@ -192,6 +196,7 @@ type Dispatcher struct {
 	attach         *attachments.Store
 	checkpoints    *checkpoint.Store
 	knowledge      *knowledge.Graph
+	autopilotServe *autopilot.Server
 	workflows      *workflow.Store
 	// fetch brings url and repo sources into a thread's folder; the zero value
 	// fetches public addresses only.
@@ -286,6 +291,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		attach:         d.Attachments,
 		checkpoints:    d.Checkpoints,
 		knowledge:      d.Knowledge,
+		autopilotServe: d.AutopilotServe,
 		workflows:      d.Workflows,
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
@@ -2629,6 +2635,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 				return nil, fmt.Errorf("autopilot server %q must be an http or https URL", p.Autopilot.Endpoint)
 			}
 			d.settings.SetAutopilot(*p.Autopilot)
+			if d.autopilotServe != nil {
+				d.autopilotServe.Apply(d.settings.Autopilot())
+			}
 		}
 		if p.Workdir != nil {
 			d.settings.SetWorkdir(*p.Workdir)
@@ -3477,6 +3486,8 @@ type SettingsView struct {
 	ReviewRules string `json:"reviewRules"`
 	// Autopilot is the experimental decision-model setup.
 	Autopilot contracts.AutopilotConfig `json:"autopilot"`
+	// AutopilotServe says whether the decision model is running under the daemon.
+	AutopilotServe autopilot.Status `json:"autopilotServe"`
 }
 
 type settingsPatch struct {
@@ -3517,6 +3528,14 @@ type settingsPatch struct {
 // every client. Call it after the server exists.
 func (d *Dispatcher) SetSettingsNotifier(f func(SettingsView)) { d.settingsNotifier = f }
 
+// BroadcastSettings pushes the current settings view to every client. The
+// decision server calls it when its state changes on its own.
+func (d *Dispatcher) BroadcastSettings() {
+	if d.settingsNotifier != nil {
+		d.settingsNotifier(d.settingsView())
+	}
+}
+
 func (d *Dispatcher) settingsView() SettingsView {
 	var view SettingsView
 	if d.settings != nil {
@@ -3529,6 +3548,9 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.Workflows = d.settings.Workflows()
 		view.ReviewRules = d.settings.ReviewRules()
 		view.Autopilot = d.settings.Autopilot()
+		if d.autopilotServe != nil {
+			view.AutopilotServe = d.autopilotServe.Status()
+		}
 		for m := range d.settings.ApprovedModels() {
 			view.ApprovedModels = append(view.ApprovedModels, m)
 		}
