@@ -93,6 +93,11 @@ export function CheatSheet({ panels, onClose }: { panels: Panel[]; onClose: () =
                 press <kbd>Tab</kbd> again to step through the list.
               </li>
               <li>
+                <kbd>{MOD}[</kbd> and <kbd>{MOD}]</kbd> (or <kbd>Option</kbd>/<kbd>Alt</kbd>+
+                <kbd>←</kbd>/<kbd>→</kbd>) step Back and Forward through the threads, projects
+                and pages you visited. The web build gets these from the browser instead.
+              </li>
+              <li>
                 Drag a thread from the sidebar onto the view to split it on the nearest edge.
                 <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>\</kbd> splits the view right and{" "}
                 <kbd>{HOLD_MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> splits it down;

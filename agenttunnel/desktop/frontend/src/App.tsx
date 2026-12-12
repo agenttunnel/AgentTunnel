@@ -90,7 +90,7 @@ import { CheatSheet, showCheatSheetOnLaunch } from "./components/CheatSheet";
 import { FolderBrowser } from "./components/FolderBrowser";
 import { useAttention } from "./lib/attention";
 import { useEscapeClose } from "./lib/escape";
-import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route";
+import { parseRoute, useUrlRoute, type Route } from "./lib/route";
 import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
@@ -102,7 +102,7 @@ import { useHistory, type HistoryChange } from "./lib/history";
 import { useDocReader } from "./state/useDocReader";
 import { useBoardIssues } from "./state/useBoardIssues";
 import { useWorktrees } from "./state/useWorktrees";
-import { isPaletteKey, isTyping } from "./lib/navKeys";
+import { isPaletteKey, isTyping, isBackKey, isForwardKey } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
 import { recentIds, recordRecent } from "./lib/recent";
@@ -171,6 +171,7 @@ import {
   unqueue,
 } from "./lib/composerStore";
 import { useLatestCallback } from "./lib/store";
+import { EMPTY_STACKS, goBackPlace, goForwardPlace, pushPlace, samePlace, type NavPlace, type NavStacks } from "./lib/navHistory";
 import { TurnLog, useReplyStreaming, type TurnState } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
 import { InheritedPage } from "./components/InheritedPage";
@@ -462,6 +463,16 @@ export default function App() {
     if (settings && !settings.workflows && homePage === "workflows") setHomePage("home");
   }, [settings, homePage]);
   const lastThreadByProject = useRef<Record<string, string | null>>({});
+  // Back/Forward through places (lib/navHistory.ts). The web client gets this
+  // from the browser's URL history; the desktop keeps the stacks itself.
+  const navStacksRef = useRef<NavStacks>(EMPTY_STACKS);
+  const lastPlaceRef = useRef<NavPlace | null>(null);
+  // Set while restoring a place, so the restoration itself is not recorded.
+  const navRestoringRef = useRef(false);
+  const navPlace = useMemo<NavPlace>(
+    () => ({ page: homePage, projectId, threadId: activeId, tab: tab ?? "chat" }),
+    [homePage, projectId, activeId, tab],
+  );
 
   // Thread context-menu flow: the menu itself, plus the three dialogs it can
   // open (rename, delete confirm, usage/subagent drill-in).
@@ -2990,13 +3001,82 @@ export default function App() {
   const [fileReveal, setFileReveal] = useState<{ threadId: string; path: string; seq: number } | null>(null);
   // A deep link's tab, applied once its thread is the active one (the tab
   // setter writes to whichever thread is active when it runs).
-  const pendingTab = useRef<{ threadId: string; tab: RouteTab } | null>(null);
+  const pendingTab = useRef<{ threadId: string; tab: MainTab } | null>(null);
   useEffect(() => {
     const p = pendingTab.current;
     if (!p || p.threadId !== activeId) return;
     pendingTab.current = null;
     setTab(p.tab);
   }, [activeId, setTab]);
+  // --- Back and Forward -----------------------------------------------------
+  // Leaving a place records it (one effect pass per place change, not per
+  // render: App re-renders on every keystroke). Restoring a place — Back or
+  // Forward — sets navRestoringRef so the restoration itself pushes nothing.
+  useEffect(() => {
+    const prev = lastPlaceRef.current;
+    lastPlaceRef.current = navPlace;
+    if (!prev || samePlace(prev, navPlace)) return;
+    if (navRestoringRef.current) {
+      navRestoringRef.current = false;
+      return;
+    }
+    navStacksRef.current = pushPlace(navStacksRef.current, prev);
+  }, [navPlace]);
+
+  /** Shows a stored place again, with the app's own navigation. The project's
+   * remembered thread is set first, so openProject lands on this thread. */
+  const navigatePlace = (p: NavPlace) => {
+    navRestoringRef.current = true;
+    if (p.projectId) {
+      if (p.threadId) lastThreadByProject.current[p.projectId] = p.threadId;
+      else delete lastThreadByProject.current[p.projectId];
+      openProject(p.projectId);
+      setActiveId(p.threadId);
+      setHomePage(p.page as HomePage);
+      // A tab for the same thread applies now; one for a thread being opened
+      // rides pendingTab, which waits for the switch to land.
+      if (p.threadId && p.tab) {
+        if (p.threadId === activeId) setTab(p.tab as MainTab);
+        else pendingTab.current = { threadId: p.threadId, tab: p.tab as MainTab };
+      }
+    } else {
+      showHome(p.page as HomePage);
+    }
+  };
+  const goBack = useLatestCallback(() => {
+    const current = lastPlaceRef.current;
+    if (!current) return;
+    const step = goBackPlace(navStacksRef.current, current);
+    if (!step) return;
+    navStacksRef.current = step.stacks;
+    navigatePlace(step.place);
+  });
+  const goForward = useLatestCallback(() => {
+    const current = lastPlaceRef.current;
+    if (!current) return;
+    const step = goForwardPlace(navStacksRef.current, current);
+    if (!step) return;
+    navStacksRef.current = step.stacks;
+    navigatePlace(step.place);
+  });
+  // Cmd/Ctrl+[ and Alt+Left step back; ] and Alt+Right forward. Transient
+  // dialogs (palette, super view) own the moment while they are open, as they
+  // own Escape, so Back moves the screen under them only once they close.
+  // Text fields keep Alt+arrows for word motion.
+  useEffect(() => {
+    if (!inDesktopShell()) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || superViewOpen || paletteOpen) return;
+      if (isTyping(e.target)) return;
+      const back = isBackKey(e);
+      if (!back && !isForwardKey(e)) return;
+      e.preventDefault();
+      if (back) goBack();
+      else goForward();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [superViewOpen, paletteOpen, goBack, goForward]);
   // A starter prompt from the empty chat lands in the composer, unsent.
   const pickStarter = useLatestCallback((text: string) => {
     setInput(text);
@@ -3769,6 +3849,10 @@ export default function App() {
         togglePeerMailbox: () => thread && toggle("peerMailbox", !thread.peerMailbox),
         toggleRalph: () => thread && toggle("ralph", !thread.ralph),
         toggleCompact: () => setCompact((v) => !v),
+        canBack: navStacksRef.current.back.length > 0,
+        canForward: navStacksRef.current.forward.length > 0,
+        goBack: () => goBack(),
+        goForward: () => goForward(),
         goToPage: (page) => showHome(page),
         openHelp: () => setCheatSheetOpen(true),
       }),

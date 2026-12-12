@@ -51,6 +51,12 @@ export type PaletteActions<P extends string> = {
   togglePeerMailbox: () => void;
   toggleRalph: () => void;
   toggleCompact: () => void;
+  /** Steps through the app's own Back/Forward places; the web client's other
+   * half is the browser's history. An empty stack hides the command. */
+  canBack: boolean;
+  canForward: boolean;
+  goBack: () => void;
+  goForward: () => void;
   /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Deliverables, Stats or Knowledge. */
   goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge") => void;
   openHelp: () => void;
@@ -116,6 +122,8 @@ export function buildCommands<P extends string>(a: PaletteActions<P>): PaletteIt
   }
 
   for (const { page, label } of PAGES) cmd(`home:${page}`, "Go to", label, () => a.goToPage(page));
+  if (a.canBack) cmd("nav:back", "Go to", "Back to the previous place", a.goBack, { hint: `${MOD}[` });
+  if (a.canForward) cmd("nav:forward", "Go to", "Forward to the next place", a.goForward, { hint: `${MOD}]` });
   cmd("view:super", "Go to", "All threads across projects", a.openSuperView, { hint: `${ALT}Tab` });
   cmd("project:new", "Project", "Open a folder as a project", a.createProject);
   cmd("app:refresh", "App", "Refresh", a.refresh);
