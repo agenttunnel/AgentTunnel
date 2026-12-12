@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -1165,28 +1166,48 @@ func tuiSoloToggleJob(threadID string) tuiJob {
 		if st.SoloRuntime != nil {
 			return tuiSoloSetJob(threadID, contracts.LeadRuntime{})(ctx, c)
 		}
-		var cfg tuiSettingsWire
-		var cat tuiCatalog
-		if err := c.Call(ctx, "settings.get", nil, &cfg); err != nil {
-			return tuiNote(threadID, "settings.get: "+err.Error())
-		}
-		if err := c.Call(ctx, "harness.list", nil, &cat); err != nil {
-			return tuiNote(threadID, "harness.list: "+err.Error())
-		}
-		harness := cfg.Lead.Harness
-		for _, r := range cfg.Roles {
-			if r.ID == "orchestrator" && r.Harness != "" {
-				harness = r.Harness
+		rt, err := tuiDefaultSoloRuntime(ctx, c)
+		if err != nil {
+			if errors.Is(err, errNoDefaultRuntime) {
+				return tuiNote(threadID, "no harness is enabled: pick one with /solo <harness>")
 			}
+			return tuiNote(threadID, err.Error())
 		}
-		if harness == "" && len(cat.Enabled) > 0 {
+		return tuiSoloSetJob(threadID, rt)(ctx, c)
+	}
+}
+
+// errNoDefaultRuntime names the case where no enabled harness exists to turn
+// solo mode or a PR interview on with.
+var errNoDefaultRuntime = errors.New("no harness is enabled: pick one with /solo <harness> first")
+
+// tuiDefaultSoloRuntime is the runtime a solo or interview mode turns on
+// with when the user named none: the orchestrator role's harness, else the
+// lead's, else the first enabled one — the desktop wizard's default harness.
+func tuiDefaultSoloRuntime(ctx context.Context, c cliCaller) (contracts.LeadRuntime, error) {
+	var cfg tuiSettingsWire
+	if err := c.Call(ctx, "settings.get", nil, &cfg); err != nil {
+		return contracts.LeadRuntime{}, fmt.Errorf("settings.get: %w", err)
+	}
+	harness := cfg.Lead.Harness
+	for _, r := range cfg.Roles {
+		if r.ID == "orchestrator" && r.Harness != "" {
+			harness = r.Harness
+		}
+	}
+	if harness == "" {
+		var cat tuiCatalog
+		if err := c.Call(ctx, "harness.list", nil, &cat); err != nil {
+			return contracts.LeadRuntime{}, fmt.Errorf("harness.list: %w", err)
+		}
+		if len(cat.Enabled) > 0 {
 			harness = string(cat.Enabled[0])
 		}
-		if harness == "" {
-			return tuiNote(threadID, "no harness is enabled: pick one with /solo <harness>")
-		}
-		return tuiSoloSetJob(threadID, contracts.LeadRuntime{Harness: contracts.Harness(harness)})(ctx, c)
 	}
+	if harness == "" {
+		return contracts.LeadRuntime{}, errNoDefaultRuntime
+	}
+	return contracts.LeadRuntime{Harness: contracts.Harness(harness)}, nil
 }
 
 func tuiLead(m *tuiModel, _ string) {
