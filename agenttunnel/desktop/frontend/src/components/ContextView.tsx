@@ -27,7 +27,13 @@ export function ContextView({ rpcRef, activeId, busy, onError, ...cards }: Props
         ))}
       </div>
       {view === "cards" ? (
-        <ContextComposer threadId={activeId} {...cards} />
+        <ContextComposer
+          threadId={activeId}
+          rpcRef={rpcRef}
+          record={record}
+          onError={onError}
+          {...cards}
+        />
       ) : (
         <div className="stream context-view">
           <ThreadContextPanel
