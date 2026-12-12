@@ -94,3 +94,29 @@ func TestDecideReviewFixLink(t *testing.T) {
 		t.Fatalf("review fixes = %+v", s.ReviewFixes)
 	}
 }
+
+func TestDecideReviewPublish(t *testing.T) {
+	s := &ThreadState{ID: "t1", Exists: true, Interview: true}
+	publish := func(p contracts.ReviewFindingPublished) error {
+		events, err := Decide(contracts.Command{Type: contracts.CmdReviewPublish, ThreadID: "t1", ReviewPublished: &p}, s)
+		for _, e := range events {
+			if err := Project(s, contracts.Event{Seq: s.Version + 1, ThreadID: "t1", Payload: e}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return err
+	}
+	ok := contracts.ReviewFindingPublished{Key: "a:1:x", URL: "https://github.com/o/r/pull/7#1"}
+	if err := publish(ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []contracts.ReviewFindingPublished{ok, {URL: ok.URL}, {Key: "b"}} {
+		if err := publish(bad); err == nil {
+			t.Errorf("publish %+v should be refused", bad)
+		}
+	}
+	clone := s.Clone()
+	if len(clone.ReviewPublished) != 1 || clone.PublishedURL(ok.Key) != ok.URL {
+		t.Fatalf("published = %+v", clone.ReviewPublished)
+	}
+}

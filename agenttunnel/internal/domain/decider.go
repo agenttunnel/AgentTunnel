@@ -935,6 +935,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{*fix}, nil
 
+	case contracts.CmdReviewPublish:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		p := cmd.ReviewPublished
+		if p == nil || strings.TrimSpace(p.Key) == "" || p.URL == "" {
+			return nil, fmt.Errorf("%w: a published finding needs a key and a url", ErrInvalidCommand)
+		}
+		if !s.Interview {
+			return nil, fmt.Errorf("%w: only a review publishes findings", ErrInvalidCommand)
+		}
+		if s.PublishedURL(p.Key) != "" {
+			return nil, fmt.Errorf("%w: this finding is already published", ErrInvalidCommand)
+		}
+		if len(s.ReviewPublished) >= contracts.MaxReviewPublished {
+			return nil, fmt.Errorf("%w: a review publishes at most %d findings", ErrInvalidCommand, contracts.MaxReviewPublished)
+		}
+		return []contracts.EventPayload{*p}, nil
+
 	case contracts.CmdQuestionAsk:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

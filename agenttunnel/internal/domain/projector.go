@@ -159,6 +159,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.ReviewFixLinked:
 		s.ReviewFixes = append(s.ReviewFixes, p)
 
+	case contracts.ReviewFindingPublished:
+		s.ReviewPublished = append(s.ReviewPublished, p)
+
 	case contracts.PRTracked:
 		if !s.HasPullRequest(p.PullRequest.URL) {
 			s.PullRequests = append(s.PullRequests, p.PullRequest)
