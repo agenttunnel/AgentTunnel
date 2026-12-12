@@ -251,6 +251,7 @@ func (e *Engine) process(ctx context.Context, cmd contracts.Command) error {
 			return err
 		}
 	}
+	e.snapshotIfDueLocked(ctx, cmd.ThreadID, state, events)
 	listeners := e.listenersLocked(cmd.ThreadID)
 	e.mu.Unlock()
 
@@ -308,6 +309,19 @@ func (e *Engine) stateFor(ctx context.Context, id contracts.ThreadID) (*ThreadSt
 	}
 	e.mu.RUnlock()
 
+	// A snapshotting store folds from its snapshot (or replays in full when
+	// none is usable); any other store replays the log as before.
+	if ss, ok := e.store.(SnapshotStore); ok {
+		s, err := ss.Restore(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		e.mu.Lock()
+		e.states[id] = s
+		e.mu.Unlock()
+		return s, nil
+	}
+
 	events, err := e.store.Load(ctx, id)
 	if err != nil {
 		return nil, err
@@ -322,6 +336,30 @@ func (e *Engine) stateFor(ctx context.Context, id contracts.ThreadID) (*ThreadSt
 	e.states[id] = s
 	e.mu.Unlock()
 	return s, nil
+}
+
+// snapshotIfDueLocked persists a fold-point snapshot when the batch crossed a
+// cadence boundary, so a long-lived thread's cold replay stays bounded by one
+// fold window instead of its whole history. Called with e.mu held so the
+// marshaled state is stable. Snapshots are derived state: failure is audited,
+// not returned — the log is unharmed either way.
+func (e *Engine) snapshotIfDueLocked(ctx context.Context, threadID contracts.ThreadID, state *ThreadState, events []contracts.Event) {
+	if len(events) == 0 {
+		return
+	}
+	ss, ok := e.store.(SnapshotStore)
+	if !ok {
+		return
+	}
+	first, last := events[0].Seq-1, events[len(events)-1].Seq
+	if !crossedCadence(first, last) {
+		return
+	}
+	if err := ss.SaveSnapshot(ctx, threadID, state, last); err != nil {
+		e.auditLog("snapshot.failed", map[string]any{
+			"threadId": string(threadID), "seq": last, "error": err.Error(),
+		})
+	}
 }
 
 // Events returns a thread's durable event log, oldest first. It reads the
