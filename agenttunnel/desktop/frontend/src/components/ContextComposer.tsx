@@ -28,7 +28,6 @@ import {
 } from "../lib/contextCompose";
 import { getPref, setLocalPref } from "../lib/prefs";
 import type { Rpc } from "../lib/rpc";
-import type { HistoryEntry } from "../lib/history";
 import { ContextCardSheet } from "./ContextCardSheet";
 
 /**
@@ -52,7 +51,6 @@ type Props = {
   /** Receives a group's composed text; the host puts it in the composer. */
   onUse: (text: string) => void;
   rpcRef: { readonly current: Rpc | null };
-  record: (entry: HistoryEntry) => void;
   onError: (message: string) => void;
 };
 
@@ -107,7 +105,6 @@ export function ContextComposer({
   roleNames,
   onUse,
   rpcRef,
-  record,
   onError,
 }: Props) {
   const [compose, setCompose] = useState<Compose>(() => parseCompose(getPref(composePrefKey(threadId))));
@@ -311,7 +308,6 @@ export function ContextComposer({
           card={opened}
           ownerName={ownerName(opened.ownerId)}
           rpcRef={rpcRef}
-          record={record}
           onError={onError}
           onAddToGroup={() => add(opened.title)}
           onClose={() => setOpenTitle(null)}

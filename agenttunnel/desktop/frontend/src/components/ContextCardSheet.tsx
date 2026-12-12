@@ -4,7 +4,6 @@
 
 import { useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import type { HistoryEntry } from "../lib/history";
 import type { ContextCard } from "../lib/contextCompose";
 import { useEscapeClose } from "../lib/escape";
 import { useDialogFocus } from "../lib/dialogFocus";
@@ -17,7 +16,6 @@ export function ContextCardSheet({
   card,
   ownerName,
   rpcRef,
-  record,
   onError,
   onAddToGroup,
   onClose,
@@ -26,7 +24,6 @@ export function ContextCardSheet({
   card: ContextCard;
   ownerName: string;
   rpcRef: { readonly current: Rpc | null };
-  record: (entry: HistoryEntry) => void;
   onError: (message: string) => void;
   /** Puts the card in the active group, as clicking a card did before this sheet. */
   onAddToGroup: () => void;
@@ -43,7 +40,6 @@ export function ContextCardSheet({
   useEscapeClose(() => (editing ? cancel() : onClose()));
   const boxRef = useDialogFocus<HTMLDivElement>();
 
-  /** Calls the daemon on the live connection, so an undo after a reconnect uses the new one. */
   const call = (method: string, params: object) => {
     const rpc = rpcRef.current;
     if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
@@ -74,15 +70,8 @@ export function ContextCardSheet({
       const last = entries[entries.length - 1];
       if (!last) throw new Error("This card has no notebook entry to save to.");
       const { index } = last;
-      const before = last.value;
       const params = (text: string) => ({ threadId, key: card.title, index, value: text });
       await call("thread.context.entry.save", params(value));
-      record({
-        label: "edit context card",
-        threadIds: [threadId],
-        undo: () => call("thread.context.entry.save", params(before)),
-        redo: () => call("thread.context.entry.save", params(value)),
-      });
       setEditing(false);
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));

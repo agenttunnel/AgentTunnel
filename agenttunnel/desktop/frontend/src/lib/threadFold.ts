@@ -312,6 +312,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
         },
       ];
       return n;
+    case "review.finding-published":
+      n.reviewPublished = [...(s.reviewPublished ?? []), { key: str(p.key), url: str(p.url) }];
+      return n;
     default:
       // Rare events (worktrees, schedules, reviews, runtimes, creation and
       // deletion) are left to a refetch rather than mirrored here.

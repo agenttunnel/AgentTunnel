@@ -30,7 +30,6 @@ export function ContextView({ rpcRef, activeId, busy, onError, ...cards }: Props
         <ContextComposer
           threadId={activeId}
           rpcRef={rpcRef}
-          record={record}
           onError={onError}
           {...cards}
         />
