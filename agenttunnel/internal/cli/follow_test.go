@@ -201,6 +201,10 @@ func (s *scriptedServer) pushNotification(t *testing.T, method string, params an
 // its params. Waking is the recorded channel, not a timer.
 func (s *scriptedServer) waitCall(t *testing.T, method string) scriptedCall {
 	t.Helper()
+	// One deadline for the whole wait: a TUI session's poll ticks keep
+	// recording calls, which would otherwise reset a per-iteration timer
+	// forever and turn a missing call into a hang.
+	deadline := time.After(5 * time.Second)
 	for {
 		s.callsMu.Lock()
 		var found *scriptedCall
@@ -215,7 +219,7 @@ func (s *scriptedServer) waitCall(t *testing.T, method string) scriptedCall {
 		}
 		select {
 		case <-s.recorded:
-		case <-time.After(5 * time.Second):
+		case <-deadline:
 			var seen []string
 			s.callsMu.Lock()
 			for _, c := range s.calls {
