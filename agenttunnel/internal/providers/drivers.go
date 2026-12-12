@@ -127,6 +127,9 @@ func claudeInvocation(spec SessionSpec) (CommandSpec, error) {
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
+	if spec.Variant != "" {
+		args = append(args, "--effort", spec.Variant)
+	}
 	switch {
 	case spec.Resume:
 		args = append(args, "--resume", spec.SessionID)

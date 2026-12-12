@@ -1295,7 +1295,8 @@ export default function App() {
     };
   }, [infoTarget]);
 
-  const refreshModels = useCallback(async (harness: string) => {
+  /** Re-runs a harness's model discovery; resolves to why it failed, if it did. */
+  const discoverModels = useCallback(async (harness: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !harness) return;
     try {
@@ -1307,11 +1308,22 @@ export default function App() {
         ...prev,
         models: { ...(prev.models ?? {}), [res.harness]: res.models ?? [] },
       }));
-      setModelsNotice(res.error ? `Could not discover ${res.harness} models: ${res.error}` : null);
+      const failed = res.error ? `Could not discover ${res.harness} models: ${res.error}` : null;
+      setModelsNotice(failed);
+      return failed;
     } catch (e) {
-      setModelsNotice(e instanceof Error ? e.message : String(e));
+      const failed = e instanceof Error ? e.message : String(e);
+      setModelsNotice(failed);
+      return failed;
     }
   }, []);
+
+  const refreshModels = useCallback(
+    async (harness: string) => {
+      await discoverModels(harness);
+    },
+    [discoverModels],
+  );
 
   const addModel = useCallback(async (harness: string, model: string) => {
     const rpc = rpcRef.current;
@@ -3127,32 +3139,37 @@ export default function App() {
           ? "plan"
           : "team"
       : "";
-  const composerModel = (thread?.id === activeId && thread?.soloRuntime?.model) || "";
-  const composerHarnessOptions = useMemo(
-    () => harnessOptionsFor(composerHarness),
-    [harnessOptionsFor, composerHarness],
-  );
-  // The model belongs to the old harness, so a switch starts on the default.
-  // A thread with turns forks onto the new harness: thread.switchHarness copies
-  // its turns, logs and worktree files into a new thread, which is selected.
-  // The source stays as it was. One with no turns just changes harness.
-  const composerSwitchHarness = useLatestCallback(async (harness: string) => {
-    if (harness === composerHarness) return;
+  const composerSolo = composerHarness ? thread?.soloRuntime : undefined;
+  const composerForks = thread?.id === activeId && !!thread?.messages?.length;
+  // A thread with no turns just changes runtime, and so does another model or
+  // reasoning level on the same harness. A thread with turns moving to another
+  // harness forks: thread.switchHarness copies its turns, logs and worktree
+  // files into a new thread, which is selected. The source stays as it was.
+  const composerPickModel = useLatestCallback(async (harness: string, model: string, variant: string) => {
     const rpc = rpcRef.current;
     const id = activeIdRef.current;
     if (!rpc || !id) return;
-    if (!thread?.messages?.length) {
-      void setSolo({ harness });
+    const same = harness === composerHarness;
+    if (same && model === (composerSolo?.model ?? "") && variant === (composerSolo?.variant ?? "")) return;
+    if (same || !composerForks) {
+      void setSolo({ harness, model, variant });
       return;
     }
     try {
-      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", { threadId: id, harness });
+      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", {
+        threadId: id,
+        harness,
+        model,
+        variant,
+      });
       if (projectId) lastThreadByProject.current[projectId] = threadId;
       setActiveId(threadId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e), id);
     }
   });
+  const composerRefreshModels = useLatestCallback((harness: string) => discoverModels(harness));
+  const composerAddModel = useLatestCallback((harness: string, model: string) => addModel(harness, model));
   const composerSend = useLatestCallback(() => {
     send();
   });
@@ -4971,9 +4988,14 @@ export default function App() {
               onToggleModels={composerToggleModels}
               soloHarness={composerHarness}
               teamLabel={composerTeamLabel}
-              soloModel={composerModel}
-              harnessOptions={composerHarnessOptions}
-              onSwitchHarness={composerSwitchHarness}
+              soloModel={composerSolo?.model ?? ""}
+              soloVariant={composerSolo?.variant ?? ""}
+              harnesses={enabledHarnesses}
+              models={harnesses.models}
+              forks={composerForks}
+              onPickModel={composerPickModel}
+              onRefreshModels={composerRefreshModels}
+              onAddModel={composerAddModel}
               onSend={composerSend}
               onError={composerError}
               slashCommands={composerSlashCommands}
