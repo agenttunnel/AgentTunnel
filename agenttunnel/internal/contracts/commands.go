@@ -54,6 +54,7 @@ const (
 	CmdReviewThreadReply    CommandType = "review.thread.reply"
 	CmdReviewThreadStatus   CommandType = "review.thread.status"
 	CmdReviewFixLink        CommandType = "review.fix.link"
+	CmdReviewPublish        CommandType = "review.finding.publish"
 	CmdQuestionAsk          CommandType = "thread.question.ask"
 	CmdQuestionClose        CommandType = "thread.question.close"
 	CmdPRTrack              CommandType = "thread.pr.track"
@@ -140,7 +141,7 @@ type Command struct {
 	Interview       *bool                      `json:"interview,omitempty"`
 	Ralph           *bool                      `json:"ralph,omitempty"`
 	ReviewURL       string                     `json:"reviewUrl,omitempty"`
-	ReviewBatch     string                     `json:"reviewBatch,omitempty"`
+	Checkouts       []Checkout                 `json:"checkouts,omitempty"`
 	ReviewAgents    *int                       `json:"reviewAgents,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`
 	ParentThreadID  ThreadID                   `json:"parentThreadId,omitempty"`
@@ -171,6 +172,7 @@ type Command struct {
 	ReviewReply     *ReviewThreadReplied       `json:"reviewReply,omitempty"`
 	ReviewStatus    *ReviewThreadStatusChanged `json:"reviewStatus,omitempty"`
 	ReviewFix       *ReviewFixLinked           `json:"reviewFix,omitempty"`
+	ReviewPublished *ReviewFindingPublished    `json:"reviewPublished,omitempty"`
 	QuestionAsk     *QuestionAsked             `json:"questionAsk,omitempty"`
 	QuestionClose   *QuestionClosed            `json:"questionClose,omitempty"`
 	PullRequest     *PullRequestRef            `json:"pullRequest,omitempty"`

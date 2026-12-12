@@ -87,8 +87,12 @@ export type ThreadState = {
   reviewFixes?: ReviewFixLink[] | null;
   /** The workflow run this thread shows; the run itself is read via workflow.runGet. */
   workflowRun?: string;
+  /** Findings posted as comments on the request, by finding key. */
+  reviewPublished?: { key: string; url: string }[] | null;
   /** The first review of a multi-request batch; absent for a single review. */
   reviewBatch?: string;
+  /** The other PRs this review covers, beside reviewUrl (the first); each has its own worktree. */
+  checkouts?: ReviewCheckout[] | null;
   /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
   reviewAgents?: number;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
@@ -119,7 +123,14 @@ export type ThreadState = {
 };
 /** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
 export type ReviewFixKind = "subthread" | "thread" | "build";
-export type ReviewFindingRef = { key: string; title: string };
+/** A PR a review covers beside its first one, with the worktree its head is fetched into. */
+export type ReviewCheckout = {
+  url: string;
+  title?: string;
+  worktree: { path: string; branch: string; base: string };
+};
+/** A finding a fix covers. `pr` is the PR number it is about, absent for the first request. */
+export type ReviewFindingRef = { key: string; title: string; pr?: number };
 /** One fix a review handed off, recorded by the daemon on the review thread. */
 export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
 
@@ -160,8 +171,6 @@ export type ThreadSummary = {
   worktree?: { path: string; branch: string; base: string } | null;
   /** The pull or merge request a review opened on. */
   reviewUrl?: string;
-  /** The first review of a multi-request batch; the strip lists its members. */
-  reviewBatch?: string;
   /** A draft has not had its first turn yet. */
   draft?: boolean;
   /** The GitLab issue the thread was started from, if any. */
@@ -188,7 +197,7 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge" | "workflows";
+export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "pulls" | "deliverables" | "stats" | "knowledge" | "workflows";
 export const HOME_LABEL: Record<HomePage, string> = {
   home: "Home",
   projects: "Projects",
@@ -196,6 +205,7 @@ export const HOME_LABEL: Record<HomePage, string> = {
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  pulls: "Pull requests",
   deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
@@ -268,8 +278,9 @@ export type DependencyView = {
   status: DependencyStatus;
 };
 
-/** How the project's threads are laid out: the card list or the status board. */
-export type ThreadView = "list" | "board";
+/** What the project screen shows: its threads as a card list or a status
+ * board, or its repository's pull requests. */
+export type ThreadView = "list" | "board" | "prs";
 /** The center pane's tab. "panel" shows the aside panel picked in the tab strip. */
 export type MainTab = "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel";
 

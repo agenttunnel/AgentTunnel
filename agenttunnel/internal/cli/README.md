@@ -102,6 +102,51 @@ shows a PARENT column; `attach` names the parent in its header.
 - `attach <thread>`: replays recent output, streams live output, and takes
   steering text (`/stop`, `/detach`, `/help`). It leaves when the turn it
   watches ends, or on Ctrl-C (which detaches and leaves the turn running).
+- `advance <thread> [note] [--mode plan|implement]`: hand a thread's output to
+  the next pipeline stage. A design thread hands off to a plan by default —
+  the daemon's own rule — unless `--mode implement` names the build; the
+  reply prints the stage the work landed on.
+- `return <thread> <text>`: send text back to the pipeline stage before a
+  thread — a review's findings to its build, a build's question to its plan.
+- `ralph <thread> <on|off>`, `leads <thread> <n>`,
+  `statusperiod <thread> <seconds|off>`,
+  `automodels <thread> [--set <harness>=<model,…>] [--clear]`: the per-thread
+  knobs the desktop's thread panel drives. `automodels` with no flag prints
+  the thread's allowlist; each `--set` replaces one harness's entry, reading
+  the current list first so the other harnesses survive the whole-map replace.
+- `design set <thread> [off|<harness> [model]]`, `plan set <thread> …`: set or
+  clear the designer and the plan panel; bare calls print the current runtime.
+- `design save <thread> [<file>]`, `plan save <thread> [<file>]`: write an
+  edited design or plan into the thread, from a file or stdin. The daemon
+  refuses the save while a design or plan turn runs, so a hand edit is never
+  overwritten mid-turn.
+- `review open <thread> <url>… [--prompt <text>] [--reviewers <n>] [--no-start]`:
+  turn a thread into a PR interview and open one or more pull/merge requests.
+  The order is load-bearing — solo, interview, open, then the named thread's
+  own first turn — because an open refuses a thread with a message. The
+  daemon starts a batch's sibling threads with the prompt; `--no-start`
+  leaves only the named thread idle.
+- `review branch <thread>`: the branch the review reads, against its base,
+  with the link it was opened on (`--json` adds the diff).
+- `review fix <thread> --task <text> --title <text> [--kind subthread|thread|build]
+  --finding <key>=<title>…`: hand findings to one piece of work and record
+  which went where.
+- `context <thread> [key]`: a thread's shared context, or one key's entries.
+  `context set <thread> <key> <value>` appends an entry;
+  `context rm <thread> <key> <index>` removes one by index;
+  `context inherited [--json]` prints the environment's guide, log,
+  improvements and rules.
+- `knowledge [query]`: the knowledge graph's nodes, filtered by a substring
+  over id, kind and title. `knowledge node <id>` prints one node's body and
+  the links touching it.
+- `deliverables [--project <id>]`: the markdown files agents filed as
+  deliverables, grouped by project.
+- `notes [<file>] [--project <id>] [--title <text>]`: turn meeting minutes
+  (from a file or stdin) into a thread that files requirements.
+- `deps [--json]`: probe the forge CLIs the daemon relies on — each one's
+  status and version against its minimum.
+- `harness updates [--refresh] [--json]`: each installed harness's version
+  state, from the provider cache unless `--refresh` asks for a live read.
 - `tui [thread]`: full-screen UI over the same daemon. The list screen moves
   with ↑/↓ or j/k and opens with Enter (n starts a thread, s a solo thread, r
   refreshes, q quits; ←/→ walk the tabs from anywhere the keys are not text).
@@ -117,6 +162,49 @@ shows a PARENT column; `attach` names the parent in its header.
   daemon — so it can drive any daemon that is already running, including the
   desktop's.
 
+### TUI tabs
+
+Every tab is thread-scoped unless noted: it follows the open thread, or the
+list cursor's row. Esc returns to the thread list; ctrl+k opens the command
+palette anywhere.
+
+- **Master**, **Files**, **PR**: the master chat, the worktree's files, the
+  pull request surface.
+- **Design** (order 25): the focused thread's design or plan, read from its
+  shared context as cards — one per mermaid fence, an accent heading over
+  the diagram source, prose dimmed between. Ctrl+G opens the whole text in
+  $EDITOR; what is saved goes back through `design.save` / `plan.save`.
+- **Review** (order 30): the diff and comments of the focused thread, and on
+  a PR interview the full review desk: `o` opens one or more pull requests
+  with a reviewer count and an opener turn, findings file as cards sorted by
+  severity, `f` hands them (individually or space-marked as a group) to a fix,
+  and `review.changed` pushes from the watch beat refresh it live.
+- **Context** (order 32): the thread's shared context — cards marked ◆ — over
+  the environment's inherited guide, log, improvements and rules, dimmed.
+  Enter edits an entry in $EDITOR, `d`/`u` delete and restore one, `a`
+  appends, `g`/`l`/`i` edit the inherited documents, `n`/`x` manage rules.
+- **Graph** (order 35): the thread's agents as the spawn tree they form —
+  name and status with the runtime and task, dependency waits in the accent,
+  peer mailbox arcs below. Enter opens one agent's mailbox.
+- **Usage** (order 50, environment-wide): spend, subscription windows, the
+  per-harness, per-model and per-team rollups; `r` refreshes the limits.
+- **Settings** (order 60, environment-wide): the switches, roles and
+  harnesses, plus the dependency probe and available harness updates; `U`
+  updates every outdated harness after a confirming press.
+- **Knowledge / Deliverables** (orders 105/110, environment-wide): the
+  knowledge graph grouped by kind (Enter expands a node, `n` starts a notes
+  thread from minutes in $EDITOR) and every thread's markdown deliverables
+  (Enter reads one through `markdown.read`).
+
+### TUI slash commands on a thread
+
+- `/advance [note]`: hand the thread to the next pipeline stage — a design is
+  asked whether it hands off to a plan or an implement.
+- `/return <text>`: send text back to the pipeline's previous stage.
+- `/design [off|<harness> [model]]` and `/plan [off|<harness> [model]]`: the
+  designer and the plan panel.
+- `/ralph`, `/leads [n]`, `/statusperiod <seconds|off>`,
+  `/automodels [off|<harness> <model…>]`: the per-thread knobs.
 ## Workflow commands
 
 The workflow commands run the graphs the desktop's workflow builder saves, so a

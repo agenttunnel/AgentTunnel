@@ -1,13 +1,53 @@
 package orchestrator
 
 import (
+	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
+	"github.com/agenttunnel/agenttunnel-go/internal/scm"
+	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
+
+// pullRequest is one request a review reads: its number and link, the checkout
+// it is read from, and the view of that checkout's branch against its base.
+type pullRequest struct {
+	Number int
+	URL    string
+	Dir    string
+	View   gitdiff.BranchView
+}
+
+// interviewRequests reads the diff of every request a review covers, its own
+// checkout first. The diff budget is shared between them, so a review of
+// several requests stays within one prompt.
+func (r *Runner) interviewRequests(ctx context.Context, threadID contracts.ThreadID, state *domain.ThreadState, ingest bool) ([]pullRequest, error) {
+	reqs := state.ReviewRequests()
+	if len(reqs) == 0 {
+		reqs = []contracts.Checkout{{URL: state.ReviewURL}}
+	}
+	budget := interviewDiffBudget / len(reqs)
+	prs := make([]pullRequest, 0, len(reqs))
+	for i, req := range reqs {
+		dir, base := r.workdirFor(ctx, threadID), state.ReviewBase()
+		if i > 0 {
+			dir, base = worktree.Resolve(&req.Worktree, ""), req.Worktree.Base
+		}
+		view, err := gitdiff.Branch(ctx, dir, base, budget, ingest)
+		if err != nil {
+			if len(reqs) > 1 {
+				return nil, fmt.Errorf("pr interview: %s: %w", req.URL, err)
+			}
+			return nil, fmt.Errorf("pr interview: %w", err)
+		}
+		prs = append(prs, pullRequest{Number: scm.RequestNumber(req.URL), URL: req.URL, Dir: dir, View: view})
+	}
+	return prs, nil
+}
 
 // interviewDiffBudget caps the diff placed in each interview prompt. A larger
 // change is clipped and the agent reads the rest from the checkout with git.
@@ -48,6 +88,23 @@ func ingesting(state *domain.ThreadState) bool {
 	return true
 }
 
+// interviewHeaderMulti is interviewHeader for a review of several requests:
+// one change, read from a checkout per request.
+const interviewHeaderMulti = `You are the only agent on this thread, and you speak for these pull requests together. They are one change split across several requests, each read from its own checkout below. A human will interview you about all of them, in the first person ("I changed...", "I chose...").
+
+Ground rules:
+- Read only. Do not edit files, commit, or change git state. Running tests and read-only git commands is fine.
+- Stay honest. The code, the diffs and the commit messages are your memory. Where they do not say why something was done, say that, and offer your best reading as a reading.
+- Cite what you rely on as PR number and file:line.`
+
+// interviewTogether asks for the review of several requests as one change. It
+// follows the requests' sections in every prompt about them.
+const interviewTogether = `
+
+## Reviewing the pull requests together
+These requests are one change, so review them as one. Read every request, and how they interact: a contract one side assumes that the other changes, duplicated or conflicting changes, and the order they must merge in.
+Each finding names its request in "pr", the number in the heading, and its "file" is relative to that request's checkout. An issue that needs changes in two requests gets a finding in each.`
+
 const interviewHeader = `You are the only agent on this thread, and you are this pull request. The branch checked out in your working directory is the change under review; you speak as its author, in the first person ("I changed...", "I chose..."). A human will interview you about the change.
 
 Ground rules:
@@ -67,30 +124,109 @@ func reviewRulesSection(rules string) string {
 }
 
 // BuildInterviewPrompt assembles the prompt of one PR-interview pass. The
-// branch view is the PR as the daemon saw it at the start of the turn; history
-// is the conversation so far. The ingestion turn asks for the PR's summary and
+// prs are the requests as the daemon saw them at the start of the turn; history
+// is the conversation so far. The ingestion turn asks for the summary and
 // diagrams, and later turns answer the human's question. Rules are the
 // user's own review rules from settings, applied to every pass. reviews carries
 // the parallel reviewers' notes (see reviewNotes) and is only read on ingestion.
-func BuildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
-	prompt := buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+func BuildInterviewPrompt(prs []pullRequest, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
+	prompt := buildInterviewPrompt(prs, ingest, history, userMessage, steering, subthreads, rules, reviews)
 	over := len(prompt) - promptArgLimit
-	if over <= 0 || branch.Diff == "" {
+	if over <= 0 {
 		return prompt
 	}
-	// The prompt is too long to pass as one argument. The diff gives way, since
-	// the agent can read the rest from the checkout; the notes and rules stay.
-	branch.Diff = clipLines(branch.Diff, len(branch.Diff)-over-clipSlack)
-	branch.Clipped = true
-	return buildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreads, rules, reviews)
+	// The prompt is too long to pass as one argument. The diffs give way, since
+	// the agent can read the rest from the checkouts; the notes and rules stay.
+	// Each round cuts the bytes still over the limit, plus room for the clipped
+	// note, and stops once no diff has anything left to cut.
+	cur := prs
+	cut := over + clipSlack
+	for {
+		clipped, removed := clipDiffs(cur, cut)
+		if removed == 0 {
+			return prompt
+		}
+		cur = clipped
+		prompt = buildInterviewPrompt(cur, ingest, history, userMessage, steering, subthreads, rules, reviews)
+		over = len(prompt) - promptArgLimit
+		if over <= 0 {
+			return prompt
+		}
+		cut = over + clipSlack
+	}
+}
+
+// clipDiffs returns a copy of prs with at least cut bytes of diff removed, if the
+// diffs have that many. The longest diffs give way first: every diff longer than
+// one common length is cut to it, so a short diff beside a long one stays whole.
+// It also returns how many bytes it removed; zero means nothing was left to cut.
+func clipDiffs(prs []pullRequest, cut int) ([]pullRequest, int) {
+	lens := make([]int, 0, len(prs))
+	for _, p := range prs {
+		lens = append(lens, len(p.View.Diff))
+	}
+	limit := diffLimit(lens, cut)
+	out := append([]pullRequest(nil), prs...)
+	removed := 0
+	for i := range out {
+		diff := out[i].View.Diff
+		if len(diff) <= limit {
+			continue
+		}
+		kept := clipLines(diff, limit)
+		removed += len(diff) - len(kept)
+		out[i].View.Diff = kept
+		out[i].View.Clipped = true
+	}
+	return out, removed
+}
+
+// diffLimit is the longest common length the diffs can be cut to while still
+// removing at least cut bytes in all. It is 0 when the diffs together are shorter
+// than cut, so every diff goes.
+func diffLimit(lens []int, cut int) int {
+	removedAbove := func(limit int) int {
+		total := 0
+		for _, l := range lens {
+			if l > limit {
+				total += l - limit
+			}
+		}
+		return total
+	}
+	hi := 0
+	for _, l := range lens {
+		hi = max(hi, l)
+	}
+	if removedAbove(0) < cut {
+		return 0
+	}
+	lo := 0
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if removedAbove(mid) >= cut {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
 }
 
 // buildInterviewPrompt is BuildInterviewPrompt before the length check.
-func buildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
+func buildInterviewPrompt(prs []pullRequest, ingest bool, history, userMessage string, steering []string, subthreads bool, rules, reviews string) string {
+	multi := len(prs) > 1
 	var b strings.Builder
-	b.WriteString(interviewHeader)
+	if multi {
+		b.WriteString(interviewHeaderMulti)
+	} else {
+		b.WriteString(interviewHeader)
+	}
 	b.WriteString(reviewRulesSection(rules))
-	writePullRequest(&b, branch, ingest)
+	writePullRequests(&b, prs, ingest)
+	if multi {
+		b.WriteString(interviewTogether)
+	}
 
 	if ingest {
 		b.WriteString(reviews)
@@ -110,32 +246,58 @@ func buildInterviewPrompt(branch gitdiff.BranchView, ingest bool, history, userM
 		b.WriteString(soloSteeringSection(steering))
 	}
 	if subthreads {
-		fmt.Fprintf(&b, interviewSubthreads, contracts.MaxSubthreads)
+		where := "this branch's checkout"
+		if multi {
+			where = "the checkouts of these pull requests"
+		}
+		fmt.Fprintf(&b, interviewSubthreads, where, contracts.MaxSubthreads)
 	}
 	return b.String()
 }
 
-// writePullRequest writes the PR section every interview and reviewer prompt
-// shares: the branch's commits, its stat and its diff, clipped when large.
+// writePullRequests writes the PR section every interview and reviewer prompt
+// shares. One request is written as it always was; several get a section each,
+// headed by the number and checkout, so the agent knows where each lives.
+func writePullRequests(b *strings.Builder, prs []pullRequest, ingest bool) {
+	if len(prs) == 1 {
+		writePullRequest(b, prs[0].View, ingest)
+		return
+	}
+	b.WriteString("\n\n## The pull requests\n")
+	for _, pr := range prs {
+		fmt.Fprintf(b, "\n### PR #%d %s\nCheckout: %s\n", pr.Number, pr.URL, pr.Dir)
+		writePullRequestBody(b, pr.View, ingest, "####", "This checkout", "git -C "+strconv.Quote(pr.Dir))
+	}
+}
+
+// writePullRequest writes the PR section of a single request: the branch's
+// commits, its stat and its diff, clipped when large.
 func writePullRequest(b *strings.Builder, branch gitdiff.BranchView, ingest bool) {
 	b.WriteString("\n\n## The pull request\n")
+	writePullRequestBody(b, branch, ingest, "###", "The working directory", "git")
+}
+
+// writePullRequestBody writes one request's branch, commits, stat and diff. sub
+// is the heading level under the request, where names the checkout the code
+// lives in, and git is the command that reads it.
+func writePullRequestBody(b *strings.Builder, branch gitdiff.BranchView, ingest bool, sub, where, git string) {
 	fmt.Fprintf(b, "Branch %s, compared with %s", branch.Branch, branch.Base)
 	if ingest && !branch.Fetched {
 		b.WriteString(" (could not fetch origin, so this is the last copy the clone had)")
 	}
-	b.WriteString(".\nThe working directory holds the branch's code. The base branch's version of a file: git show " + branch.Base + ":<path>.\n")
+	b.WriteString(".\n" + where + " holds the branch's code. The base branch's version of a file: " + git + " show " + branch.Base + ":<path>.\n")
 	if len(branch.Commits) > 0 {
-		b.WriteString("\n### Commits\n")
+		b.WriteString("\n" + sub + " Commits\n")
 		b.WriteString(strings.Join(branch.Commits, "\n"))
 		b.WriteString("\n")
 	}
-	b.WriteString("\n### Files changed\n")
+	b.WriteString("\n" + sub + " Files changed\n")
 	b.WriteString(strings.TrimSpace(branch.Stat))
-	b.WriteString("\n\n### Diff\n```diff\n")
+	b.WriteString("\n\n" + sub + " Diff\n```diff\n")
 	b.WriteString(strings.TrimRight(branch.Diff, "\n"))
 	b.WriteString("\n```\n")
 	if branch.Clipped {
-		b.WriteString("The diff was clipped. Read the rest with: git diff " + branch.Base + "...HEAD -- <path>\n")
+		b.WriteString("The diff was clipped. Read the rest with: " + git + " diff " + branch.Base + "...HEAD -- <path>\n")
 	}
 }
 
@@ -176,7 +338,7 @@ Answer as the pull request, in the first person. Be direct and concise. If a dia
 const interviewSubthreads = `
 
 ## Subthreads
-You stay read-only. When the human asks you to resolve an issue, start a subthread to make the change: it runs as a separate thread on this branch's checkout, and its summary is posted to this thread's transcript when it finishes. Never start one unasked. A thread starts at most %d subthreads, and a subthread cannot start its own:
+You stay read-only. When the human asks you to resolve an issue, start a subthread to make the change: it runs as a separate thread on %s, and its summary is posted to this thread's transcript when it finishes. Never start one unasked. A thread starts at most %d subthreads, and a subthread cannot start its own:
 
   "$AT_TOOL" tool subthread --task "<self-contained brief: the issue, the file:line, and the fix wanted>"
 `

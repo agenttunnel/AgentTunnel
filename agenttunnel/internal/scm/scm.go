@@ -62,6 +62,7 @@ type Request struct {
 type Check struct {
 	Name  string `json:"name"`
 	State string `json:"state"` // passing | failing | pending | none
+	URL   string `json:"url,omitempty"`
 }
 
 // Comment is a conversation comment or a review with a body.
@@ -223,6 +224,8 @@ type ghCheck struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	State      string `json:"state"`
+	DetailsURL string `json:"detailsUrl"` // a check run's page
+	TargetURL  string `json:"targetUrl"`  // a status context's page
 }
 
 type ghComment struct {

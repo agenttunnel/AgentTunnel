@@ -631,7 +631,7 @@ func (s *Server) handleSubthreadCall(w http.ResponseWriter, r *http.Request, req
 		http.Error(w, "only the orchestrator can start a subthread", http.StatusForbidden)
 		return
 	}
-	child, err := s.disp.startSubthread(r.Context(), req.ThreadID, req.Task, req.Project)
+	child, err := s.disp.startSubthread(r.Context(), req.ThreadID, req.Task, req.Project, nil)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, domain.ErrInvalidCommand) || errors.Is(err, domain.ErrThreadNotFound) {
