@@ -3,7 +3,7 @@ import { ContextComposer } from "./ContextComposer";
 import { ThreadContextPanel } from "./ThreadContextPanel";
 
 type Props = Omit<ComponentProps<typeof ContextComposer>, "threadId"> &
-  Pick<ComponentProps<typeof ThreadContextPanel>, "rpcRef" | "activeId" | "busy" | "onError" | "record">;
+  Pick<ComponentProps<typeof ThreadContextPanel>, "rpcRef" | "activeId" | "busy" | "onError">;
 
 const VIEWS = [
   { id: "cards", label: "Cards" },
@@ -15,7 +15,7 @@ const VIEWS = [
  * or as the notebook to read and correct entry by entry. The parent keys this
  * view by thread, so a switch starts clean.
  */
-export function ContextView({ rpcRef, activeId, busy, onError, record, ...cards }: Props) {
+export function ContextView({ rpcRef, activeId, busy, onError, ...cards }: Props) {
   const [view, setView] = useState<(typeof VIEWS)[number]["id"]>("cards");
   return (
     <div className="cx-view">
@@ -36,7 +36,6 @@ export function ContextView({ rpcRef, activeId, busy, onError, record, ...cards 
             busy={busy}
             shared={cards.shared}
             onError={onError}
-            record={record}
           />
         </div>
       )}
