@@ -406,6 +406,7 @@ live here.
 
 ## Next
 
-- A SQLite-backed event store in place of the JSONL log, for larger histories and
-  indexed queries.
+- A SQLite-backed event store in place of the JSONL log, for indexed queries
+  across threads — fold-point snapshots already keep a large thread's replay
+  bounded by one fold window.
 - A checkpoints and rewind UI (the RPCs and storage exist; no client uses them yet).
