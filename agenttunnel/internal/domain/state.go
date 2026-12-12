@@ -158,9 +158,10 @@ type ThreadState struct {
 	// ReviewURL is the pull or merge request an interview was opened on; its
 	// head is checked out in the thread's worktree. Empty for the project's branch.
 	ReviewURL string `json:"reviewUrl,omitempty"`
-	// ReviewBatch is the first thread's id when this review was opened with
-	// others in a multi-MR batch; empty for a single review.
-	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// Checkouts are the review's requests after the first, each in a worktree of
+	// its own; the first request is Worktree. Empty for a review of one request.
+	// Read the whole list through ReviewRequests.
+	Checkouts []contracts.Checkout `json:"checkouts,omitempty"`
 	// ReviewAgents is how many reviewers read the request in parallel before the
 	// solo agent merges their notes. 0 and 1 both mean one reviewer.
 	ReviewAgents int `json:"reviewAgents,omitempty"`
@@ -428,6 +429,18 @@ func (s *ThreadState) HasPullRequest(url string) bool {
 	return false
 }
 
+// ReviewRequests lists the requests a review reads, the first one (its own
+// worktree and ReviewURL) before the rest. It is empty for a review with no
+// worktree, which reads the project's own branch.
+func (s *ThreadState) ReviewRequests() []contracts.Checkout {
+	if s.Worktree == nil {
+		return nil
+	}
+	out := make([]contracts.Checkout, 0, 1+len(s.Checkouts))
+	out = append(out, contracts.Checkout{URL: s.ReviewURL, Worktree: *s.Worktree})
+	return append(out, s.Checkouts...)
+}
+
 // ReviewBase is the branch an interview compares against: the one its worktree
 // was cut to land on, so a pull request targeting "release" is read against
 // release. Empty means the remote default branch.
@@ -466,6 +479,7 @@ func (s *ThreadState) Clone() *ThreadState {
 		c.ReviewFixes[i] = f
 		c.ReviewFixes[i].Findings = append([]contracts.ReviewFinding(nil), f.Findings...)
 	}
+	c.Checkouts = append([]contracts.Checkout(nil), s.Checkouts...)
 	c.Questions = append([]Question(nil), s.Questions...)
 	c.Subthreads = append([]contracts.ThreadID(nil), s.Subthreads...)
 	if s.Waiting != nil {

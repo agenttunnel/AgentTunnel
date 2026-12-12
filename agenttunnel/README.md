@@ -337,8 +337,9 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   comments as a turn), plus review mode (`review.open` fetches a pull or merge
   request link into a worktree, `review.branch` diffs the branch against its
   base, `review.fix` hands an issue to a subthread or a new thread cut from the
-  reviewed branch). `review.openMany` opens up to 8 requests as one review
-  thread each, linked by `reviewBatch`; `thread.setInterview` takes `agents`
+  reviewed branch). `review.openMany` opens up to 8 requests on one review
+  thread, which reads them together: the first is its worktree, the rest its
+  `checkouts`, and `review.branch` takes an `index` to diff each. `thread.setInterview` takes `agents`
   (1–4) for reviewers that read the change in parallel before the solo reviewer
   merges their notes. **Questions**: `question.answer`, `question.dismiss`.
 - **Pipeline**: `pipeline.advance`, `pipeline.return`, `plan.save`.

@@ -750,7 +750,7 @@ func TestSubthreadWorktreeIsStackedOnItsParent(t *testing.T) {
 	pref := *f.state(parent).Worktree
 	commitIn(t, pref.Path, "parent.txt")
 
-	child, err := f.disp.startSubthread(f.ctx, parent, "write the release notes", "")
+	child, err := f.disp.startSubthread(f.ctx, parent, "write the release notes", "", nil)
 	if err != nil {
 		t.Fatalf("startSubthread: %v", err)
 	}

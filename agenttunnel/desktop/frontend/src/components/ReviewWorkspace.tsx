@@ -4,8 +4,18 @@ import { useEscapeClose } from "../lib/escape";
 import { getPref, setPref } from "../lib/prefs";
 import { useStreamingLine, type ReplySource } from "../lib/liveLog";
 import { openExternal, type Rpc } from "../lib/rpc";
-import { batchOf, requestLabel } from "../lib/reviewBatch";
-import { fixTask, fixTitle, parseFindings, stripFindings, type Finding } from "../lib/reviewFindings";
+import { requestLabel, requestNumber } from "../lib/reviewBatch";
+import {
+  fixTask,
+  fixTitle,
+  parseFindings,
+  requestIndexOf,
+  reviewSubject,
+  stripFindings,
+  type Finding,
+  type ReviewOf,
+  type ReviewRequest,
+} from "../lib/reviewFindings";
 import { fileStatus, type DiffFileLike, type DiffLike } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { ReviewDiff } from "./ReviewDiff";
@@ -16,6 +26,8 @@ const MAX_SUBTHREADS = 4;
 const REVIEW_BEAT_MS = 20_000;
 
 type Branch = { branch: string; base: string; url: string; clipped: boolean; diff: DiffLike };
+/** A PR's diff as the daemon read it, tagged with the request index it was read for. */
+type Read = Branch & { index: number };
 /** Where a fix runs: a subthread or the pipeline's build share this review's
  * checkout; a new thread has a worktree of its own. */
 type FixLink = { threadId: string; kind: ReviewFixKind };
@@ -85,8 +97,10 @@ export function ReviewWorkspace({
   lead,
   pipeline,
 }: ReviewWorkspaceProps) {
-  const [branch, setBranch] = useState<Branch | null>(null);
-  const [loadError, setLoadError] = useState("");
+  // The PR on screen, as an index into the review's requests (0 is the first PR).
+  const [shownAt, setShown] = useState(0);
+  const [loaded, setLoaded] = useState<Read | null>(null);
+  const [readError, setReadError] = useState<{ index: number; message: string } | null>(null);
   const [rail, setRail] = useState<Rail>("findings");
   const [pane, setPane] = useState<Pane>("diff");
   // One column read at full width; Escape or its button brings the desk back.
@@ -104,21 +118,39 @@ export function ReviewWorkspace({
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   useEscapeClose(() => setExpanded(null), expanded !== null);
 
-  const load = useCallback(() => {
-    let live = true;
-    rpc
-      .call<Branch>("review.branch", { threadId: thread.id })
-      .then((b) => {
-        if (!live) return;
-        setBranch(b);
-        setLoadError("");
-        setCheckedAt(Date.now());
-      })
-      .catch((e) => live && setLoadError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      live = false;
-    };
-  }, [rpc, thread.id]);
+  // The review's requests, the first PR first. Checkouts beside it come from the
+  // thread; the first PR's branch is the thread's own worktree.
+  const requests = useMemo<ReviewRequest[]>(() => {
+    const head = summary?.worktree ?? (loaded?.index === 0 ? loaded : undefined);
+    return [
+      { url: thread.reviewUrl ?? "", branch: head?.branch ?? "", base: head?.base ?? "" },
+      ...(thread.checkouts ?? []).map((c) => ({ url: c.url, branch: c.worktree.branch, base: c.worktree.base })),
+    ];
+  }, [thread.reviewUrl, thread.checkouts, summary?.worktree, loaded]);
+  const multi = requests.length > 1;
+  const shown = Math.min(shownAt, requests.length - 1);
+  const current = requests[shown];
+
+  // Only the shown PR's diff is read. Each read takes a number, and only the
+  // newest read's reply lands, so a late reply for another PR never shows.
+  const reads = useRef(0);
+  const readDiff = useCallback(
+    (index: number) => {
+      const mine = ++reads.current;
+      rpc
+        .call<Branch>("review.branch", { threadId: thread.id, index })
+        .then((b) => {
+          if (mine !== reads.current) return;
+          setLoaded({ ...b, index });
+          setReadError(null);
+          setCheckedAt(Date.now());
+        })
+        .catch((e) => {
+          if (mine === reads.current) setReadError({ index, message: e instanceof Error ? e.message : String(e) });
+        });
+    },
+    [rpc, thread.id],
+  );
 
   // The daemon watches the shown review's checkout and pushes review.changed
   // when a commit or an edit moves it. The beat keeps that watch alive; the
@@ -149,15 +181,21 @@ export function ReviewWorkspace({
   const editing =
     working ||
     threads.some((t) => (t.id === thread.pipelineFrom || t.parentThreadId === thread.id) && (t.runningAgents ?? 0) > 0);
-  useEffect(() => (editing ? undefined : load()), [editing, load, tick]);
+  useEffect(() => {
+    if (!editing) readDiff(shown);
+  }, [editing, readDiff, shown, tick]);
 
-  const batch = useMemo(() => batchOf(threads, thread), [threads, thread.reviewBatch]);
+  // The shown PR's read, and its error. A read for another PR is not shown.
+  const branch = loaded && loaded.index === shown ? loaded : null;
+  const loadError = readError && readError.index === shown ? readError.message : "";
 
   const messages = thread.messages ?? [];
   const findings = useMemo(
     () => parseFindings(messages.filter((m) => m.author === "solo").map((m) => m.text)),
     [thread.messages],
   );
+  /** The request a finding belongs to; findings with no PR number are the first PR's. */
+  const prIndexOf = (f: Finding) => requestIndexOf(requests, f.pr);
   const files = branch?.diff.files ?? [];
   const file: DiffFileLike | undefined = files.find((f) => f.path === picked) ?? files[0];
   const totals = useMemo(
@@ -221,15 +259,14 @@ export function ReviewWorkspace({
     }
   };
 
-  const review = {
-    url: branch?.url ?? thread.reviewUrl ?? "",
-    branch: branch?.branch ?? "",
-    base: branch?.base ?? "",
-    title: thread.title,
+  const review: ReviewOf = { requests, title: thread.title };
+  /** A finding's ref names the PR it is about, so the daemon can tell same-titled findings apart. */
+  const refOf = (f: Finding): ReviewFindingRef => {
+    const pr = requestNumber(requests[prIndexOf(f)].url);
+    return pr ? { key: f.key, title: f.title, pr } : { key: f.key, title: f.title };
   };
   const fixGroup = async (id: string, group: Finding[], kind: ReviewFixKind) => {
-    const refs = group.map((f) => ({ key: f.key, title: f.title }));
-    if (await spawn(id, fixTask(group, review), fixTitle(group), kind, refs)) setSelected(new Set());
+    if (await spawn(id, fixTask(group, review), fixTitle(group), kind, group.map(refOf))) setSelected(new Set());
   };
 
   /** Asks the reviewer to confirm a finished fix. A fix in this checkout is in
@@ -245,8 +282,11 @@ export function ReviewWorkspace({
     );
   };
 
+  /** Opens a finding: its PR, then its file and line. The file falls back to the
+   * PR's first one if that PR does not change it. */
   const show = (f: Finding) => {
-    if (f.file && files.some((x) => x.path === f.file)) setPicked(f.file);
+    setShown(prIndexOf(f));
+    if (f.file) setPicked(f.file);
     if (f.line) setFocus({ line: f.line, nonce: (focus?.nonce ?? 0) + 1 });
     setPane("diff");
     if (expanded && expanded !== "diff") setExpanded(null);
@@ -255,6 +295,7 @@ export function ReviewWorkspace({
   const linkedIds = new Set(fixList.map((l) => l.threadId));
   const strays = subthreads.filter((t) => !linkedIds.has(t.id));
   const openList = findings.filter(isOpen);
+  const openPerPr = requests.map((_, i) => openList.filter((f) => prIndexOf(f) === i).length);
   const picks = openList.filter((f) => selected.has(f.key));
   const toggle = (key: string) => {
     const next = new Set(selected);
@@ -290,11 +331,12 @@ export function ReviewWorkspace({
     <div className="rv" data-pane={pane} data-expanded={expanded ?? undefined}>
       <header className="rv-head">
         {lead}
-        <span className="rv-kind">{requestLabel(review.url)}</span>
+        <span className="rv-kind">{requestLabel(current.url)}</span>
         <div className="rv-title">
           <h1>{thread.title}</h1>
           <p>
-            <code>{review.branch || "…"}</code> <span aria-hidden="true">→</span> <code>{review.base || "…"}</code>
+            <code>{branch?.branch || current.branch || "…"}</code> <span aria-hidden="true">→</span>{" "}
+            <code>{branch?.base || current.base || "…"}</code>
             {files.length > 0 && (
               <span className="rv-stats">
                 {files.length} {files.length === 1 ? "file" : "files"} · <b className="add">+{totals.add}</b>{" "}
@@ -308,12 +350,12 @@ export function ReviewWorkspace({
           </p>
         </div>
         <div className="rv-actions">
-          {review.url && (
-            <button type="button" onClick={() => openExternal(review.url)} title={review.url}>
+          {current.url && (
+            <button type="button" onClick={() => openExternal(current.url)} title={current.url}>
               Open on the forge ↗
             </button>
           )}
-          <button type="button" onClick={() => void load()} title="Read the diff again">
+          <button type="button" onClick={() => readDiff(shown)} title="Read the diff again">
             Refresh
           </button>
         </div>
@@ -321,25 +363,26 @@ export function ReviewWorkspace({
 
       {pipeline}
 
-      {batch.length > 0 && (
-        <nav className="rv-batch" aria-label="Reviews in this batch">
-          {batch.map((t) => {
-            const running = (t.runningAgents ?? 0) > 0;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={t.id === thread.id ? "on" : undefined}
-                aria-current={t.id === thread.id ? "page" : undefined}
-                title={t.reviewUrl}
-                onClick={() => t.id !== thread.id && onOpenThread(t.id)}
-              >
-                <span className="rv-kind">{requestLabel(t.reviewUrl ?? "")}</span>
-                <span className="rv-batch-title">{t.title}</span>
-                <span className={`rv-state ${running ? "busy" : ""}`}>{running ? "Running" : t.waiting ? "Waiting" : "Idle"}</span>
-              </button>
-            );
-          })}
+      {multi && (
+        <nav className="rv-prs" aria-label="Pull requests in this review">
+          {requests.map((r, i) => (
+            <button
+              key={`${i}:${r.url}`}
+              type="button"
+              className={i === shown ? "on" : undefined}
+              aria-current={i === shown ? "page" : undefined}
+              title={r.url || r.branch}
+              onClick={() => {
+                if (i === shown) return;
+                setShown(i);
+                setFocus(null);
+              }}
+            >
+              <span className="rv-kind">{requestLabel(r.url)}</span>
+              <span className="rv-prs-branch">{r.branch}</span>
+              <span className="rv-state">{openPerPr[i]} open</span>
+            </button>
+          ))}
         </nav>
       )}
 
@@ -431,6 +474,7 @@ export function ReviewWorkspace({
                       )}
                       <button type="button" className="rv-finding-head" onClick={() => show(f)}>
                         <span className="rv-sev">{f.severity}</span>
+                        {multi && <span className="rv-kind">{requestLabel(requests[prIndexOf(f)].url)}</span>}
                         <strong>{f.title}</strong>
                         {f.file && (
                           <code>
@@ -520,7 +564,7 @@ export function ReviewWorkspace({
                       title={kindWhy(kind)}
                       onClick={async () => {
                         const text = custom.trim();
-                        const task = `${text}\n\n(From the review "${thread.title}" of ${review.url || `branch ${review.branch}`}, branch ${review.branch}.)`;
+                        const task = `${text}\n\n(From the review "${thread.title}" of ${reviewSubject(requests)}.)`;
                         if (await spawn("custom", task, text.split("\n")[0].slice(0, 80), kind, [])) setCustom("");
                       }}
                     >
@@ -561,7 +605,7 @@ export function ReviewWorkspace({
             ) : (
               files.map((f) => {
                 const slash = f.path.lastIndexOf("/");
-                const here = findings.filter((x) => x.file === f.path).length;
+                const here = findings.filter((x) => x.file === f.path && prIndexOf(x) === shown).length;
                 return (
                   <button
                     key={f.path}
@@ -592,7 +636,7 @@ export function ReviewWorkspace({
         {loadError ? (
           <div className="rv-empty">
             <p>Could not read the diff: {loadError}</p>
-            <button type="button" onClick={() => void load()}>
+            <button type="button" onClick={() => readDiff(shown)}>
               Try again
             </button>
           </div>
@@ -614,9 +658,9 @@ export function ReviewWorkspace({
             )}
             <div className="rv-scroll">
               <ReviewDiff
-                key={file.path}
+                key={`${shown}:${file.path}`}
                 file={file}
-                notes={findings.filter((f) => f.file === file.path && !isDismissed(f.key))}
+                notes={findings.filter((f) => f.file === file.path && prIndexOf(f) === shown && !isDismissed(f.key))}
                 focus={focus}
                 onNote={() => {
                   setRail("findings");

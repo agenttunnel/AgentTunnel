@@ -85,8 +85,8 @@ export type ThreadState = {
   reviewUrl?: string;
   /** The fixes a review handed off, oldest first: which findings went to which thread. */
   reviewFixes?: ReviewFixLink[] | null;
-  /** The first review of a multi-request batch; absent for a single review. */
-  reviewBatch?: string;
+  /** The other PRs this review covers, beside reviewUrl (the first); each has its own worktree. */
+  checkouts?: ReviewCheckout[] | null;
   /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
   reviewAgents?: number;
   /** The previous pipeline stage: the plan a build implements, the build a review reads. */
@@ -117,7 +117,14 @@ export type ThreadState = {
 };
 /** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
 export type ReviewFixKind = "subthread" | "thread" | "build";
-export type ReviewFindingRef = { key: string; title: string };
+/** A PR a review covers beside its first one, with the worktree its head is fetched into. */
+export type ReviewCheckout = {
+  url: string;
+  title?: string;
+  worktree: { path: string; branch: string; base: string };
+};
+/** A finding a fix covers. `pr` is the PR number it is about, absent for the first request. */
+export type ReviewFindingRef = { key: string; title: string; pr?: number };
 /** One fix a review handed off, recorded by the daemon on the review thread. */
 export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
 
@@ -158,8 +165,6 @@ export type ThreadSummary = {
   worktree?: { path: string; branch: string; base: string } | null;
   /** The pull or merge request a review opened on. */
   reviewUrl?: string;
-  /** The first review of a multi-request batch; the strip lists its members. */
-  reviewBatch?: string;
   /** A draft has not had its first turn yet. */
   draft?: boolean;
   /** The GitLab issue the thread was started from, if any. */

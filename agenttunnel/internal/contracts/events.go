@@ -17,6 +17,7 @@ const (
 	EvtThreadDeleted           EventType = "thread.deleted"
 	EvtWorktreeAttached        EventType = "thread.worktree-attached"
 	EvtWorktreeDetached        EventType = "thread.worktree-detached"
+	EvtCheckoutDetached        EventType = "thread.checkout-detached"
 	EvtWorktreeReplaced        EventType = "thread.worktree-replaced"
 	EvtMessageSent             EventType = "thread.message-sent"
 	EvtSteeringInjected        EventType = "thread.steering-injected"
@@ -136,6 +137,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[WorktreeAttached](data)
 	case EvtWorktreeDetached:
 		return decodePayload[WorktreeDetached](data)
+	case EvtCheckoutDetached:
+		return decodePayload[CheckoutDetached](data)
 	case EvtWorktreeReplaced:
 		return decodePayload[WorktreeReplaced](data)
 	case EvtMessageSent:
@@ -256,6 +259,9 @@ type ThreadCreated struct {
 	// Worktree is set when the thread was created with its worktree already
 	// cut, or inherits a parent's.
 	Worktree *WorktreeRef `json:"worktree,omitempty"`
+	// Checkouts are the extra worktrees the thread was created with, beside
+	// Worktree: a fix that spans several requests of one review.
+	Checkouts []Checkout `json:"checkouts,omitempty"`
 	// Draft threads hold a title and description and run nothing until a turn
 	// starts. They get their worktree on that first turn, like any thread.
 	Draft       bool      `json:"draft,omitempty"`
@@ -304,6 +310,15 @@ func (WorktreeAttached) eventType() EventType { return EvtWorktreeAttached }
 type WorktreeDetached struct{}
 
 func (WorktreeDetached) eventType() EventType { return EvtWorktreeDetached }
+
+// CheckoutDetached drops one of a review's extra checkouts, by its path, when its
+// directory was removed. The thread stops restoring it; its own worktree is
+// untouched.
+type CheckoutDetached struct {
+	Path string `json:"path"`
+}
+
+func (CheckoutDetached) eventType() EventType { return EvtCheckoutDetached }
 
 // WorktreeReplaced swaps a thread's worktree for a fresh one in a single event,
 // so the thread never holds no ref between the old and the new. It is written
@@ -500,8 +515,10 @@ func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
 type InterviewSet struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url,omitempty"`
-	Batch   string `json:"batch,omitempty"`
-	Agents  int    `json:"agents,omitempty"`
+	// Checkouts are the review's requests after the first, each in its own
+	// checkout. Empty for a review of one request.
+	Checkouts []Checkout `json:"checkouts,omitempty"`
+	Agents    int        `json:"agents,omitempty"`
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }
@@ -701,13 +718,16 @@ func (MailboxPosted) eventType() EventType { return EvtMailboxPosted }
 // ReviewCommentAdded is a human review comment anchored to a diff range. Pending
 // comments are handed to the agents on the next turn. EndLine is zero for
 // comments recorded before ranges existed; the projector reads it as Line. Side
-// is "old" for removed lines and empty or "new" otherwise.
+// is "old" for removed lines and empty or "new" otherwise. PR is the number of
+// the request the diff was on, set in a review of several requests; zero reads
+// as the review's only request.
 type ReviewCommentAdded struct {
 	ID        string    `json:"id"`
 	File      string    `json:"file"`
 	Line      int       `json:"line"`
 	EndLine   int       `json:"endLine,omitempty"`
 	Side      string    `json:"side,omitempty"`
+	PR        int       `json:"pr,omitempty"`
 	Body      string    `json:"body"`
 	AuthorID  AgentID   `json:"authorId"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -865,6 +885,9 @@ func (k ReviewFixKind) Valid() bool {
 type ReviewFinding struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
+	// PR is the number of the request the finding is in, when the review reads
+	// several requests together. Zero for a single-request review.
+	PR int `json:"pr,omitempty"`
 }
 
 // ReviewFixLinked records, on a review thread, that a group of its findings

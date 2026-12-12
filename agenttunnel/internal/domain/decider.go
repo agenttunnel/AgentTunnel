@@ -45,8 +45,8 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		return []contracts.EventPayload{
 			contracts.ThreadCreated{
 				Title: title, ProjectID: cmd.ProjectID, General: cmd.General, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
-				Worktree: cmd.Worktree,
-				Draft:    cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
+				Worktree: cmd.Worktree, Checkouts: cmd.Checkouts,
+				Draft: cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
 				Owner: cmd.Owner.Normalized(),
 			},
 			contracts.PeerMailboxSet{Enabled: true},
@@ -116,6 +116,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 	case contracts.CmdWorktreeDetach:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
+		}
+		// With a worktree named, the extra checkout at that path is dropped.
+		if cmd.Worktree != nil {
+			for _, c := range s.Checkouts {
+				if c.Worktree.Path == cmd.Worktree.Path {
+					return []contracts.EventPayload{contracts.CheckoutDetached{Path: c.Worktree.Path}}, nil
+				}
+			}
+			return nil, fmt.Errorf("%w: thread owns no checkout at %s", ErrInvalidCommand, cmd.Worktree.Path)
 		}
 		if s.Worktree == nil || s.Worktree.Inherited {
 			return nil, fmt.Errorf("%w: thread owns no worktree to detach", ErrInvalidCommand)
@@ -524,12 +533,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Omitted fields keep what the thread already has: a setInterview that
 		// only flips reviewer count must not forget the request it reviews.
-		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Batch: s.ReviewBatch, Agents: s.ReviewAgents}
+		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Checkouts: s.Checkouts, Agents: s.ReviewAgents}
 		if cmd.ReviewURL != "" {
 			set.URL = cmd.ReviewURL
 		}
-		if cmd.ReviewBatch != "" {
-			set.Batch = cmd.ReviewBatch
+		if cmd.Checkouts != nil {
+			if len(cmd.Checkouts) > contracts.MaxReviewBatch-1 {
+				return nil, fmt.Errorf("%w: a review takes 1 to %d requests", ErrInvalidCommand, contracts.MaxReviewBatch)
+			}
+			set.Checkouts = cmd.Checkouts
 		}
 		if cmd.ReviewAgents != nil {
 			if *cmd.ReviewAgents < 0 || *cmd.ReviewAgents > contracts.MaxReviewAgents {

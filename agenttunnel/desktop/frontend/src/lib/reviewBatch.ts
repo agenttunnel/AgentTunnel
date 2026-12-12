@@ -1,7 +1,5 @@
-import type { ThreadSummary } from "./appTypes";
-
-/** The most requests one batch takes; the daemon refuses more. */
-export const MAX_REVIEW_BATCH = 8;
+/** The most requests one review takes; the daemon refuses more. */
+export const MAX_REVIEW_REQUESTS = 8;
 
 /** The identity of a request link, so spellings of one request count once:
  * http and https, host case, default ports, a trailing slash, /files, a query
@@ -41,14 +39,8 @@ export function requestLabel(url: string): string {
   return mr ? `MR !${mr[1]}` : "Branch";
 }
 
-/** The live reviews in this thread's batch, in creation order. Empty for a
- * single review, so the batch strip only shows when there is one to switch to. */
-export function batchOf(
-  threads: ThreadSummary[],
-  thread: { reviewBatch?: string },
-): ThreadSummary[] {
-  if (!thread.reviewBatch) return [];
-  const members = threads.filter((t) => t.reviewBatch === thread.reviewBatch && !t.archived);
-  // The daemon lists newest first.
-  return members.length < 2 ? [] : members.reverse();
+/** The PR or MR number in a request link; 0 for the plain branch. */
+export function requestNumber(url: string): number {
+  const m = /\/(?:pull|merge_requests)\/(\d+)/.exec(url);
+  return m ? Number(m[1]) : 0;
 }

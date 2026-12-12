@@ -24,6 +24,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		// empty owner, which reads as the user.
 		s.Owner = p.Owner
 		s.Worktree = p.Worktree
+		s.Checkouts = p.Checkouts
 		s.Draft = p.Draft
 		s.Description = p.Description
 		s.Issue = p.Issue
@@ -46,6 +47,18 @@ func Project(s *ThreadState, e contracts.Event) error {
 
 	case contracts.WorktreeDetached:
 		s.Worktree = nil
+
+	case contracts.CheckoutDetached:
+		var kept []contracts.Checkout
+		for _, c := range s.Checkouts {
+			if c.Worktree.Path != p.Path {
+				kept = append(kept, c)
+			}
+		}
+		s.Checkouts = kept
+		if kept == nil && !s.Interview {
+			s.ReviewURL = ""
+		}
 
 	case contracts.WorktreeReplaced:
 		ref := p.Worktree
@@ -173,11 +186,8 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.SoloRuntimeSet:
 		if p.Runtime.Harness == "" {
 			s.SoloRuntime = nil
-			s.Interview = false
 			s.Ralph = false
-			s.ReviewURL = ""
-			s.ReviewBatch = ""
-			s.ReviewAgents = 0
+			reviewOff(s)
 		} else {
 			rt := p.Runtime
 			s.SoloRuntime = &rt
@@ -197,15 +207,14 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Ralph = p.Enabled
 
 	case contracts.InterviewSet:
-		s.Interview = p.Enabled
-		s.ReviewURL = ""
-		s.ReviewBatch = ""
-		s.ReviewAgents = 0
-		if p.Enabled {
-			s.ReviewURL = p.URL
-			s.ReviewBatch = p.Batch
-			s.ReviewAgents = p.Agents
+		if !p.Enabled {
+			reviewOff(s)
+			break
 		}
+		s.Interview = true
+		s.ReviewURL = p.URL
+		s.Checkouts = p.Checkouts
+		s.ReviewAgents = p.Agents
 
 	case contracts.RoleRuntimeSet:
 		if s.RoleRuntimes == nil {
@@ -470,4 +479,16 @@ func cloneHarnessModels(in map[string][]string) map[string][]string {
 		out[h] = append([]string(nil), list...)
 	}
 	return out
+}
+
+// reviewOff turns a review off. Its checkouts are worktrees the thread owns, like
+// its own worktree, so a mode change keeps them. The URL stays with them, so
+// turning the review back on still names every request; with no checkouts the
+// URL goes as it always did.
+func reviewOff(s *ThreadState) {
+	s.Interview = false
+	s.ReviewAgents = 0
+	if len(s.Checkouts) == 0 {
+		s.ReviewURL = ""
+	}
 }
