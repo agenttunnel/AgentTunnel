@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import type { HistoryEntry } from "../lib/history";
-import { inheritedDiff, inheritedRuleEntry, inheritedSaveEntry } from "../lib/inheritedHistory";
+import { inheritedDiff } from "../lib/inheritedDiff";
 
 /** The environment's cross-project memory: guide, learnings log, rules. */
 type InheritedView = {
@@ -26,13 +25,10 @@ export const InheritedPanel = memo(function InheritedPanel({
   rpcRef,
   activeId,
   onError: setError,
-  record,
 }: {
   rpcRef: { readonly current: Rpc | null };
   activeId: string | null;
   onError: (message: string) => void;
-  /** Adds a change to the app's undo history. */
-  record: (entry: HistoryEntry) => void;
 }) {
   // Inherited context panel state: the environment's shared memory.
   const [inherited, setInherited] = useState<InheritedView | null>(lastView);
@@ -69,27 +65,17 @@ export const InheritedPanel = memo(function InheritedPanel({
     loadInherited();
   }, [activeId, loadInherited]);
 
-  /** Calls the daemon on the live connection, so a history step after a reconnect uses the new one. */
-  const call = (method: string, params: object): Promise<void> => {
-    const rpc = rpcRef.current;
-    if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
-    return rpc.call(method, params).then(() => undefined);
-  };
-
   /** Saves the guide, log and improvements drafts that changed since the last load. */
   const saveInherited = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !inherited) return;
-    const { from, to, changed } = inheritedDiff(inherited, {
+    const changes = inheritedDiff(inherited, {
       guide: inheritedGuide,
       log: inheritedLog,
       improvements: inheritedImprovements,
     });
     try {
-      if (changed) {
-        await rpc.call("context.inherited.save", to);
-        record(inheritedSaveEntry(call, from, to));
-      }
+      if (changes) await rpc.call("context.inherited.save", changes);
       setInheritedDirty(false);
       await loadInherited();
     } catch (e) {
@@ -100,10 +86,8 @@ export const InheritedPanel = memo(function InheritedPanel({
   const saveInheritedRule = async (name: string, body: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const before = inheritedRules.find((r) => r.name === name)?.body ?? null;
     try {
       await rpc.call("context.inherited.rule.save", { name, body });
-      if (before !== body) record(inheritedRuleEntry(call, name, before, body));
       await loadInherited();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -113,10 +97,8 @@ export const InheritedPanel = memo(function InheritedPanel({
   const deleteInheritedRule = async (name: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const before = inheritedRules.find((r) => r.name === name)?.body ?? null;
     try {
       await rpc.call("context.inherited.rule.delete", { name });
-      if (before !== null) record(inheritedRuleEntry(call, name, before, null));
       await loadInherited();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

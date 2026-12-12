@@ -9,7 +9,7 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { Events, Window } from "@wailsio/runtime";
+import { Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
@@ -97,8 +97,7 @@ import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
-import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
-import { useHistory, type HistoryChange } from "./lib/history";
+import { Breadcrumb, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useDocReader } from "./state/useDocReader";
 import { useBoardIssues } from "./state/useBoardIssues";
 import { useWorktrees } from "./state/useWorktrees";
@@ -1073,57 +1072,6 @@ export default function App() {
   // latest closure.
   scheduleBoardReloadRef.current = scheduleBoardReload;
 
-  /** Undo and redo for reversible changes. A step refreshes what it touched. */
-  const history = useHistory({
-    onError: (message) => setError(message),
-    onApplied: () => {
-      reloadThreads().catch(() => undefined);
-      if (activeIdRef.current) refresh(activeIdRef.current).catch(() => undefined);
-      // A harness switch can be undone from anywhere, so the sheet's list may be stale.
-      loadHarnesses().catch(() => undefined);
-    },
-  });
-  /** RPC for a history step. Reads the live connection, so a step after a
-   * reconnect talks to the new one. */
-  const callDaemon = (method: string, params: unknown): Promise<void> => {
-    const rpc = rpcRef.current;
-    if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
-    return rpc.call(method, params).then(() => undefined);
-  };
-  /** Adds a change made in the Overlay palette, a separate window, to this history. */
-  const recordChange = useLatestCallback((change: HistoryChange) => {
-    history.record({
-      label: change.label,
-      threadIds: [change.threadId],
-      undo: () => callDaemon(change.undo.method, change.undo.params),
-      redo: () => callDaemon(change.redo.method, change.redo.params),
-    });
-  });
-  useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
-    if (event.data) recordChange(event.data);
-  }), [recordChange]);
-  /** Records a change to one thread's setting: undo restores `before`, redo
-   * reapplies `after`, both through the same RPC. */
-  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
-    history.record({
-      label,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, ...before }),
-      redo: () => callDaemon(method, { threadId, ...after }),
-    });
-
-  /** The last value this window wrote for each thread setting. A quick repeat click
-   * reads it before the rendered thread catches up, so undo returns to the value
-   * the daemon actually had. The rendered value is the fallback. */
-  const settled = useRef(new Map<string, unknown>());
-  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
-    const key = `${threadId}\u0000${field}`;
-    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
-  };
-  const settle = (threadId: string, field: string, value: unknown) => {
-    settled.current.set(`${threadId}\u0000${field}`, value);
-  };
-
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
   };
@@ -1138,9 +1086,6 @@ export default function App() {
       return;
     }
     const renamed = renameTarget;
-    const from = renamed.title;
-    const renameTo = (name: string) => () => callDaemon("thread.rename", { threadId: renamed.id, title: name });
-    history.record({ label: "rename", threadIds: [renamed.id], undo: renameTo(from), redo: renameTo(title) });
     setRenameTarget(null);
     await reloadThreads();
     if (activeId === renamed.id) refresh(activeId).catch(() => undefined);
@@ -1152,35 +1097,16 @@ export default function App() {
   const cancelRename = useCallback(() => setRenameTarget(null), []);
 
   /** Archives or restores several threads in one go. A failure stops the batch
-   * and reports the first error; threads already changed stay changed and
-   * stay in the history, so undo reverts exactly what changed. */
+   * and reports the first error; threads already changed stay changed. */
   const setThreadsArchived = async (ids: string[], archived: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || ids.length === 0) return;
-    const wasArchived = new Map(ids.map((id) => [id, !!threads.find((t) => t.id === id)?.archived]));
-    const changed: string[] = [];
     try {
       for (const threadId of ids) {
         await rpc.call("thread.setArchived", { threadId, enabled: archived });
-        changed.push(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    }
-    if (changed.length > 0) {
-      const n = changed.length === 1 ? "thread" : `${changed.length} threads`;
-      history.record({
-        label: `${archived ? "archive" : "restore"} ${n}`,
-        threadIds: changed,
-        undo: async () => {
-          for (const threadId of changed) {
-            await callDaemon("thread.setArchived", { threadId, enabled: wasArchived.get(threadId) ?? false });
-          }
-        },
-        redo: async () => {
-          for (const threadId of changed) await callDaemon("thread.setArchived", { threadId, enabled: archived });
-        },
-      });
     }
     await reloadThreads();
   };
@@ -1194,7 +1120,6 @@ export default function App() {
       for (const threadId of ids) {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1216,7 +1141,6 @@ export default function App() {
       return;
     }
     const deleted = deleteTarget;
-    history.forget(deleted.id);
     setDeleteTarget(null);
     await reloadThreads();
     // Deleting the open thread closes back to the thread list.
@@ -1252,7 +1176,6 @@ export default function App() {
       try {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       } catch (e) {
         failures++;
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
@@ -1977,15 +1900,12 @@ export default function App() {
   // Description saves still in flight, by thread: a start waits for them so the
   // first prompt is built from the saved text.
   const describePending = useRef(new Map<string, Promise<unknown>>());
-  // The last description the daemon holds for each draft, so a save can record what it replaced.
-  const draftDescriptions = useRef(new Map<string, string>());
   const openDraftEditor = useCallback(
     async (id: string) => {
       const rpc = rpcRef.current;
       if (!rpc) return;
       try {
         const st = await rpc.call<{ description?: string }>("thread.get", { threadId: id });
-        draftDescriptions.current.set(id, st.description ?? "");
         setDraftEdit({ id, description: st.description ?? "" });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), null);
@@ -2028,18 +1948,6 @@ export default function App() {
     if (!rpc) return;
     const saved = rpc
       .call("thread.describe", { threadId: id, description })
-      .then(() => {
-        const prev = draftDescriptions.current.get(id) ?? "";
-        draftDescriptions.current.set(id, description);
-        if (prev !== description) {
-          history.record({
-            label: "description",
-            threadIds: [id],
-            undo: () => callDaemon("thread.describe", { threadId: id, description: prev }),
-            redo: () => callDaemon("thread.describe", { threadId: id, description }),
-          });
-        }
-      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
     describePending.current.set(id, saved);
     saved.finally(() => {
@@ -2049,20 +1957,9 @@ export default function App() {
   const renameDraft = (id: string, title: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const from = threads.find((t) => t.id === id)?.title;
     rpc
       .call("thread.rename", { threadId: id, title })
-      .then(() => {
-        if (from && from !== title) {
-          history.record({
-            label: "rename",
-            threadIds: [id],
-            undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
-            redo: () => callDaemon("thread.rename", { threadId: id, title }),
-          });
-        }
-        return reloadBoardThreads();
-      })
+      .then(() => reloadBoardThreads())
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
   };
   const newDraft = async () => {
@@ -2480,19 +2377,7 @@ export default function App() {
     if (!rpc || !activeId) return;
     const threadId = activeId;
     const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
-    // Callers flip the current value, so the previous one is its negation.
-    const before = settledValue(threadId, field, !value);
     await rpc.call(method, { threadId, enabled: value });
-    settle(threadId, field, value);
-    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
-    if (before !== value) {
-      history.record({
-        label: `${name} ${value ? "on" : "off"}`,
-        threadIds: [threadId],
-        undo: () => callDaemon(method, { threadId, enabled: before }),
-        redo: () => callDaemon(method, { threadId, enabled: value }),
-      });
-    }
     refresh(activeId).catch(() => undefined);
   };
 
@@ -2501,13 +2386,8 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
-    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
     try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
-      settle(threadId, "autoApprovedModels", models);
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
+      await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2518,13 +2398,8 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
-    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
     try {
-      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
-      settle(threadId, "statusPeriod", seconds);
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
+      await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2537,44 +2412,25 @@ export default function App() {
   const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
-    history.record({
-      label: "schedule",
-      threadIds: [threadId],
-      undo: () => callDaemon("thread.unschedule", { threadId }),
-      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
-    });
+    await rpc.call("thread.schedule", { threadId: activeId, dependsOn, prompt });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, history.record]);
+  }, [activeId, refresh]);
 
   /** Cancels the active thread's schedule, back to a plain thread. */
   const unscheduleThread = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const waiting = threads.find((t) => t.id === threadId)?.waiting;
-    await rpc.call("thread.unschedule", { threadId });
-    if (waiting) {
-      history.record({
-        label: "cancel schedule",
-        threadIds: [threadId],
-        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
-        redo: () => callDaemon("thread.unschedule", { threadId }),
-      });
-    }
+    await rpc.call("thread.unschedule", { threadId: activeId });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, threads, history.record]);
+  }, [activeId, refresh]);
 
   /** Grows the lead team by one from the next turn on. */
   const addLead = async (count: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || addingLead) return;
     setAddingLead(true);
-    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
     try {
       await rpc.call("thread.setLeads", { threadId: activeId, count });
-      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2592,12 +2448,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
     try {
       await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
-      if (before) {
-        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2614,10 +2466,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
     try {
       await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2635,10 +2485,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
     try {
       await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2651,21 +2499,9 @@ export default function App() {
   const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? !!thread.interview : null;
-    const before = settledValue<boolean | null>(threadId, "interview", shown);
     try {
-      const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
+      const args = { threadId: activeId, enabled, ...(agents === undefined ? {} : { agents }) };
       await rpc.call("thread.setInterview", args);
-      settle(threadId, "interview", enabled);
-      if (before !== null && before !== enabled) {
-        history.record({
-          label: enabled ? "interview on" : "interview off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
-          redo: () => callDaemon("thread.setInterview", args),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2682,19 +2518,8 @@ export default function App() {
       threadId,
       runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
     });
-    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
-    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
     try {
       await rpc.call("thread.setPlan", planParams(rts));
-      settle(threadId, "planRuntimes", rts ?? []);
-      if (before !== null) {
-        history.record({
-          label: rts ? "plan mode" : "plan mode off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setPlan", planParams(before)),
-          redo: () => callDaemon("thread.setPlan", planParams(rts)),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3071,22 +2896,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeId, panes.split]);
-  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
-  // Text fields keep their own undo, so the keystroke is ignored while typing.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
-      const key = e.key.toLowerCase();
-      // Ctrl+Y is redo off macOS, as in VS Code.
-      const redo = key === "y" ? e.ctrlKey && !e.metaKey && !e.shiftKey : key === "z" && e.shiftKey;
-      if ((key !== "z" && !redo) || isTyping(e.target)) return;
-      e.preventDefault();
-      if (redo) history.redo();
-      else history.undo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [history.undo, history.redo]);
   // Dictated text lands after whatever is already typed.
   // Functional update: one onresult can carry several final phrases, and each
   // must build on the previous one rather than the render-time draft.
@@ -3240,45 +3049,26 @@ export default function App() {
     );
   }, []);
 
-  /** Saves a role's runtime. `prev` is the row before the edit, so the change
-   * can be undone. */
-  const persistRole = useCallback(async (row: RoleConfigView, prev?: RoleConfigView) => {
+  /** Saves a role's runtime. */
+  const persistRole = useCallback(async (row: RoleConfigView) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const save = async (r: RoleConfigView) => {
-      const s = await rpc.call<SettingsView>("settings.set", {
-        role: { id: r.id, harness: r.harness, model: r.model, variant: r.variant },
-      });
-      setSettings(s);
-      flashSaved();
-    };
-    await save(row);
-    if (prev) {
-      history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
-    }
-  }, [history.record]);
+    const s = await rpc.call<SettingsView>("settings.set", {
+      role: { id: row.id, harness: row.harness, model: row.model, variant: row.variant },
+    });
+    setSettings(s);
+    flashSaved();
+  }, []);
 
-  /** Writes a settings patch and records it. `undo` holds the same fields as they
-   * were before the write, so the entry reverses exactly this change. A write that
-   * changes nothing is not recorded. */
-  const saveSettings = useCallback(
-    async (label: string, patch: object, undo: object): Promise<SettingsView> => {
-      const apply = async (p: object): Promise<SettingsView> => {
-        const rpc = rpcRef.current;
-        if (!rpc) throw new Error("Not connected to the daemon");
-        const s = await rpc.call<SettingsView>("settings.set", p);
-        setSettings(s);
-        flashSaved();
-        return s;
-      };
-      const s = await apply(patch);
-      if (JSON.stringify(undo) !== JSON.stringify(patch)) {
-        history.record({ label, undo: () => apply(undo).then(() => undefined), redo: () => apply(patch).then(() => undefined) });
-      }
-      return s;
-    },
-    [history.record],
-  );
+  /** Writes a settings patch. */
+  const saveSettings = useCallback(async (patch: object): Promise<SettingsView> => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected to the daemon");
+    const s = await rpc.call<SettingsView>("settings.set", patch);
+    setSettings(s);
+    flashSaved();
+    return s;
+  }, []);
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -3286,19 +3076,11 @@ export default function App() {
     if (!rpc || row.required) return;
     updateRole(row.id, { enabled });
     try {
-      const setEnabled = async (value: boolean) => {
-        const s = await rpc.call<SettingsView>("settings.set", {
-          roleEnabled: { id: row.id, enabled: value },
-        });
-        setSettings(s);
-        flashSaved();
-      };
-      await setEnabled(enabled);
-      history.record({
-        label: `role ${enabled ? "on" : "off"}`,
-        undo: () => setEnabled(!enabled),
-        redo: () => setEnabled(enabled),
+      const s = await rpc.call<SettingsView>("settings.set", {
+        roleEnabled: { id: row.id, enabled },
       });
+      setSettings(s);
+      flashSaved();
     } catch {
       // Reload so the switch shows what the daemon actually holds.
       loadSettings().catch(() => undefined);
@@ -3342,16 +3124,6 @@ export default function App() {
           Agent<b>Tunnel</b>
         </span>
       </div>
-      {minimal.shows("titleTools") && (
-      <HistoryButtons
-        canUndo={history.canUndo}
-        canRedo={history.canRedo}
-        undoLabel={history.undoLabel}
-        redoLabel={history.redoLabel}
-        onUndo={history.undo}
-        onRedo={history.redo}
-      />
-      )}
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
       {minimal.shows("titleTools") && (
         <>
@@ -4028,7 +3800,7 @@ export default function App() {
               </p>
             </div>
           </div>
-          <InheritedPage rpc={rpcRef.current} record={history.record} />
+          <InheritedPage rpc={rpcRef.current} />
         </div>
         {overlays}
       </div>
@@ -5001,7 +4773,6 @@ export default function App() {
               rpcRef={rpcRef}
               activeId={activeId}
               busy={busy}
-              record={history.record}
               shared={thread?.shared}
               sharedOrder={thread?.sharedOrder}
               sharedAuthors={thread?.sharedAuthors}
@@ -5352,7 +5123,7 @@ export default function App() {
               )}
             </>
           ) : asideActive === "inherited" ? (
-            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} record={history.record} />
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
           ) : asideActive === "stats" ? (
             <div className="section stats-section">
               <HarnessStatsView

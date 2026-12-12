@@ -397,52 +397,6 @@ func TestNotebookEditAndRemoveReplayFromFile(t *testing.T) {
 	}
 }
 
-// Undoing a delete: Insert puts the entry back at its old index, and the file
-// replays the same order. A key emptied by the delete comes back too.
-func TestNotebookInsertRestoresRemovedEntry(t *testing.T) {
-	s := NewNotebookStore(t.TempDir())
-	nb := fixedNotebook(t, s, "t1")
-	nb.Append("notes", "first", "orchestrator")
-	nb.Append("notes", "second", "orchestrator")
-	nb.Set("solo", "only", "agent-a")
-
-	if err := nb.Remove("notes", 0); err != nil {
-		t.Fatalf("remove: %v", err)
-	}
-	if err := nb.Remove("solo", 0); err != nil {
-		t.Fatalf("remove last entry: %v", err)
-	}
-	if err := nb.Insert("notes", 0, "first", UserAuthor); err != nil {
-		t.Fatalf("insert at old index: %v", err)
-	}
-	if err := nb.Insert("solo", 0, "only", UserAuthor); err != nil {
-		t.Fatalf("insert into emptied key: %v", err)
-	}
-
-	re := s.Open("t1", nil)
-	sameEntries(t, "notes", re.Get("notes"), nb.Get("notes"))
-	if got := re.Get("notes"); len(got) != 2 || got[0].Value != "first" || got[1].Value != "second" {
-		t.Fatalf("notes = %+v, want first then second", got)
-	}
-	if got := re.Get("solo"); len(got) != 1 || got[0].Value != "only" {
-		t.Fatalf("solo = %+v, want the restored entry", got)
-	}
-}
-
-func TestNotebookInsertRejectsBadIndex(t *testing.T) {
-	nb := NewNotebook()
-	nb.Set("k", "v", "a")
-	if err := nb.Insert("k", 2, "x", UserAuthor); err != ErrNoEntry {
-		t.Fatalf("insert past the end = %v, want ErrNoEntry", err)
-	}
-	if err := nb.Insert("k", -1, "x", UserAuthor); err != ErrNoEntry {
-		t.Fatalf("insert at -1 = %v, want ErrNoEntry", err)
-	}
-	if got := nb.Get("k"); len(got) != 1 || got[0].Value != "v" {
-		t.Fatalf("rejected insert changed the notebook: %+v", got)
-	}
-}
-
 func TestNotebookEditAndRemoveRejectBadIndex(t *testing.T) {
 	nb := NewNotebook()
 	nb.Set("k", "v", "a")
