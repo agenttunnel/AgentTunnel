@@ -2,6 +2,8 @@ package providers
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -112,5 +114,22 @@ func TestClaudeInvocationRequestsStreamJSON(t *testing.T) {
 	want := []string{"-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "hi"}
 	if !reflect.DeepEqual(cs.Args, want) {
 		t.Fatalf("args = %v, want %v", cs.Args, want)
+	}
+}
+
+func TestClaudeInvocationPassesEffort(t *testing.T) {
+	cs, err := claudeInvocation(SessionSpec{Prompt: "hi", Variant: "xhigh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.Join(cs.Args, " "); !strings.Contains(args, "--effort xhigh") {
+		t.Fatalf("args = %q, want --effort xhigh", args)
+	}
+	cs, err = claudeInvocation(SessionSpec{Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(cs.Args, "--effort") {
+		t.Fatalf("args = %q, want no --effort without a variant", cs.Args)
 	}
 }

@@ -3,6 +3,7 @@ import { Dropdown, type DropdownOption } from "./Dropdown";
 /** Thinking levels each harness takes as its variant. Harnesses not listed
  * ignore the variant, so their rows get no picker. */
 const THINKING_LEVELS = new Map<string, string[]>([
+  ["claude", ["low", "medium", "high", "xhigh", "max"]],
   ["codex", ["minimal", "low", "medium", "high", "xhigh"]],
   ["pi", ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
   // opencode variants depend on the model; these are the common ones.
