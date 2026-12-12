@@ -213,8 +213,37 @@ func renderUsage(ctx context.Context, env *Env, c cliCaller, opts usageOptions) 
 			return fmt.Errorf("usage.get: decode result: %w", err)
 		}
 		renderLedgerUsage(env.Out, usage, agentDetails(ctx, c))
+		appendTeams(ctx, env, c)
 		return appendLimits(ctx, env, c, opts)
 	}
+}
+
+// appendTeams adds the team rollup to the environment view, best effort: an
+// older daemon never heard of stats.teams and the view stays as it was.
+func appendTeams(ctx context.Context, env *Env, c cliCaller) {
+	var teams []tuiUsageTeam
+	if err := c.Call(ctx, "stats.teams", nil, &teams); err != nil || len(teams) == 0 {
+		return
+	}
+	fmt.Fprintln(env.Out)
+	renderTeamStats(env.Out, teams)
+}
+
+// renderTeamStats prints the team table: the members that worked together,
+// how much they resolved, and at what pace.
+func renderTeamStats(w io.Writer, teams []tuiUsageTeam) {
+	fmt.Fprintln(w, "Teams:")
+	rows := make([][]string, 0, len(teams))
+	for _, team := range teams {
+		rows = append(rows, []string{
+			strings.Join(team.Members, " + "),
+			fmt.Sprintf("%d/%d", team.Resolved, team.Tasks),
+			fmt.Sprintf("%.0fs", team.MedianSeconds),
+			fmt.Sprintf("%.0fs", team.P90Seconds),
+			fmt.Sprintf("%.1fk", team.MedianTokens/1000),
+		})
+	}
+	renderDockerTable(w, []string{"TEAM", "RESOLVED", "MEDIAN", "P90", "MEDIAN TOK"}, rows)
 }
 
 // printUsageJSON writes the raw RPC result. When limits were also requested the
