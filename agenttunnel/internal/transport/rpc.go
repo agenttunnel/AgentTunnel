@@ -2409,6 +2409,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return scm.Fetch(ctx, wd), nil
 
+	case "pr.browse", "pr.view", "pr.diff", "pr.mergeRequest":
+		return d.prBrowse(ctx, req)
+
 	case "pr.list":
 		return d.prList(ctx, req)
 	case "pr.attach":

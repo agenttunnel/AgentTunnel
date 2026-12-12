@@ -183,7 +183,7 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge" | "workflows";
+export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "pulls" | "deliverables" | "stats" | "knowledge" | "workflows";
 export const HOME_LABEL: Record<HomePage, string> = {
   home: "Home",
   projects: "Projects",
@@ -191,6 +191,7 @@ export const HOME_LABEL: Record<HomePage, string> = {
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  pulls: "Pull requests",
   deliverables: "Deliverables",
   stats: "Stats",
   knowledge: "Knowledge",
@@ -263,8 +264,9 @@ export type DependencyView = {
   status: DependencyStatus;
 };
 
-/** How the project's threads are laid out: the card list or the status board. */
-export type ThreadView = "list" | "board";
+/** What the project screen shows: its threads as a card list or a status
+ * board, or its repository's pull requests. */
+export type ThreadView = "list" | "board" | "prs";
 /** The center pane's tab. "panel" shows the aside panel picked in the tab strip. */
 export type MainTab = "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel";
 
