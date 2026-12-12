@@ -8,8 +8,17 @@ import type { LiveLine, LogChunk } from "../src/lib/liveLog";
 
 // The status line's module chain loads the desktop's preferences, which listen
 // to window at load; the test runtime has none, so a stand-in is set just for
-// the import and removed after, so no other test sees it.
-(globalThis as { window?: unknown }).window ??= { addEventListener() {} };
+// the import and removed after, so no other test sees it. The stand-in carries
+// no-op timers: files load concurrently, and the wails drag module polls
+// window.setInterval when its import races this one.
+const mcGlobals = globalThis as { window?: unknown };
+const mcHadWindow = "window" in mcGlobals;
+mcGlobals.window ??= {
+  addEventListener() {},
+  removeEventListener() {},
+  setInterval: () => 0,
+  clearInterval() {},
+};
 const {
   ROW_LINES,
   askerName,
@@ -22,7 +31,7 @@ const {
   threadsInPlaces,
   trimLines,
 } = await import("../src/lib/missionControl");
-delete (globalThis as { window?: unknown }).window;
+if (!mcHadWindow) delete mcGlobals.window;
 
 type Agent = NonNullable<ThreadState["agents"]>[string];
 type Thread = Pick<ThreadState, "agents" | "agentOrder" | "messages">;
