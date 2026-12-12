@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../App";
+import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
-import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
+import { MAX_REVIEW_REQUESTS, parseReviewLinks } from "../lib/reviewBatch";
+import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
   firstHarness,
   ModeCards,
@@ -26,12 +27,22 @@ export type ThreadWizardProps = ThreadSetupProps & {
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
+  /** Experimental saved workflows. The pick runs the next message as that
+   * workflow's task, the same as the composer's pick. Absent while the
+   * workflows setting is off. */
+  workflows?: {
+    options: DropdownOption[];
+    pick: string;
+    onPick: (id: string) => void;
+    /** Opens the Workflows page, where a new workflow is drawn. */
+    onDefine: () => void;
+  };
 };
 
 /** The mode the user last started a thread with: "team", or the solo runtime. */
 const LAST_MODE_KEY = "at.lastThreadMode";
 
-function loadLastSolo(): LeadRuntimeView | null {
+export function loadLastSolo(): LeadRuntimeView | null {
   try {
     const v = JSON.parse(getPref(LAST_MODE_KEY) ?? "null") as LeadRuntimeView | "team" | null;
     return v && typeof v === "object" && typeof v.harness === "string" && v.harness ? v : null;
@@ -56,7 +67,7 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, openReview, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   const designOn = !!thread?.designRuntime;
   const planOn = !!thread?.planRuntimes?.length;
@@ -72,7 +83,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
   const reviewLinks = parseReviewLinks(reviewText);
-  const reviewTooMany = reviewLinks.length > MAX_REVIEW_BATCH;
+  const reviewTooMany = reviewLinks.length > MAX_REVIEW_REQUESTS;
+  // Once opened, the field lists every PR the review covers, first one first.
+  const openedLinks = thread?.reviewUrl ? [thread.reviewUrl, ...(thread.checkouts ?? []).map((c) => c.url)] : null;
   const reviewers = thread?.reviewAgents && thread.reviewAgents > 1 ? thread.reviewAgents : 1;
   // A linked review's requests are already opened; the button starts its read.
   const reviewPending = interviewOn && reviewLinks.length > 0 && !thread?.reviewUrl;
@@ -190,16 +203,34 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
           <span className="wizard-step-n">1</span>What are you doing?
         </h3>
         <ModeCards label="What are you doing?" cards={cards} value={modeId} onPick={pickMode} />
+        {workflows && (
+          <div className="wizard-workflow">
+            <span className="wizard-reviewers-label">Workflow</span>
+            <Dropdown
+              value={workflows.pick}
+              options={[{ value: "", label: "None — run the thread below" }, ...workflows.options]}
+              onChange={workflows.onPick}
+            />
+            <button type="button" onClick={workflows.onDefine}>
+              Define a workflow
+            </button>
+            <p className="hint">
+              {workflows.pick
+                ? "Your next message runs as this workflow's task."
+                : "Pick a saved workflow to run your next message as its task, or define one."}
+            </p>
+          </div>
+        )}
         {interviewOn && (
           <>
             <label className="wizard-link">
               <span>Pull or merge request links</span>
               <textarea
                 ref={linkRef}
-                value={thread?.reviewUrl ?? reviewText}
+                value={openedLinks ? openedLinks.join("\n") : reviewText}
                 disabled={opening || !!thread?.reviewUrl}
-                rows={Math.min(Math.max(reviewLinks.length, 1), 4)}
-                placeholder={"https://github.com/owner/repo/pull/123\nOne link per line, up to 8"}
+                rows={Math.min(Math.max(openedLinks?.length ?? reviewLinks.length, 1), 4)}
+                placeholder={`https://github.com/owner/repo/pull/123\nOne link per line, up to ${MAX_REVIEW_REQUESTS}`}
                 spellCheck={false}
                 onChange={(e) => {
                   setReviewText(e.target.value);
@@ -214,7 +245,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
               />
               {reviewTooMany ? (
                 <span className="hint err-text" role="alert">
-                  A batch reviews at most {MAX_REVIEW_BATCH} requests. Remove {reviewLinks.length - MAX_REVIEW_BATCH}.
+                  A review covers at most {MAX_REVIEW_REQUESTS} requests. Remove {reviewLinks.length - MAX_REVIEW_REQUESTS}.
                 </span>
               ) : openError ? (
                 <span className="hint err-text" role="alert">
@@ -223,7 +254,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
               ) : (
                 <span className="hint">
                   {reviewLinks.length > 1
-                    ? "Each request gets its own review and worktree, fetched from origin. The first one opens here."
+                    ? "The requests are reviewed together in this one thread, each in a worktree of its own, fetched from origin. Findings name their PR, and fixes can cover several."
                     : "The branch is fetched from origin into a worktree of its own. Leave it empty to review the branch this project is on."}{" "}
                   Press ⌘ Enter to start.
                 </span>
@@ -344,7 +375,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, ..
       </details>
 
       <div className="wizard-foot">
-        <span className="wizard-summary">{setupSummary(thread)}</span>
+        <span className="wizard-summary">
+          {workflows?.pick
+            ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
+            : setupSummary(thread)}
+        </span>
         <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
           {opening ? "Fetching the request..." : startLabel}
         </button>

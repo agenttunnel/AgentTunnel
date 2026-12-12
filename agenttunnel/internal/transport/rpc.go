@@ -33,9 +33,11 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 	"github.com/agenttunnel/agenttunnel-go/internal/scm"
 	"github.com/agenttunnel/agenttunnel-go/internal/settings"
+	"github.com/agenttunnel/agenttunnel-go/internal/sources"
 	"github.com/agenttunnel/agenttunnel-go/internal/steering"
 	"github.com/agenttunnel/agenttunnel-go/internal/update"
 	"github.com/agenttunnel/agenttunnel-go/internal/usage"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
@@ -94,6 +96,8 @@ type DispatcherDeps struct {
 	// AutopilotServe runs the decision model when Autopilot asks for it; nil
 	// leaves serving unavailable.
 	AutopilotServe *autopilot.Server
+	// Workflows stores saved workflows and their runs. Nil leaves them unavailable.
+	Workflows *workflow.Store
 	// BaseCtx is the daemon's lifetime context. Detached turns run against it,
 	// so a client socket closing cannot cancel them; only the daemon going
 	// away or thread.turn.stop can. Nil falls back to context.Background.
@@ -193,11 +197,18 @@ type Dispatcher struct {
 	checkpoints    *checkpoint.Store
 	knowledge      *knowledge.Graph
 	autopilotServe *autopilot.Server
-	prBoard        *scm.Board
-	dirtyBoard     *scm.DirtyBoard
-	baseCtx        context.Context
-	shutdown       func()
-	seq            atomic.Int64
+	workflows      *workflow.Store
+	// fetch brings url and repo sources into a thread's folder; the zero value
+	// fetches public addresses only.
+	fetch sources.Fetcher
+	// wf runs the saved workflows; see workflow.go.
+	wf               workflowRunner
+	workflowNotifier func(runID string)
+	prBoard          *scm.Board
+	dirtyBoard       *scm.DirtyBoard
+	baseCtx          context.Context
+	shutdown         func()
+	seq              atomic.Int64
 
 	// remoteNotifier broadcasts Remote section changes. Set after the server
 	// exists, since the dispatcher is built first.
@@ -224,6 +235,11 @@ type Dispatcher struct {
 	// forge fetches pull request heads for review mode; the zero value means
 	// the real CLIs. Only tests set it.
 	forge scm.Client
+
+	// publishing holds, per thread, the finding keys being posted to the forge
+	// right now, so one finding is never posted twice.
+	publishMu  sync.Mutex
+	publishing map[contracts.ThreadID]map[string]bool
 
 	// shellStarted, when set by a test, runs once a thread.runCommand child is
 	// live. Nil in production.
@@ -276,6 +292,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		checkpoints:    d.Checkpoints,
 		knowledge:      d.Knowledge,
 		autopilotServe: d.AutopilotServe,
+		workflows:      d.Workflows,
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
 		prBoard:        scm.NewBoard(scm.Fetch, prBoardTTL),
@@ -430,10 +447,9 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
-	// ReviewURL and ReviewBatch are the request a review opened on and the batch
-	// it belongs to; empty for a thread that is not a review or a single one.
-	ReviewURL   string `json:"reviewUrl,omitempty"`
-	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// ReviewURL is the request a review opened on; empty for a thread that is
+	// not a review.
+	ReviewURL string `json:"reviewUrl,omitempty"`
 	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
@@ -1073,7 +1089,7 @@ func (d *Dispatcher) toolContext(reqCtx context.Context, threadID contracts.Thre
 // Handle executes one RPC method, recording it in the action log.
 func (d *Dispatcher) Handle(ctx context.Context, req Request) (any, error) {
 	start := time.Now()
-	result, err := d.handle(ctx, req)
+	result, err := d.route(ctx, req)
 	d.auditLog("rpc", map[string]any{
 		"method": req.Method,
 		"ms":     time.Since(start).Milliseconds(),
@@ -1351,7 +1367,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
-					ReviewURL: st.ReviewURL, ReviewBatch: st.ReviewBatch,
+					ReviewURL:     st.ReviewURL,
 					DesignRuntime: st.DesignRuntime,
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -1807,6 +1823,14 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		d.runMaster(ctx, &result)
 		return result, nil
+
+	case "master.summary":
+		// The home-screen digest of the current business week. It is read-only:
+		// the model writes prose and no action runs from it.
+		if d.master == nil {
+			return nil, errors.New("master chat is unavailable")
+		}
+		return d.master.Summarize(ctx, time.Now())
 
 	case "master.runtime.get":
 		return d.masterRuntimeView(), nil
@@ -2308,21 +2332,21 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
 			URLs     []string           `json:"urls"`
-			Prompt   string             `json:"prompt"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs, p.Prompt)
+		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs)
 
 	case "review.branch":
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
+			Index    int                `json:"index"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return d.reviewBranch(ctx, p.ThreadID)
+		return d.reviewBranch(ctx, p.ThreadID, p.Index)
 
 	case "review.watch":
 		var p struct {
@@ -2339,6 +2363,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.reviewFix(ctx, p)
+
+	case "workflow.list", "workflow.get", "workflow.save", "workflow.delete", "workflow.duplicate",
+		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop":
+		return d.workflowRPC(ctx, req.Method, req.Params)
+
+	case "review.publish":
+		var p reviewPublishParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewPublish(ctx, p)
 
 	case "pipeline.advance":
 		var p pipelineParams
@@ -2390,6 +2425,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			wd = d.threadWorkdir(ctx, p.ThreadID)
 		}
 		return scm.Fetch(ctx, wd), nil
+
+	case "pr.browse", "pr.view", "pr.diff", "pr.mergeRequest":
+		return d.prBrowse(ctx, req)
 
 	case "pr.list":
 		return d.prList(ctx, req)
@@ -2482,6 +2520,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return files.Read(wd, p.Path)
 
+	case "deliverable.read":
+		// Like markdown.read, a thread's own checkout only: the client names a
+		// file in the thread's deliverables folder, never a workdir.
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Path     string             `json:"path"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return files.ReadDeliverable(d.threadWorkdir(ctx, p.ThreadID), string(p.ThreadID), p.Path)
+
 	case "markdown.read":
 		// Takes only a threadId, never a workdir: the viewer reads the thread's
 		// own worktree or project and nothing a client names.
@@ -2515,6 +2565,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			EndLine  int                `json:"endLine"`
 			Side     string             `json:"side"`
 			Body     string             `json:"body"`
+			PR       int                `json:"pr"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
@@ -2525,6 +2576,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			Line:      p.Line,
 			EndLine:   p.EndLine,
 			Side:      p.Side,
+			PR:        p.PR,
 			Body:      p.Body,
 			AuthorID:  "user",
 			CreatedAt: time.Now().UTC(),
@@ -2627,6 +2679,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		if p.FluidUI != nil {
 			d.settings.SetFluidUI(*p.FluidUI)
+		}
+		if p.Workflows != nil {
+			d.settings.SetWorkflows(*p.Workflows)
 		}
 		if p.ReviewRules != nil {
 			d.settings.SetReviewRules(*p.ReviewRules)
@@ -2742,11 +2797,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"keys": notebookView(nb, st.Shared)}, nil
+		return map[string]any{"keys": notebookView(nb)}, nil
 
 	case "thread.context.entry.save":
 		var p notebookEntryParams
@@ -2785,36 +2836,6 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		d.auditLog("context.entry.delete", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
-		return map[string]any{"ok": true}, nil
-
-	case "thread.context.entry.insert":
-		// Puts back an entry that thread.context.entry.delete removed, at its old index.
-		var p notebookEntryParams
-		if err := decode(req.Params, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.Value) == "" {
-			return nil, errors.New("an entry needs a value")
-		}
-		nb, err := d.notebook(p.ThreadID)
-		if err != nil {
-			return nil, err
-		}
-		author := p.Author
-		if author == "" {
-			author = contextstore.UserAuthor
-		}
-		if err := nb.Insert(p.Key, p.Index, p.Value, author); err != nil {
-			return nil, err
-		}
-		if p.Card {
-			if err := d.runner.RestoreCard(ctx, p.ThreadID, p.Key); err != nil {
-				return nil, err
-			}
-		} else if err := d.runner.SyncCard(ctx, p.ThreadID, p.Key); err != nil {
-			return nil, err
-		}
-		d.auditLog("context.entry.insert", map[string]any{"threadId": string(p.ThreadID), "key": p.Key})
 		return map[string]any{"ok": true}, nil
 
 	case "knowledge.graph", "knowledge.node":
@@ -3243,7 +3264,7 @@ func (d *Dispatcher) deleteThread(ctx context.Context, id contracts.ThreadID, re
 		return fmt.Errorf("%w: thread %q is running; stop it first", domain.ErrInvalidCommand, id)
 	}
 	if removeWorktree && st.Worktree != nil && !st.Worktree.Inherited {
-		if _, err := d.worktreeRemove(ctx, st.ProjectID, st.Worktree.Path, false); err != nil {
+		if err := d.removeOwnedWorktrees(ctx, st); err != nil {
 			return err
 		}
 		// Checkpoint refs live in the repository, not the worktree, so they
@@ -3366,10 +3387,6 @@ type notebookEntryParams struct {
 	Key      string             `json:"key"`
 	Index    int                `json:"index"`
 	Value    string             `json:"value"`
-	// Author and Card are set by thread.context.entry.insert, which restores a
-	// deleted entry: its original author, and whether its key was a shared card.
-	Author string `json:"author,omitempty"`
-	Card   bool   `json:"card,omitempty"`
 }
 
 // notebook returns a thread's shared notebook: the context the orchestrator,
@@ -3383,9 +3400,7 @@ func (d *Dispatcher) notebook(id contracts.ThreadID) (*contextstore.Notebook, er
 
 // notebookView lists a notebook's keys in first-write order, with each entry's
 // position so an edit or delete can address it.
-// notebookView lists the notebook's keys. A key in shared is a card: the thread
-// shares it as context, so deleting its entries also changes the card.
-func notebookView(nb *contextstore.Notebook, shared map[string]string) []notebookKeyView {
+func notebookView(nb *contextstore.Notebook) []notebookKeyView {
 	keys := nb.Keys()
 	out := make([]notebookKeyView, 0, len(keys))
 	for _, k := range keys {
@@ -3393,8 +3408,7 @@ func notebookView(nb *contextstore.Notebook, shared map[string]string) []noteboo
 		if len(entries) == 0 {
 			continue
 		}
-		_, card := shared[k]
-		view := notebookKeyView{Key: k, Card: card, Entries: make([]notebookEntryView, len(entries))}
+		view := notebookKeyView{Key: k, Entries: make([]notebookEntryView, len(entries))}
 		for i, e := range entries {
 			view.Entries[i] = notebookEntryView{Index: i, Author: e.Author, At: e.At, Value: e.Value}
 		}
@@ -3405,7 +3419,6 @@ func notebookView(nb *contextstore.Notebook, shared map[string]string) []noteboo
 
 type notebookKeyView struct {
 	Key     string              `json:"key"`
-	Card    bool                `json:"card"`
 	Entries []notebookEntryView `json:"entries"`
 }
 
@@ -3463,6 +3476,8 @@ type SettingsView struct {
 	ExperimentalRoles bool                `json:"experimentalRoles"`
 	// FluidUI lets agents answer with HTML the desktop renders in the thread.
 	FluidUI bool `json:"fluidUI"`
+	// Workflows shows the experimental workflow builder and lets it save and run.
+	Workflows bool `json:"workflows"`
 	// ReviewRules are the user's standing rules for every review-mode pass.
 	ReviewRules string `json:"reviewRules"`
 	// Autopilot is the experimental decision-model setup.
@@ -3499,6 +3514,7 @@ type settingsPatch struct {
 	} `json:"roleEnabled"`
 	ExperimentalRoles *bool   `json:"experimentalRoles"`
 	FluidUI           *bool   `json:"fluidUI"`
+	Workflows         *bool   `json:"workflows"`
 	ReviewRules       *string `json:"reviewRules"`
 	// Autopilot replaces the whole setup.
 	Autopilot *contracts.AutopilotConfig `json:"autopilot"`
@@ -3525,6 +3541,7 @@ func (d *Dispatcher) settingsView() SettingsView {
 		view.StaleAfterMinutes = d.settings.StaleAfterMinutes()
 		view.ExperimentalRoles = d.settings.ExperimentalRoles()
 		view.FluidUI = d.settings.FluidUI()
+		view.Workflows = d.settings.Workflows()
 		view.ReviewRules = d.settings.ReviewRules()
 		view.Autopilot = d.settings.Autopilot()
 		if d.autopilotServe != nil {

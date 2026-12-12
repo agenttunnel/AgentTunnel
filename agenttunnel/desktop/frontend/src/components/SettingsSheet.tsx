@@ -10,7 +10,7 @@ import type {
   LeadRuntimeView,
   RoleConfigView,
   SettingsView,
-} from "../App";
+} from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { createStore, useStoreField } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
@@ -102,9 +102,9 @@ export const SettingsSheet = memo(function SettingsSheet({
   refreshModels: (harness: string) => Promise<void>;
   addModel: (harness: string, model: string) => Promise<void>;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
-  persistRole: (row: RoleConfigView, prev?: RoleConfigView) => Promise<void>;
-  /** Writes a settings patch and records it; `undo` holds the fields as they were. */
-  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
+  persistRole: (row: RoleConfigView) => Promise<void>;
+  /** Writes a settings patch. */
+  saveSettings: (patch: object) => Promise<SettingsView>;
 }) {
   const workdirInput = useStoreField(settingsForm, "workdir");
   const approvedByHarness = useStoreField(settingsForm, "approvedByHarness");
@@ -171,11 +171,7 @@ export const SettingsSheet = memo(function SettingsSheet({
     try {
       // Auto mode is its own immediate toggle; leaving it out of this patch
       // keeps a slow save from reverting a toggle made while it was in flight.
-      await saveSettings(
-        "environment",
-        { workdir: workdirInput, approvedByHarness, staleAfterMinutes: Math.round(minutes) },
-        { workdir: settings.workdir, approvedByHarness: settings.approvedByHarness, staleAfterMinutes: settings.staleAfterMinutes },
-      );
+      await saveSettings({ workdir: workdirInput, approvedByHarness, staleAfterMinutes: Math.round(minutes) });
       setEnvError(null);
     } catch (e) {
       setEnvError(e instanceof Error ? e.message : String(e));
@@ -187,11 +183,7 @@ export const SettingsSheet = memo(function SettingsSheet({
   const toggleAutoMode = async () => {
     if (!rpc) return;
     try {
-      await saveSettings(
-        settings.autoMode ? "auto mode off" : "auto mode on",
-        { autoMode: !settings.autoMode },
-        { autoMode: settings.autoMode },
-      );
+      await saveSettings({ autoMode: !settings.autoMode });
       setEnvError(null);
     } catch (e) {
       setEnvError(e instanceof Error ? e.message : String(e));
@@ -200,12 +192,7 @@ export const SettingsSheet = memo(function SettingsSheet({
 
   const toggleHarness = async (id: string, enabled: boolean) => {
     if (!rpc) return;
-    // The caller passes the new state, so the previous one is its negation.
-    await saveSettings(
-      `harness ${id} ${enabled ? "on" : "off"}`,
-      { harness: { id, enabled } },
-      { harness: { id, enabled: !enabled } },
-    );
+    await saveSettings({ harness: { id, enabled } });
     await loadHarnesses();
   };
 
@@ -217,21 +204,22 @@ export const SettingsSheet = memo(function SettingsSheet({
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    await saveSettings("orchestrator runtime", { lead: fields(runtime) }, { lead: fields(settings.lead) });
+    await saveSettings({ lead: fields(runtime) });
   };
 
   const toggleExperimentalRoles = async (enabled: boolean) => {
     if (!rpc) return;
-    await saveSettings(
-      `experimental roles ${enabled ? "on" : "off"}`,
-      { experimentalRoles: enabled },
-      { experimentalRoles: settings.experimentalRoles },
-    );
+    await saveSettings({ experimentalRoles: enabled });
   };
 
   const toggleFluidUI = async (enabled: boolean) => {
     if (!rpc) return;
-    await saveSettings(`fluid UI ${enabled ? "on" : "off"}`, { fluidUI: enabled }, { fluidUI: !!settings.fluidUI });
+    await saveSettings({ fluidUI: enabled });
+  };
+
+  const toggleWorkflows = async (enabled: boolean) => {
+    if (!rpc) return;
+    await saveSettings({ workflows: enabled });
   };
 
   useEscapeClose(onClose);
@@ -487,6 +475,23 @@ export const SettingsSheet = memo(function SettingsSheet({
 
           <section className="set-section">
             <h4>
+              Workflows <span className="badge experimental">Experimental</span>
+            </h4>
+            <div
+              className={`toggle ${settings.workflows ? "on" : ""}`}
+              {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
+            >
+              <span className="sw" /> Build and run workflows
+            </div>
+            <p className="hint">
+              Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
+              implementations, human gates, and sources fetched for the agents. Save it, then run it on any
+              task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+            </p>
+          </section>
+
+          <section className="set-section">
+            <h4>
               Fluid UI <span className="badge experimental">Experimental</span>
             </h4>
             <div
@@ -536,7 +541,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                       // A thinking level belongs to one harness; a new harness starts at its default.
                       const row = { ...r, harness: v, variant: "" };
                       updateRole(r.id, { harness: v, variant: "" });
-                      persistRole(row, r).catch(() => undefined);
+                      persistRole(row).catch(() => undefined);
                       refreshModels(v).catch(() => undefined);
                     }}
                   />
@@ -554,14 +559,14 @@ export const SettingsSheet = memo(function SettingsSheet({
                         .then(() => {
                           const row = { ...r, model: m };
                           updateRole(r.id, { model: m });
-                          persistRole(row, r).catch(() => undefined);
+                          persistRole(row).catch(() => undefined);
                         })
                         .catch(() => undefined);
                     }}
                     onChange={(v) => {
                       const row = { ...r, model: v };
                       updateRole(r.id, { model: v });
-                      persistRole(row, r).catch(() => undefined);
+                      persistRole(row).catch(() => undefined);
                     }}
                   />
                   <ThinkingPicker
@@ -570,7 +575,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                     onChange={(v) => {
                       const row = { ...r, variant: v };
                       updateRole(r.id, { variant: v });
-                      persistRole(row, r).catch(() => undefined);
+                      persistRole(row).catch(() => undefined);
                     }}
                   />
                 </div>
@@ -648,7 +653,7 @@ function ReviewRulesSection({
 }: {
   rpc: Rpc | null;
   rules: string;
-  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
+  saveSettings: (patch: object) => Promise<SettingsView>;
 }) {
   const [draft, setDraft] = useState(rules);
   const [error, setError] = useState<string | null>(null);
@@ -656,7 +661,7 @@ function ReviewRulesSection({
   const save = async () => {
     if (!rpc) return;
     try {
-      await saveSettings("review rules", { reviewRules: draft }, { reviewRules: rules });
+      await saveSettings({ reviewRules: draft });
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

@@ -7,14 +7,13 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
-  type ReactNode,
 } from "react";
-import { Events, Window } from "@wailsio/runtime";
+import { Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
+  fetchImageBlob,
   inDesktopShell,
   pickFolder,
   rediscover,
@@ -29,20 +28,17 @@ import {
   fmtTokens,
   totalTokens,
   type ThreadUsage,
-  type TurnUsage,
-  type UsageEntry,
-  type UsageStep,
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
-import { ThreadWizard } from "./components/ThreadWizard";
+import { ThreadSetup, firstHarness, runMode, setupSummary } from "./components/ThreadSetup";
+import { ThreadWizard, loadLastSolo } from "./components/ThreadWizard";
+import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
   PANEL_BOUNDS,
   PanelToggle,
   SplitHandle,
-  clampWidth,
 } from "./components/PanelSplit";
 import { AgentGraph } from "./components/AgentGraph";
 import { DrawerToggle } from "./components/DrawerToggle";
@@ -52,48 +48,41 @@ import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { groupBoard } from "./lib/board";
-import type { TaskItem } from "./lib/tasks";
-import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
+import { DiffView, lineRange, type DiffLike, type DraftLike } from "./components/DiffView";
+import { RewindDialog, TurnChangesDialog } from "./components/RewindDialogs";
+import {
+  checkpointAnchors,
+  mergeRestoredImages,
+  mergeRestoredText,
+  rewindNotice,
+  type Checkpoint,
+  type RewindResult,
+} from "./lib/rewind";
+import type { DraftImage } from "./lib/composerStore";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
 import { ReviewLive } from "./components/ReviewLive";
 import type { DropdownOption } from "./components/Dropdown";
 import { FileEditor } from "./components/FileEditor";
 import { PRPanel, type PRListing } from "./components/PRPanel";
-import {
-  type BoardIssue,
-  type BoardIssues,
-  type ThreadState as BoardThreadState,
-} from "./components/ThreadBoard";
+import type { ThreadState as BoardThreadState } from "./components/ThreadBoard";
 import { DraftEditor } from "./components/DraftEditor";
 import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
+import { WorkflowsPage, useWorkflowChoices } from "./components/WorkflowsPage";
+import { useWaitingRunCount } from "./components/WorkflowRunView";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
+import { PullRequestsPage } from "./components/PullRequestsPage";
 import { PrunePrompt } from "./components/PrunePrompt";
-import { pruneReady, worktreeRows, type WorktreeInfo, type WorktreeRow } from "./lib/worktrees";
+import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
 import { FluidUIContext } from "./components/FluidFrame";
-import type { DocReaderEntry, MarkdownDocLike } from "./components/MarkdownViewer";
-import { docPathFromHref } from "./lib/markdownLinks";
-import {
-  EMPTY_DOC_STATE,
-  closeDocument,
-  collapseToSinglePane,
-  docBasename,
-  hasDocument,
-  normalizeDocPath,
-  openDocument,
-  renameDocument,
-  splitSecondPane,
-  type DocPane,
-  type DocReaderState,
-} from "./lib/markdownDocs";
-import { createMarkdownWriteTracker, readerPath } from "./lib/markdownWrites";
+import { createMarkdownWriteTracker } from "./lib/markdownWrites";
+import { docBasename } from "./lib/markdownDocs";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
 import { QuestionCard } from "./components/QuestionCard";
-import type { AgentQuestion } from "./lib/questions";
 import { AgentDetail } from "./components/AgentDetail";
 import { AgentTree, type DetailTab } from "./components/AgentTree";
 import { TeamProgress } from "./components/TeamProgress";
@@ -109,17 +98,19 @@ import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
-import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
-import { useHistory, type HistoryChange } from "./lib/history";
-import { ALT, isPaletteKey, isTyping } from "./lib/navKeys";
+import { Breadcrumb, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
+import { useDocReader } from "./state/useDocReader";
+import { useBoardIssues } from "./state/useBoardIssues";
+import { useWorktrees } from "./state/useWorktrees";
+import { isPaletteKey, isTyping } from "./lib/navKeys";
 import { threadStatus } from "./lib/threadStatus";
 import { GENERAL_ID, GENERAL_PROJECT, createParams, placeOf } from "./lib/threads";
 import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
-import type { MailboxMessage } from "./lib/graph";
 import { soloHue } from "./lib/soloIdentity";
-import { applyRemotePrefs, getPref, setPref } from "./lib/prefs";
+import { requestNumber } from "./lib/reviewBatch";
+import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
 import {
@@ -141,9 +132,11 @@ import {
   type PaletteSection,
 } from "./lib/palette";
 import type { BtwEntry } from "./components/BtwPanel";
-import { AllThreads, SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { SuperView, isAllThreadsShortcut } from "./components/SuperView";
+import { ThreadsPage, ThreadsSide } from "./components/ThreadsPage";
 import { HomePage as HomeView } from "./components/HomePage";
 import { greeting } from "./lib/home";
+import { MissionControl } from "./components/MissionControl";
 import { PaneLayout } from "./components/PaneLayout";
 import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
@@ -152,7 +145,6 @@ import {
   MessageActionsContext,
   MessageImageContext,
   TurnBlock,
-  type Message,
   type MessageActions,
   type MessageImageConn,
 } from "./components/Transcript";
@@ -164,8 +156,9 @@ import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
 import { modeOf } from "./lib/pipeline";
 import type { ToolCall } from "./lib/toolCalls";
-import { Composer } from "./components/Composer";
+import { Composer, nextImageId } from "./components/Composer";
 import {
+  MAX_TURN_IMAGES,
   composerStore,
   draftKeyOf,
   draftText,
@@ -197,639 +190,51 @@ import { appendLive, dropSnapshotOverlap, resetLive, type ReplySource } from "./
 import { changesThreadList, foldThreadEvent, parseThreadEvent, stateVersion } from "./lib/threadFold";
 import { INTERVIEW_OPENER } from "./lib/launch";
 import { useAgentLog } from "./lib/useAgentLog";
-import { useDialogFocus } from "./lib/dialogFocus";
-
-type Role = {
-  id: string;
-  name: string;
-  defaultHarness: string;
-  defaultModel: string;
-  builtin: boolean;
-};
-type Agent = {
-  id: string;
-  threadId?: string;
-  parentAgentId?: string;
-  name?: string;
-  role: string;
-  harness: string;
-  model: string;
-  /** The harness's own id for the latest run; set once the harness reports it. */
-  harnessSession?: string;
-  task: string;
-  dependsOn?: string[];
-  status: string;
-  reason?: string;
-  pipelineId?: string;
-  startedAt?: string;
-  endedAt?: string;
-};
-type LogEntry = { agentId: string; kind: string; text: string; at: string; tool?: ToolCall };
-/** submitted comments were already handed to the team in a review turn. */
-type ReviewComment = {
-  id: string;
-  file: string;
-  line: number;
-  endLine: number;
-  side?: "old" | "new";
-  body: string;
-  submitted: boolean;
-};
-/** A reviewer's inline thread on a diff line; replies run oldest first. */
-type ReviewThread = {
-  id: string;
-  file: string;
-  line: number;
-  endLine: number;
-  side?: "old" | "new";
-  body: string;
-  authorId: string;
-  status: "open" | "resolved";
-  replies?: { authorId: string; body: string; at: string }[] | null;
-  openedAt: string;
-  updatedAt: string;
-};
-/** One lead's runtime override. Empty fields inherit the Orchestrator role's runtime. */
-export type LeadRuntimeView = { harness?: string; model?: string; variant?: string };
-
-export type ThreadState = {
-  id: string;
-  title: string;
-  autoMode: boolean;
-  /** The thread's own auto-mode allowlist; empty inherits the environment's. */
-  autoApprovedModels?: Record<string, string[]> | null;
-  peerMailbox: boolean;
-  /** Ralph loop: a solo turn re-runs until its reply reports done. */
-  ralph?: boolean;
-  /** Seconds between workflow status reports while a turn runs; 0 is off. */
-  statusPeriodSeconds?: number;
-  /** Orchestrator team size; zero or absent means one lead. */
-  leads?: number;
-  /** Per-lead runtime overrides by lead index; an empty harness inherits the Orchestrator role. */
-  leadRuntimes?: LeadRuntimeView[];
-  /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
-  soloRuntime?: LeadRuntimeView;
-  /** Plan panel: planners that draft a plan and change nothing. One is a solo plan, several a multi-model plan. Absent means not a plan thread. */
-  planRuntimes?: LeadRuntimeView[];
-  /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
-  designRuntime?: LeadRuntimeView;
-  /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
-  interview?: boolean;
-  /** The pull or merge request a review opened on; absent for the project's own branch. */
-  reviewUrl?: string;
-  /** The fixes a review handed off, oldest first: which findings went to which thread. */
-  reviewFixes?: ReviewFixLink[] | null;
-  /** The first review of a multi-request batch; absent for a single review. */
-  reviewBatch?: string;
-  /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
-  reviewAgents?: number;
-  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
-  pipelineFrom?: string;
-  messages: Message[] | null;
-  mailbox: MailboxMessage[] | null;
-  agents: Record<string, Agent> | null;
-  agentOrder: string[] | null;
-  usage: Record<string, UsageEntry> | null;
-  steps: Record<string, UsageStep[]> | null;
-  turn: number;
-  turns: TurnUsage[] | null;
-  shared: Record<string, string> | null;
-  /** Who last wrote each shared key; empty means the orchestrator. Absent on older daemons. */
-  sharedAuthors?: Record<string, string> | null;
-  sharedOrder?: string[] | null;
-  reviewComments: ReviewComment[] | null;
-  /** Reviewer threads on diff lines. Absent on daemons that predate them. */
-  reviewThreads?: ReviewThread[] | null;
-  /** Who started this thread; absent on daemons that predate it means user. */
-  owner?: "user" | "orchestrator";
-  /** A General thread: no project, no worktree. Absent means it has a project. */
-  general?: boolean;
-  /** Agent questions for the human, oldest first. Pending ones await an answer. */
-  questions?: AgentQuestion[] | null;
-  /** The agreed task list, in the order the leads added it. */
-  tasks?: TaskItem[] | null;
-};
-/** Where a review hands a fix: a subthread on its checkout, a thread of its own, or back to the build. */
-export type ReviewFixKind = "subthread" | "thread" | "build";
-export type ReviewFindingRef = { key: string; title: string };
-/** One fix a review handed off, recorded by the daemon on the review thread. */
-export type ReviewFixLink = { threadId: string; kind: ReviewFixKind; findings: ReviewFindingRef[] };
-
-export type ThreadSummary = {
-  id: string;
-  title: string;
-  projectId?: string;
-  /** A General thread: no project, no worktree. Absent means it has a project. */
-  general?: boolean;
-  /** The first human message, truncated by the daemon for list search. */
-  firstPrompt?: string;
-  /** Set on a subthread: the thread that started it. */
-  parentThreadId?: string;
-  /** The previous pipeline stage: the plan a build implements, the build a review reads. */
-  pipelineFrom?: string;
-  /** This thread's pipeline stage, derived from its mode. Absent on older daemons. */
-  mode?: "design" | "plan" | "implement" | "review";
-  /** Who started this thread; absent (older threads) means user. */
-  owner?: "user" | "orchestrator";
-  updatedAt?: string;
-  messages: number;
-  agents: number;
-  /** The only agent's harness on a solo thread; drives the row's tint. */
-  harness?: string;
-  autoMode: boolean;
-  /** Filed by the user; shown in the board's Archived column. */
-  archived?: boolean;
-  runningAgents?: number;
-  staleAfterSeconds?: number;
-  stale?: boolean;
-  /** When the user last opened the thread; absent means never. */
-  lastSeenAt?: string;
-  /** A finished turn ended after the last view (derived by the daemon). */
-  unseen?: boolean;
-  /** Agent questions still waiting on the human. */
-  pendingQuestions?: number;
-  /** The thread's own worktree; its branch is what a PR is opened from. */
-  worktree?: { path: string; branch: string; base: string } | null;
-  /** The pull or merge request a review opened on. */
-  reviewUrl?: string;
-  /** The first review of a multi-request batch; the strip lists its members. */
-  reviewBatch?: string;
-  /** A draft has not had its first turn yet. */
-  draft?: boolean;
-  /** The GitLab issue the thread was started from, if any. */
-  issue?: { provider: string; iid: number; title: string; url: string } | null;
-  /** Solo override: one agent on one harness, no orchestrator team. Absent means orchestrator mode. */
-  soloRuntime?: LeadRuntimeView;
-  /** Plan panel; absent means not a plan thread. */
-  planRuntimes?: LeadRuntimeView[];
-  /** Design mode runtime; absent means not a design thread. */
-  designRuntime?: LeadRuntimeView;
-  /** Set while the thread is scheduled: it starts once these threads finish. */
-  waiting?: { dependsOn: string[]; prompt: string };
-  /** Thread ids whose completion has triggered relaunches of this one. */
-  triggeredFrom?: string[];
-  /** The thread that relaunched this one, when another thread controls it. */
-  controlledBy?: string;
-  /** The reviews that handed this thread findings to fix, with those findings. */
-  fixOf?: { reviewId: string; findings: ReviewFindingRef[] }[];
-};
-
-export type Project = { id: string; name: string; path: string; threads: number };
-
-/** The top-level pages shown when no project is open. */
-type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
-const HOME_LABEL: Record<HomePage, string> = {
-  home: "Home",
-  projects: "Projects",
-  threads: "All threads",
-  inherited: "Inherited context",
-  orchestrator: "Orchestrator",
-  worktrees: "Worktrees",
-  deliverables: "Deliverables",
-  stats: "Stats",
-  knowledge: "Knowledge",
-};
-
-type DiffLine = { old?: number; new?: number; kind: string; text: string };
-type DiffFile = {
-  path: string;
-  oldPath?: string;
-  additions: number;
-  deletions: number;
-  lines: DiffLine[] | null;
-};
-type Diff = { files: DiffFile[] | null; raw: string; empty: boolean };
-export type HarnessInfo = {
-  all: string[];
-  available: string[];
-  enabled: string[] | null;
-  models: Record<string, string[]> | null;
-};
-export type RoleConfigView = {
-  id: string;
-  name: string;
-  harness: string;
-  model: string;
-  variant: string;
-  builtin: boolean;
-  enabled: boolean;
-  required: boolean;
-  experimental: boolean;
-};
-export type AutopilotModelView = { harness: string; model?: string; note?: string };
-export type AutopilotServeStatus = {
-  state: "stopped" | "starting" | "running" | "failed";
-  error?: string;
-};
-/** The experimental Autopilot's setup. */
-export type AutopilotView = {
-  mode: "off" | "shadow" | "on";
-  /** The daemon runs the decision model itself as a llama-server child. */
-  serve: boolean;
-  endpoint: string;
-  decisionModel: string;
-  rules: string;
-  models: AutopilotModelView[];
-};
-export type SettingsView = {
-  /** Absent on a daemon that predates Autopilot. */
-  autopilot?: AutopilotView;
-  /** Where the daemon-run decision model is. Absent on a daemon that predates serving. */
-  autopilotServe?: AutopilotServeStatus;
-  workdir: string;
-  autoMode: boolean;
-  /** Every harness key, each with its sorted approved model list. Saved per harness. */
-  approvedByHarness?: Record<string, string[]>;
-  /** Union across harnesses, kept for older readers. Do not send it back. */
-  approvedModels: string[] | null;
-  experimentalRoles: boolean;
-  /** Experimental: agents may answer with ```fluid HTML pages rendered in the thread. */
-  fluidUI?: boolean;
-  roles: RoleConfigView[];
-  /** Master orchestrator override; empty fields inherit the Orchestrator role. */
-  lead?: LeadRuntimeView;
-  configPath: string;
-  staleAfterMinutes?: number;
-  /** The user's standing rules for review mode, sent to every reviewer pass. */
-  reviewRules?: string;
-};
-export type DependencyStatus = "ok" | "outdated" | "missing";
-export type DependencyView = {
-  name: string;
-  installed: boolean;
-  version?: string;
-  minVersion: string;
-  status: DependencyStatus;
-};
-
-/** Aside panel tabs: agents + usage are pinned; the rest are addable.
- * (The team graph, the file editor, and the shared context live as center tabs
- * beside Chat and Review. See `tab`.) */
-const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
-/** Environment-level pages, left of the open projects in the tab strip. */
-const ENV_PAGES: { page: HomePage; label: string; title: string; icon: ReactNode }[] = [
-  {
-    page: "home",
-    label: "Home",
-    title: "What needs you, what is running, and where to pick up",
-    icon: (
-      <>
-        <path d="M3 10.5 12 3l9 7.5" />
-        <path d="M5 9.5V21h14V9.5" />
-        <path d="M10 21v-6h4v6" />
-      </>
-    ),
-  },
-  {
-    page: "projects",
-    label: "Projects",
-    title: "All projects",
-    icon: (
-      <>
-        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-      </>
-    ),
-  },
-  {
-    page: "threads",
-    label: "Threads",
-    title: `Every project's threads in one list (${ALT}Tab)`,
-    icon: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
-  },
-  {
-    page: "inherited",
-    label: "Inherited",
-    title: "Context every agent inherits, and suggested harness improvements",
-    icon: (
-      <>
-        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-      </>
-    ),
-  },
-  {
-    page: "orchestrator",
-    label: "Orchestrator",
-    title: "Master orchestrator: work across projects",
-    icon: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
-  },
-  {
-    page: "worktrees",
-    label: "Worktrees",
-    title: "Every project's worktrees",
-    icon: (
-      <>
-        <line x1="6" y1="3" x2="6" y2="15" />
-        <circle cx="18" cy="6" r="3" />
-        <circle cx="6" cy="18" r="3" />
-        <path d="M18 9a9 9 0 0 1-9 9" />
-      </>
-    ),
-  },
-  {
-    page: "deliverables",
-    label: "Deliverables",
-    title: "Each thread's turn output as markdown, with a link back to the thread",
-    icon: (
-      <>
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <path d="M14 2v6h6M8 13h8M8 17h5" />
-      </>
-    ),
-  },
-  {
-    page: "stats",
-    label: "Stats",
-    title: "Harness stats across all projects",
-    icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
-  },
-  {
-    page: "knowledge",
-    label: "Knowledge",
-    title: "Knowledge graph: what every project's threads found",
-    icon: (
-      <>
-        <circle cx="6" cy="6" r="2.5" />
-        <circle cx="18" cy="8" r="2.5" />
-        <circle cx="10" cy="18" r="2.5" />
-        <path d="M8.3 7l7.4 1M7 8.3l2.2 7.4M16.5 10l-4.8 6" />
-      </>
-    ),
-  },
-];
-
-/** How the project's threads are laid out: the card list or the status board. */
-type ThreadView = "list" | "board";
-/** A modal sheet over a dimmed overlay: role, modal, name, and focus held inside. */
-function ModalSheet({
-  label,
-  onDismiss,
-  children,
-}: {
-  label: string;
-  onDismiss: () => void;
-  children: ReactNode;
-}) {
-  const box = useDialogFocus<HTMLDivElement>();
-  return (
-    <div className="overlay" onClick={onDismiss}>
-      <div
-        ref={box}
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function loadThreadView(): ThreadView {
-  if (getPref("at.threadView") === "board") return "board";
-  return "list";
-}
-
-/** When the daily worktree scan last completed, or 0 when it never has. */
-function loadWorktreeScanAt(): number {
-  try {
-    const at = Number(window.localStorage.getItem(WORKTREE_SCAN_KEY));
-    return Number.isFinite(at) && at > 0 ? at : 0;
-  } catch {
-    /* private mode: scan once per launch */
-  }
-  return 0;
-}
-
-function saveWorktreeScanAt(at: number) {
-  try {
-    window.localStorage.setItem(WORKTREE_SCAN_KEY, String(at));
-  } catch {
-    /* private mode: the next launch scans again */
-  }
-}
-
-/** How often the board re-reads PR state while it is open. */
-const THREAD_PR_POLL_MS = 20_000;
-/** The Worktrees page leans on PR state for its merged highlights, so it checks
- * sooner and more often than the board. pr.states is a cache peek; the forge
- * refresh keeps its own TTL, so polling does not add CLI calls. */
-const WORKTREE_PR_POLL_MS = 10_000;
-const WORKTREE_PR_WARM_MS = 3_000;
-/** Worktree lists run git in every checkout, so the global page loads a few
- * projects at a time instead of forking every project's git at once. */
-const WORKTREE_PROJECT_BATCH = 3;
-/** The daily prune scan runs in the background, once per day per client. It
- * looks at every project's checkouts, waits for pr.states to answer (the first
- * peek starts the forge fetch), then asks before removing anything. */
-const WORKTREE_SCAN_MS = 24 * 60 * 60_000;
-const WORKTREE_SCAN_CHECK_MS = 15 * 60_000;
-const WORKTREE_SCAN_RETRY_MS = 4_000;
-const WORKTREE_SCAN_TIMEOUT_MS = 90_000;
-const WORKTREE_SCAN_START_DELAY_MS = 2_500;
-const WORKTREE_SCAN_KEY = "at.worktreeScan";
-/** After a detached send, how long to wait for the turn to appear before
- * treating a busy flag with no visible turn as stale (the start failed before
- * any agent existed). */
-const DETACHED_START_GRACE_MS = 60_000;
-/** Playful verbs for the setup view's Start button. */
-const START_VERBS = [
-  "Brewing",
-  "Noodling",
-  "Wrangling",
-  "Tinkering",
-  "Conjuring",
-  "Herding",
-  "Scheming",
-  "Juggling",
-  "Puzzling",
-  "Dreaming",
-];
-
-/** How long a visible diff waits after a finished tool call before it re-reads the working tree. */
-const DIFF_LIVE_MS = 1500;
-
-/** The activity log box is shown unless the viewer collapsed it; the choice persists. */
-function loadLogsOpen(): boolean {
-  return getPref("at.logsOpen") !== "false";
-}
-
-function sameThreadState(a: BoardThreadState, b: BoardThreadState): boolean {
-  if (a.dirty !== b.dirty || a.prKnown !== b.prKnown) return false;
-  const p = a.pr;
-  const q = b.pr;
-  if (!p || !q) return p === q;
-  return p.number === q.number && p.url === q.url && p.state === q.state && p.draft === q.draft && p.reviewDecision === q.reviewDecision;
-}
-
-/** Keeps the entries that did not change, so memoized board cards keep their props. */
-function mergeThreadStates(
-  prev: Record<string, BoardThreadState>,
-  next: Record<string, BoardThreadState>,
-): Record<string, BoardThreadState> {
-  const ids = Object.keys(next);
-  let changed = ids.length !== Object.keys(prev).length;
-  const out: Record<string, BoardThreadState> = {};
-  for (const id of ids) {
-    const old = prev[id];
-    const cur = next[id];
-    if (old && sameThreadState(old, cur)) {
-      out[id] = old;
-    } else {
-      out[id] = cur;
-      changed = true;
-    }
-  }
-  return changed ? out : prev;
-}
-
-/** Structural equality for wire JSON: walks both values and stops at the first difference, allocating nothing. */
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  const ra = a as Record<string, unknown>;
-  const rb = b as Record<string, unknown>;
-  const keys = Object.keys(ra);
-  if (keys.length !== Object.keys(rb).length) return false;
-  for (const k of keys) {
-    if (!Object.prototype.hasOwnProperty.call(rb, k) || !sameValue(ra[k], rb[k])) return false;
-  }
-  return true;
-}
-
-/** Returns `prev` when `next` holds the same data, so state setters keep the old reference and skip the re-render. */
-function keepSame<T>(prev: T, next: T): T {
-  return sameValue(prev, next) ? prev : next;
-}
-
-/** Projects opened as tabs, remembered across restarts. */
-function loadOpenProjects(): string[] {
-  try {
-    const raw = getPref("at.openProjects");
-    if (raw) {
-      const ids = JSON.parse(raw) as unknown;
-      if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === "string");
-    }
-  } catch {
-    /* corrupt: start with no tabs */
-  }
-  return [];
-}
-
-function loadAsideTabs(): AsideTabId[] {
-  try {
-    const raw = getPref("at.asideTabs");
-    if (raw) {
-      const ids = (JSON.parse(raw) as string[]).filter((id): id is AsideTabId => id in ASIDE_META);
-      for (const p of ASIDE_PINNED) if (!ids.includes(p)) ids.unshift(p);
-      if (ids.length > 0) return ids;
-    }
-  } catch {
-    /* corrupt: fall through to defaults */
-  }
-  return [...ASIDE_PINNED];
-}
-
-type PanelLayout = {
-  sidebarW: number;
-  sidebarOpen: boolean;
-};
-
-/** Panel sizes and collapsed state persist per viewer; a corrupt entry falls back. */
-function loadLayout(): PanelLayout {
-  const { sidebar } = PANEL_BOUNDS;
-  const fallback: PanelLayout = {
-    sidebarW: sidebar.def,
-    sidebarOpen: true,
-  };
-  try {
-    const raw = getPref("at.layout");
-    if (!raw) return fallback;
-    const v = JSON.parse(raw) as Partial<PanelLayout>;
-    const width = (n: unknown, b: { min: number; max: number; def: number }) =>
-      typeof n === "number" && Number.isFinite(n) ? clampWidth(n, b.min, b.max) : b.def;
-    return {
-      sidebarW: width(v.sidebarW, sidebar),
-      sidebarOpen: v.sidebarOpen !== false,
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-// Release notes for the build that an update just installed. The daemon hands
-// them out once, on the first start of that version.
-interface ReleaseNotes {
-  version: string;
-  body: string;
-}
-
-/** Tab strips stay divs so they can hold a close control, which a button may
- * not. They get the keyboard behavior a button would otherwise provide. */
-function tabProps(selected: boolean, onSelect: () => void) {
-  return {
-    role: "tab" as const,
-    "aria-selected": selected,
-    tabIndex: 0,
-    onClick: onSelect,
-    onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onSelect();
-      }
-    },
-  };
-}
-
-/** UI state that belongs to one thread. A thread with no value of its own reads
- * the global default; writing sets only that thread's value. Writing while no
- * thread is selected changes the default. `storageKey` keeps the default across
- * launches; a thread's own values live for the session. */
-function useThreadScoped<T>(threadId: string | null, initial: T | (() => T), storageKey?: string) {
-  const [fallback, setFallback] = useState<T>(() => {
-    if (storageKey) {
-      try {
-        const raw = getPref(storageKey);
-        if (raw !== null) return JSON.parse(raw) as T;
-      } catch {
-        /* corrupt: use the built-in default */
-      }
-    }
-    return typeof initial === "function" ? (initial as () => T)() : initial;
-  });
-  const [byThread, setByThread] = useState<Record<string, T>>({});
-  const threadRef = useRef(threadId);
-  threadRef.current = threadId;
-  const fallbackRef = useRef(fallback);
-  fallbackRef.current = fallback;
-  useEffect(() => {
-    if (!storageKey) return;
-    setPref(storageKey, JSON.stringify(fallback));
-  }, [fallback, storageKey]);
-  const value = threadId !== null && threadId in byThread ? byThread[threadId] : fallback;
-  const set = useCallback((next: T | ((prev: T) => T)) => {
-    const id = threadRef.current;
-    const apply = (prev: T) => (typeof next === "function" ? (next as (p: T) => T)(prev) : next);
-    if (id === null) setFallback((prev) => apply(prev));
-    else setByThread((prev) => ({ ...prev, [id]: apply(id in prev ? prev[id] : fallbackRef.current) }));
-  }, []);
-  return [value, set, setFallback] as const;
-}
-
-// The jump-to-top pill appears once the stream is scrolled this far down.
-const TOP_SHOW = 240;
+import { ModalSheet } from "./components/ModalSheet";
+import { ENV_PAGES } from "./components/EnvPages";
+import {
+  ASIDE_PINNED,
+  loadAsideTabs,
+  loadLayout,
+  loadLogsOpen,
+  loadOpenProjects,
+  loadThreadView,
+  loadWorktreeScanAt,
+  type PanelLayout,
+} from "./lib/persisted";
+import {
+  DETACHED_START_GRACE_MS,
+  DIFF_LIVE_MS,
+  START_VERBS,
+  THREAD_PR_POLL_MS,
+  TOP_SHOW,
+  WORKTREE_PR_POLL_MS,
+  WORKTREE_PR_WARM_MS,
+  WORKTREE_SCAN_CHECK_MS,
+  WORKTREE_SCAN_MS,
+  WORKTREE_SCAN_START_DELAY_MS,
+} from "./lib/appConstants";
+import { keepSame, mergeThreadStates } from "./lib/merge";
+import { tabProps } from "./lib/tabProps";
+import { useThreadScoped } from "./lib/useThreadScoped";
+import {
+  HOME_LABEL,
+  type Agent,
+  type Diff,
+  type HarnessInfo,
+  type HomePage,
+  type LogEntry,
+  type MainTab,
+  type Project,
+  type ReleaseNotes,
+  type Role,
+  type SettingsView,
+  type ThreadState,
+  type ThreadSummary,
+  type ThreadView,
+  type LeadRuntimeView,
+  type RoleConfigView,
+} from "./lib/appTypes";
 
 export default function App() {
   const [status, setStatus] = useState<"connecting" | "online" | "reconnecting" | "offline">("connecting");
@@ -986,9 +391,7 @@ export default function App() {
   };
 
   // "panel" shows the detail panel picked in the tab strip (asideActive).
-  const [tab, setTab, setTabDefault] = useThreadScoped<
-    "chat" | "design" | "review" | "files" | "context" | "graph" | "board" | "doc" | "p2p" | "panel"
-  >(activeId, "chat", "at.tab");
+  const [tab, setTab, setTabDefault] = useThreadScoped<MainTab>(activeId, "chat", "at.tab");
   // Minimal mode leaves out every module the user has not turned on. A hidden
   // tab still shows while it is the active one, and the panel tabs while a panel is open.
   const minimal = useMinimal();
@@ -1000,51 +403,10 @@ export default function App() {
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
-  /** The documents open in the reader, which panes show them, and whether it is split. */
-  const [docs, setDocs] = useThreadScoped<DocReaderState>(activeId, EMPTY_DOC_STATE);
-  /** Fetched text per thread, then per document; a missing entry is unloaded. */
-  const [docEntries, setDocEntries] = useState<Record<string, Record<string, DocReaderEntry>>>({});
-  // The fetch guard reads the loaded documents synchronously, off render.
-  const docEntriesRef = useRef(docEntries);
-  docEntriesRef.current = docEntries;
-  /** Which pane a tab click or a chat link targets; the last pane clicked. */
-  const [docPane, setDocPane] = useState<DocPane>(0);
-  // Every path link in the app opens through one context value, so it must not
-  // change when pane focus does: the links would all re-render for a click that
-  // only moves the caret between panes.
-  const docPaneRef = useRef(docPane);
-  docPaneRef.current = docPane;
-  /** Bumped per document per request, so only the newest read of a path lands. */
-  const docReqRef = useRef<Record<string, number>>({});
-  // The streamed event handler runs from its first render's closure; this ref
-  // lets it see the reader as it is now.
-  const docsRef = useRef(docs);
-  docsRef.current = docs;
-  // Documents the user closed by hand: an agent editing one again does not
-  // reopen it, so closing keeps it closed. A turn boundary clears this.
-  const dismissedDocsRef = useRef<Set<string>>(new Set());
-  /** Set after the auto-open callback exists; the event handler calls through it. */
-  const autoOpenRef = useRef<(rawPath: string) => void>(() => {});
-
   // Pull requests the active thread opened; tagged with its thread so a late reply never shows elsewhere.
   const [prState, setPRState] = useState<PRListing | null>(null);
   const [prLoading, setPRLoading] = useState(false);
   const [prError, setPRError] = useState<string | null>(null);
-  // Worktrees: per project, live git facts from worktree.list. They own the
-  // global Worktrees page; loaded on demand and after each action, never on a
-  // timer, because every refresh runs git in each worktree.
-  const [worktrees, setWorktrees] = useState<Record<string, WorktreeInfo[] | undefined>>({});
-  const [worktreesLoading, setWorktreesLoading] = useState(false);
-  const [worktreesError, setWorktreesError] = useState<string | null>(null);
-  // The daily scan's answer, shown as a prompt rather than removed silently.
-  const [prunePrompt, setPrunePrompt] = useState<{
-    candidates: WorktreeRow[];
-    dirtyCount: number;
-  } | null>(null);
-  const scanningWorktrees = useRef(false);
-  // Checkouts a background prune is removing now, so a second click does not
-  // aim at paths already on their way out.
-  const pruningPaths = useRef(new Set<string>());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Appearance is shared by every client of this daemon through the prefs
@@ -1089,6 +451,17 @@ export default function App() {
   const [openProjectIds, setOpenProjectIds] = useState<string[]>(loadOpenProjects);
   // Which top-level page shows when no project is open.
   const [homePage, setHomePage] = useState<HomePage>("home");
+  // The open thread was reached from All threads, so it opens inside that view:
+  // the Threads tab stays lit and the sidebar lists every project's threads.
+  // Any other way of changing project or page clears it.
+  const [fromAllThreads, setFromAllThreads] = useState(false);
+  // All threads opens on its project step instead of its tips when the user got
+  // there with "+ New thread" from an open thread.
+  const [threadsStartNew, setThreadsStartNew] = useState(false);
+  // Turning the experimental setting off while its page is open falls back to Home.
+  useEffect(() => {
+    if (settings && !settings.workflows && homePage === "workflows") setHomePage("home");
+  }, [settings, homePage]);
   const lastThreadByProject = useRef<Record<string, string | null>>({});
 
   // Thread context-menu flow: the menu itself, plus the three dialogs it can
@@ -1194,6 +567,34 @@ export default function App() {
     [streamRef],
   );
 
+  // The reader's state and handlers live in state/useDocReader. Called here, after the
+  // scroll effects and before the first handler that reads it, so its effects keep their
+  // place among App's effects.
+  const {
+    docs,
+    docEntries,
+    docPane,
+    setDocPane,
+    openDoc,
+    openChatDoc,
+    reloadDoc,
+    closeDoc,
+    splitDoc,
+    collapseDoc,
+    autoOpenRef,
+  } = useDocReader({
+    activeId,
+    tab,
+    setTab,
+    status,
+    turn: thread?.turn,
+    threads,
+    projects,
+    projectId,
+    rpcRef,
+    activeIdRef,
+  });
+
   const refresh = useCallback(async (id: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
@@ -1273,6 +674,128 @@ export default function App() {
     setTab("chat");
   });
   const openReview = useLatestCallback(() => setTab("review"));
+
+  // Rewind: one checkpoint list per thread (the list is stale for any other
+  // thread), the open rewind choice and changes sheet, the notice a finished
+  // rewind leaves on its thread, the threads with a rewind in flight, and the
+  // prompt a rewind removed (its edits stay in the live log until the next turn).
+  const [checkpoints, setCheckpoints] = useState<{ threadId: string; list: Checkpoint[] } | null>(null);
+  const [rewindAsk, setRewindAsk] = useState<{ threadId: string; messageId: string } | null>(null);
+  const [changesOpen, setChangesOpen] = useState<{ threadId: string; checkpointId: string } | null>(null);
+  const [rewindNote, setRewindNote] = useState<{ threadId: string; text: string } | null>(null);
+  const [rewinding, setRewinding] = useState<Record<string, true>>({});
+  const [rewindCut, setRewindCut] = useState<{ threadId: string; at: string } | null>(null);
+  const loadCheckpoints = useCallback(async (id: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc) return;
+    try {
+      const list = await rpc.call<Checkpoint[]>("thread.checkpoints", { threadId: id });
+      // A list that lands after the user left its thread is dropped.
+      if (activeIdRef.current === id) setCheckpoints({ threadId: id, list });
+    } catch {
+      // A background read, not a user action: no thread error, since nothing
+      // would clear it. The next thread switch, turn end or reconnect reads again.
+    }
+  }, []);
+  // Rewinds the thread to before a turn's prompt. The prompt and its images go
+  // into that thread's composer draft, ahead of anything already typed. The
+  // thread refuses send and further rewinds until this resolves.
+  const rewindTo = useLatestCallback(async (messageId: string, restoreFiles: boolean) => {
+    const rpc = rpcRef.current;
+    const id = activeIdRef.current;
+    if (!rpc || !id) return;
+    // Captured before the call: the user may switch threads while it runs, and
+    // the prompt still belongs in this thread's draft.
+    const key = draftKeyRef.current;
+    const at = thread?.messages?.find((m) => m.id === messageId)?.at;
+    setError(null, id);
+    setRewinding((prev) => ({ ...prev, [id]: true }));
+    try {
+      let res: RewindResult;
+      try {
+        res = await rpc.call<RewindResult>("thread.rewind", { threadId: id, toMessageId: messageId, restoreFiles });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e), id);
+        return;
+      }
+      if (at) setRewindCut({ threadId: id, at });
+      setRewindNote({ threadId: id, text: rewindNotice(res) });
+      const text = res.prompt?.text ?? "";
+      const images = res.prompt?.images ?? [];
+      if (text) setDrafts((prev) => ({ ...prev, [key]: mergeRestoredText(text, prev[key] ?? "") }));
+      if (activeIdRef.current === id) {
+        // Rewinding the first turn empties the thread; without this its setup
+        // view would hide the composer that now holds the prompt.
+        setSetupReadyId(id);
+        if (text) {
+          pendingCaret.current = text.length;
+          taRef.current?.focus();
+        }
+      }
+      if (images.length > 0 && conn) {
+        try {
+          const restored: DraftImage[] = await Promise.all(
+            images.map(async (ref) => {
+              const file = await fetchImageBlob(conn.httpUrl, conn.token, id, ref.id);
+              return {
+                localId: nextImageId(),
+                name: ref.name ?? "image",
+                file,
+                previewUrl: URL.createObjectURL(file),
+                uploading: false,
+                ref,
+              };
+            }),
+          );
+          const typed = composerStore.get().draftImages[key] ?? [];
+          const { kept, dropped } = mergeRestoredImages(restored, typed, MAX_TURN_IMAGES);
+          for (const img of dropped) URL.revokeObjectURL(img.previewUrl);
+          setDraftImages((prev) => ({ ...prev, [key]: kept }));
+        } catch (e) {
+          setError(`Could not restore the images: ${e instanceof Error ? e.message : String(e)}`, id);
+        }
+      }
+      try {
+        await Promise.all([refresh(id), loadCheckpoints(id)]);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e), id);
+      }
+      // The open Diff or Review panel still shows the files as they were.
+      if (restoreFiles && activeIdRef.current === id && diffVisibleRef.current) void loadDiff(id);
+    } finally {
+      setRewinding((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+  });
+  const askRewind = useLatestCallback((messageId: string) => {
+    const id = activeIdRef.current;
+    if (id) setRewindAsk({ threadId: id, messageId });
+  });
+  const openChanges = useLatestCallback((checkpointId: string) => {
+    const id = activeIdRef.current;
+    if (id) setChangesOpen({ threadId: id, checkpointId });
+  });
+  // Stable so the open sheets (memo) do not re-render on each stream event.
+  const cancelRewind = useCallback(() => setRewindAsk(null), []);
+  const closeChanges = useCallback(() => setChangesOpen(null), []);
+  const confirmRewind = useLatestCallback((restoreFiles: boolean) => {
+    if (!rewindAsk) return;
+    const { messageId } = rewindAsk;
+    setRewindAsk(null);
+    void rewindTo(messageId, restoreFiles);
+  });
+  // A diff read for a thread the user has since left resolves to null, so it
+  // never reaches another thread's sheet.
+  const loadTurnDiff = useCallback(async (threadId: string, checkpointId: string): Promise<DiffLike | null> => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected to the daemon.");
+    const diff = await rpc.call<DiffLike>("thread.checkpoint.diff", { threadId, checkpointId });
+    return activeIdRef.current === threadId ? diff : null;
+  }, []);
+
   const messageActions = useMemo<MessageActions>(
     () => ({
       copyText: (text) => writeClipboard(text),
@@ -1280,8 +803,10 @@ export default function App() {
       scrollToMessage,
       editPrompt,
       openReview,
+      askRewind,
+      openChanges,
     }),
-    [forkFromMessage, scrollToMessage, editPrompt, openReview],
+    [forkFromMessage, scrollToMessage, editPrompt, openReview, askRewind, openChanges],
   );
 
   // Flat DOM position and total of the rendered messages, so each row knows
@@ -1352,172 +877,6 @@ export default function App() {
     },
     [loadPR],
   );
-
-  /**
-   * loadDoc fetches one open document. A slow read of a path that was reloaded
-   * or renamed since must not overwrite the newer text, so each path counts
-   * its own requests. An already-loaded document is not refetched unless asked.
-   */
-  const loadDoc = useCallback(
-    async (id: string | null, path: string, force = false) => {
-      const rpc = rpcRef.current;
-      if (!rpc || !id) return;
-      if (!force && docEntriesRef.current[id]?.[path]?.doc) return;
-      const key = `${id}\u0000${path}`;
-      const req = (docReqRef.current[key] = (docReqRef.current[key] ?? 0) + 1);
-      const current = () => activeIdRef.current === id && docReqRef.current[key] === req;
-      setDocEntries((prev) => ({
-        ...prev,
-        [id]: { ...prev[id], [path]: { doc: prev[id]?.[path]?.doc ?? null, loading: true, error: null } },
-      }));
-      try {
-        const d = await rpc.call<MarkdownDocLike>("markdown.read", { threadId: id, path });
-        if (!current()) return;
-        const canonical = normalizeDocPath(d.path);
-        setDocEntries((prev) => {
-          const thread = { ...prev[id] };
-          const entry: DocReaderEntry = { doc: d, loading: false, error: null };
-          if (canonical !== path) delete thread[path];
-          thread[canonical] = entry;
-          return { ...prev, [id]: thread };
-        });
-        if (canonical !== path) {
-          // A click like `../docs/plan.md` resolves through the daemon to the
-          // project-relative path; retitle the tab so both spellings do not
-          // become two.
-          setDocs((prev) => renameDocument(prev, path, canonical));
-        }
-      } catch (e) {
-        if (current()) {
-          setDocEntries((prev) => ({
-            ...prev,
-            [id]: {
-              ...prev[id],
-              // A failed reload keeps the text already on screen; the reader
-              // shows the error over it rather than blanking the page.
-              [path]: {
-                doc: prev[id]?.[path]?.doc ?? null,
-                loading: false,
-                error: e instanceof Error ? e.message : String(e),
-              },
-            },
-          }));
-        }
-      }
-    },
-    [setDocs],
-  );
-
-  /** openDoc shows a document in `pane` (the focused pane by default) and reads it. */
-  const openDoc = useCallback(
-    (path: string, pane: DocPane = docPaneRef.current) => {
-      const canonical = normalizeDocPath(path);
-      if (canonical === "") return;
-      // A lone pane has no second place to put a document, even if the last
-      // thread left the focus there.
-      const target = pane === 1 && !docsRef.current.split ? 0 : pane;
-      setDocs((prev) => openDocument(prev, canonical, target));
-      setDocPane(target);
-      setTab("doc");
-      loadDoc(activeIdRef.current, canonical).catch(() => undefined);
-    },
-    [loadDoc, setDocs, setTab],
-  );
-  const openChatDoc = useCallback(
-    (href: string) => openDoc(docPathFromHref(href)),
-    [openDoc],
-  );
-  const reloadDoc = useCallback(
-    (path: string) => loadDoc(activeIdRef.current, path, true).catch(() => undefined),
-    [loadDoc],
-  );
-  const closeDoc = useCallback(
-    (path: string) => {
-      const id = activeIdRef.current;
-      if (id) dismissedDocsRef.current.add(`${id}\u0000${path}`);
-      setDocs((prev) => closeDocument(prev, path));
-      if (!id) return;
-      setDocEntries((prev) => {
-        const thread = prev[id];
-        if (!thread || !(path in thread)) return prev;
-        const next = { ...thread };
-        delete next[path];
-        return { ...prev, [id]: next };
-      });
-    },
-    [setDocs],
-  );
-  const splitDoc = useCallback(() => {
-    setDocs((prev) => splitSecondPane(prev));
-    setDocPane(1);
-  }, [setDocs]);
-  const collapseDoc = useCallback(() => {
-    setDocs((prev) => collapseToSinglePane(prev));
-    setDocPane(0);
-  }, [setDocs]);
-
-  /**
-   * autoOpenDoc surfaces a markdown file an agent wrote. It opens in the main
-   * pane, which also pulls the reader to the front: markdown is the product's
-   * first language, so a produced document is meant to be read, not hunted for.
-   * A file the user closed by hand stays closed until the next turn.
-   */
-  const autoOpenDoc = useCallback(
-    (rawPath: string) => {
-      const threadId = activeIdRef.current;
-      if (!threadId) return;
-      const summary = threads.find((t) => t.id === threadId);
-      const path = readerPath(rawPath, {
-        worktree: summary?.worktree?.path,
-        project: projects.find((p) => p.id === (summary?.projectId ?? projectId))?.path,
-      });
-      if (!path || dismissedDocsRef.current.has(`${threadId}\u0000${path}`)) return;
-      if (hasDocument(docsRef.current, path)) {
-        // Already open: refresh it in place so the edit's result is what
-        // shows, wherever the reader is.
-        loadDoc(threadId, path, true).catch(() => undefined);
-        return;
-      }
-      setDocs((prev) => openDocument(prev, path, 0));
-      setDocPane(0);
-      setTab("doc");
-      loadDoc(threadId, path).catch(() => undefined);
-    },
-    [loadDoc, projects, projectId, setDocs, setTab, threads],
-  );
-  autoOpenRef.current = autoOpenDoc;
-
-  // A new turn re-arms the documents the user closed: an agent revising one
-  // in the new turn may surface it again.
-  useEffect(() => {
-    const id = activeIdRef.current;
-    if (!id) return;
-    const prefix = `${id}\u0000`;
-    for (const key of dismissedDocsRef.current) {
-      if (key.startsWith(prefix)) dismissedDocsRef.current.delete(key);
-    }
-  }, [thread?.turn, activeId]);
-
-  // The reader's panes load once the RPC is up. A document persisted as the
-  // open tab fetches after a reconnect; the rest are already in memory.
-  const docPaneEntries = docs.panes;
-  useEffect(() => {
-    if (tab !== "doc" || status !== "online") return;
-    for (const path of docPaneEntries) {
-      if (path) loadDoc(activeId, path).catch(() => undefined);
-    }
-  }, [tab, status, activeId, docPaneEntries, loadDoc]);
-
-  // Closing the last document leaves nothing for the Docs tab to show.
-  useEffect(() => {
-    if (tab === "doc" && docs.open.length === 0) setTab("chat");
-  }, [tab, docs.open.length, setTab]);
-
-  // Pane focus is a layout concern, not a per-thread one: a new thread starts
-  // on the main pane.
-  useEffect(() => {
-    setDocPane(0);
-  }, [activeId]);
 
   // Picks a panel in the tab strip and shows it in the center pane.
   const showPanel = useCallback((id: AsideTabId) => {
@@ -1610,11 +969,14 @@ export default function App() {
    * the project grid and the tab strip both go through here. */
   const openProject = (id: string) => {
     setOpenProjectIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setFromAllThreads(false);
     setProjectId(id);
     setActiveId(rememberedThread(id));
   };
 
   const showHome = (page: HomePage) => {
+    setFromAllThreads(false);
+    setThreadsStartNew(false);
     setProjectId(null);
     setActiveId(null);
     setHomePage(page);
@@ -1633,157 +995,28 @@ export default function App() {
     delete lastThreadByProject.current[id];
     setOpenProjectIds(next);
     if (projectId !== id) return;
+    setFromAllThreads(false);
     const fallback = next[index] ?? next[index - 1] ?? null;
     setProjectId(fallback);
     setActiveId(rememberedThread(fallback));
   };
 
-  // --- worktree panel actions --------------------------------------------
-
-  /** Loads the worktrees of the given projects. Each batch lands as it finishes,
-   * so the page fills in instead of waiting on every project; a failing project
-   * does not hide the others, and the first failure is reported once. It returns
-   * what it loaded so a caller (the daily scan) can act without waiting for
-   * React state to settle. */
-  const loadWorktrees = useCallback(async (ids: string[]) => {
-    const rpc = rpcRef.current;
-    const loaded: Record<string, WorktreeInfo[]> = {};
-    if (!rpc) return loaded;
-    setWorktreesLoading(true);
-    setWorktreesError(null);
-    let failure: string | null = null;
-    // Projects load in small batches: each list runs git in every one of its
-    // worktrees, and the environment-wide page can have many projects.
-    for (let i = 0; i < ids.length; i += WORKTREE_PROJECT_BATCH) {
-      const batch = ids.slice(i, i + WORKTREE_PROJECT_BATCH);
-      const results = await Promise.allSettled(
-        batch.map((id) => rpc.call<WorktreeInfo[]>("worktree.list", { projectId: id })),
-      );
-      results.forEach((r, j) => {
-        if (r.status === "fulfilled") loaded[batch[j]] = r.value;
-      });
-      setWorktrees((prev) => {
-        const next = { ...prev };
-        for (const [id, list] of Object.entries(loaded)) next[id] = list;
-        return next;
-      });
-      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed && !failure) {
-        failure = failed.reason instanceof Error ? failed.reason.message : String(failed.reason);
-      }
-    }
-    if (failure) setWorktreesError(failure);
-    setWorktreesLoading(false);
-    return loaded;
-  }, []);
-
-  /** Runs one worktree mutation, then reloads that project's list. A refused
-   * remove (dirty tree) shows the daemon's reason instead of failing silently. */
-  const worktreeAction = async (projectId: string, method: string, params: Record<string, unknown>) => {
-    const rpc = rpcRef.current;
-    if (!rpc) return;
-    let failure: string | null = null;
-    try {
-      await rpc.call(method, { projectId, ...params });
-    } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
-    }
-    await loadWorktrees([projectId]);
-    if (failure) setWorktreesError(failure);
-  };
-
-  /** Removes merged, clean checkouts in the background. The caller does not
-   * wait: removals run one at a time, then each affected project reloads once.
-   * A failure (usually a running turn in that checkout) lands on the worktrees
-   * error line. Dirty worktrees never reach here: they need the per-card discard
-   * confirmation, and the daemon refuses them unforced. */
-  const pruneMergedWorktrees = (targets: { projectId: string; path: string }[]) => {
-    const rpc = rpcRef.current;
-    const fresh = targets.filter((t) => !pruningPaths.current.has(t.path));
-    if (!rpc || fresh.length === 0) return;
-    for (const t of fresh) pruningPaths.current.add(t.path);
-    void (async () => {
-      let failure: string | null = null;
-      try {
-        for (const target of fresh) {
-          try {
-            await rpc.call("worktree.remove", { projectId: target.projectId, path: target.path, force: false });
-          } catch (e) {
-            if (!failure) failure = e instanceof Error ? e.message : String(e);
-          } finally {
-            pruningPaths.current.delete(target.path);
-          }
-        }
-        await loadWorktrees([...new Set(fresh.map((t) => t.projectId))]);
-        if (failure) setWorktreesError(failure);
-      } catch {
-        // loadWorktrees reports its own failures; the next refresh shows the state.
-      }
-    })();
-  };
-
-  /** The once-a-day background pass behind the prune prompt. It reads every
-   * project's worktrees, asks the daemon for each owner's cached PR state, and
-   * waits for the first forge answer so a cold cache does not look like "no
-   * PRs". Nothing is removed here: the prompt asks first. */
-  const scanWorktrees = useCallback(async () => {
-    const rpc = rpcRef.current;
-    if (!rpc || projects.length === 0 || scanningWorktrees.current) return;
-    scanningWorktrees.current = true;
-    try {
-      const loaded = await loadWorktrees(projects.map((p) => p.id));
-      if (Object.keys(loaded).length === 0) return;
-      const ids = [
-        ...new Set(
-          Object.values(loaded)
-            .flatMap((list) => list ?? [])
-            .flatMap((w) => w.threadIds),
-        ),
-      ];
-      let states: Record<string, BoardThreadState> = {};
-      let forgeAnswered = ids.length === 0;
-      if (ids.length > 0) {
-        const deadline = Date.now() + WORKTREE_SCAN_TIMEOUT_MS;
-        for (;;) {
-          states = await rpc.call<Record<string, BoardThreadState>>("pr.states", { threadIds: ids });
-          setThreadStates((prev) => mergeThreadStates(prev, states));
-          const waiting = ids.some((id) => states[id] && !states[id].prKnown);
-          if (!waiting) {
-            forgeAnswered = true;
-            break;
-          }
-          if (Date.now() >= deadline) break;
-          await new Promise((resolve) => window.setTimeout(resolve, WORKTREE_SCAN_RETRY_MS));
-        }
-      }
-      // A cold or slow forge is not "no merged PRs": leave the day unmarked so
-      // the next background check asks again.
-      if (!forgeAnswered) return;
-      const rows = worktreeRows(projects, loaded, states);
-      const candidates = pruneReady(rows);
-      const dirtyCount = rows.filter((r) => r.tone === "merged-dirty").length;
-      saveWorktreeScanAt(Date.now());
-      if (candidates.length > 0) {
-        setPrunePrompt({ candidates, dirtyCount });
-      }
-    } catch {
-      // A scan is opportunistic: the page still polls PRs while it is open, and
-      // the next daily check retries.
-    } finally {
-      scanningWorktrees.current = false;
-    }
-  }, [projects, loadWorktrees]);
-
-  const pruneFromPrompt = () => {
-    if (!prunePrompt) return;
-    pruneMergedWorktrees(
-      prunePrompt.candidates.map(({ project, worktree }) => ({
-        projectId: project.id,
-        path: worktree.path,
-      })),
-    );
-    setPrunePrompt(null);
-  };
+  // Worktree state and actions live in state/useWorktrees. The thread-state map is
+  // declared first because the scan writes PR snapshots into it.
+  const [threadStates, setThreadStates] = useState<Record<string, BoardThreadState>>({});
+  const {
+    worktrees,
+    worktreesLoading,
+    worktreesError,
+    prunePrompt,
+    setPrunePrompt,
+    scanningWorktrees,
+    loadWorktrees,
+    worktreeAction,
+    pruneMergedWorktrees,
+    pruneFromPrompt,
+    scanWorktrees,
+  } = useWorktrees({ rpcRef, projects, setThreadStates });
 
   const openWorktreeThread = (projectId: string, threadId: string) => {
     openProject(projectId);
@@ -1841,57 +1074,6 @@ export default function App() {
   // latest closure.
   scheduleBoardReloadRef.current = scheduleBoardReload;
 
-  /** Undo and redo for reversible changes. A step refreshes what it touched. */
-  const history = useHistory({
-    onError: (message) => setError(message),
-    onApplied: () => {
-      reloadThreads().catch(() => undefined);
-      if (activeIdRef.current) refresh(activeIdRef.current).catch(() => undefined);
-      // A harness switch can be undone from anywhere, so the sheet's list may be stale.
-      loadHarnesses().catch(() => undefined);
-    },
-  });
-  /** RPC for a history step. Reads the live connection, so a step after a
-   * reconnect talks to the new one. */
-  const callDaemon = (method: string, params: unknown): Promise<void> => {
-    const rpc = rpcRef.current;
-    if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
-    return rpc.call(method, params).then(() => undefined);
-  };
-  /** Adds a change made in the Overlay palette, a separate window, to this history. */
-  const recordChange = useLatestCallback((change: HistoryChange) => {
-    history.record({
-      label: change.label,
-      threadIds: [change.threadId],
-      undo: () => callDaemon(change.undo.method, change.undo.params),
-      redo: () => callDaemon(change.redo.method, change.redo.params),
-    });
-  });
-  useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
-    if (event.data) recordChange(event.data);
-  }), [recordChange]);
-  /** Records a change to one thread's setting: undo restores `before`, redo
-   * reapplies `after`, both through the same RPC. */
-  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
-    history.record({
-      label,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, ...before }),
-      redo: () => callDaemon(method, { threadId, ...after }),
-    });
-
-  /** The last value this window wrote for each thread setting. A quick repeat click
-   * reads it before the rendered thread catches up, so undo returns to the value
-   * the daemon actually had. The rendered value is the fallback. */
-  const settled = useRef(new Map<string, unknown>());
-  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
-    const key = `${threadId}\u0000${field}`;
-    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
-  };
-  const settle = (threadId: string, field: string, value: unknown) => {
-    settled.current.set(`${threadId}\u0000${field}`, value);
-  };
-
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
   };
@@ -1906,9 +1088,6 @@ export default function App() {
       return;
     }
     const renamed = renameTarget;
-    const from = renamed.title;
-    const renameTo = (name: string) => () => callDaemon("thread.rename", { threadId: renamed.id, title: name });
-    history.record({ label: "rename", threadIds: [renamed.id], undo: renameTo(from), redo: renameTo(title) });
     setRenameTarget(null);
     await reloadThreads();
     if (activeId === renamed.id) refresh(activeId).catch(() => undefined);
@@ -1920,35 +1099,16 @@ export default function App() {
   const cancelRename = useCallback(() => setRenameTarget(null), []);
 
   /** Archives or restores several threads in one go. A failure stops the batch
-   * and reports the first error; threads already changed stay changed and
-   * stay in the history, so undo reverts exactly what changed. */
+   * and reports the first error; threads already changed stay changed. */
   const setThreadsArchived = async (ids: string[], archived: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || ids.length === 0) return;
-    const wasArchived = new Map(ids.map((id) => [id, !!threads.find((t) => t.id === id)?.archived]));
-    const changed: string[] = [];
     try {
       for (const threadId of ids) {
         await rpc.call("thread.setArchived", { threadId, enabled: archived });
-        changed.push(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    }
-    if (changed.length > 0) {
-      const n = changed.length === 1 ? "thread" : `${changed.length} threads`;
-      history.record({
-        label: `${archived ? "archive" : "restore"} ${n}`,
-        threadIds: changed,
-        undo: async () => {
-          for (const threadId of changed) {
-            await callDaemon("thread.setArchived", { threadId, enabled: wasArchived.get(threadId) ?? false });
-          }
-        },
-        redo: async () => {
-          for (const threadId of changed) await callDaemon("thread.setArchived", { threadId, enabled: archived });
-        },
-      });
     }
     await reloadThreads();
   };
@@ -1962,7 +1122,6 @@ export default function App() {
       for (const threadId of ids) {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1984,7 +1143,6 @@ export default function App() {
       return;
     }
     const deleted = deleteTarget;
-    history.forget(deleted.id);
     setDeleteTarget(null);
     await reloadThreads();
     // Deleting the open thread closes back to the thread list.
@@ -2020,7 +1178,6 @@ export default function App() {
       try {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       } catch (e) {
         failures++;
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
@@ -2063,7 +1220,8 @@ export default function App() {
     };
   }, [infoTarget]);
 
-  const refreshModels = useCallback(async (harness: string) => {
+  /** Re-runs a harness's model discovery; resolves to why it failed, if it did. */
+  const discoverModels = useCallback(async (harness: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !harness) return;
     try {
@@ -2075,11 +1233,22 @@ export default function App() {
         ...prev,
         models: { ...(prev.models ?? {}), [res.harness]: res.models ?? [] },
       }));
-      setModelsNotice(res.error ? `Could not discover ${res.harness} models: ${res.error}` : null);
+      const failed = res.error ? `Could not discover ${res.harness} models: ${res.error}` : null;
+      setModelsNotice(failed);
+      return failed;
     } catch (e) {
-      setModelsNotice(e instanceof Error ? e.message : String(e));
+      const failed = e instanceof Error ? e.message : String(e);
+      setModelsNotice(failed);
+      return failed;
     }
   }, []);
+
+  const refreshModels = useCallback(
+    async (harness: string) => {
+      await discoverModels(harness);
+    },
+    [discoverModels],
+  );
 
   const addModel = useCallback(async (harness: string, model: string) => {
     const rpc = rpcRef.current;
@@ -2731,7 +1900,6 @@ export default function App() {
     setThreadViewState(view);
     setPref("at.threadView", view);
   };
-  const [threadStates, setThreadStates] = useState<Record<string, BoardThreadState>>({});
   // The Worktrees tab carries this count so a merged PR is visible without
   // opening the page. The daily scan fills the lists even when it is closed.
   const pruneReadyCount = useMemo(
@@ -2746,15 +1914,12 @@ export default function App() {
   // Description saves still in flight, by thread: a start waits for them so the
   // first prompt is built from the saved text.
   const describePending = useRef(new Map<string, Promise<unknown>>());
-  // The last description the daemon holds for each draft, so a save can record what it replaced.
-  const draftDescriptions = useRef(new Map<string, string>());
   const openDraftEditor = useCallback(
     async (id: string) => {
       const rpc = rpcRef.current;
       if (!rpc) return;
       try {
         const st = await rpc.call<{ description?: string }>("thread.get", { threadId: id });
-        draftDescriptions.current.set(id, st.description ?? "");
         setDraftEdit({ id, description: st.description ?? "" });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), null);
@@ -2797,18 +1962,6 @@ export default function App() {
     if (!rpc) return;
     const saved = rpc
       .call("thread.describe", { threadId: id, description })
-      .then(() => {
-        const prev = draftDescriptions.current.get(id) ?? "";
-        draftDescriptions.current.set(id, description);
-        if (prev !== description) {
-          history.record({
-            label: "description",
-            threadIds: [id],
-            undo: () => callDaemon("thread.describe", { threadId: id, description: prev }),
-            redo: () => callDaemon("thread.describe", { threadId: id, description }),
-          });
-        }
-      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
     describePending.current.set(id, saved);
     saved.finally(() => {
@@ -2818,20 +1971,9 @@ export default function App() {
   const renameDraft = (id: string, title: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const from = threads.find((t) => t.id === id)?.title;
     rpc
       .call("thread.rename", { threadId: id, title })
-      .then(() => {
-        if (from && from !== title) {
-          history.record({
-            label: "rename",
-            threadIds: [id],
-            undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
-            redo: () => callDaemon("thread.rename", { threadId: id, title }),
-          });
-        }
-        return reloadBoardThreads();
-      })
+      .then(() => reloadBoardThreads())
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
   };
   const newDraft = async () => {
@@ -2849,60 +1991,15 @@ export default function App() {
     }
   };
 
-  // GitLab issues assigned to the user, read when the board opens or the project
-  // changes. Tagged with their project so a late reply cannot show on another.
-  const [boardIssues, setBoardIssues] = useState<(BoardIssues & { projectId: string }) | null>(null);
-  const [issuesLoading, setIssuesLoading] = useState(false);
-  // Issue web URLs being turned into drafts: hidden from the column until done.
-  const [issuesPending, setIssuesPending] = useState<string[]>([]);
-  const loadIssues = useCallback(() => {
-    const rpc = rpcRef.current;
-    if (!rpc || !projectId || projectId === GENERAL_ID) return;
-    const pid = projectId;
-    setIssuesLoading(true);
-    rpc
-      .call<BoardIssues>("issues.list", { projectId: pid })
-      .then((r) => setBoardIssues({ ...r, projectId: pid }))
-      .catch((e) =>
-        setBoardIssues({
-          projectId: pid,
-          status: "error",
-          message: e instanceof Error ? e.message : String(e),
-          issues: [],
-        }),
-      )
-      .finally(() => setIssuesLoading(false));
-  }, [projectId]);
-  useEffect(() => {
-    if (threadView === "board") loadIssues();
-  }, [threadView, loadIssues]);
-  // An issue already linked to a thread in this project is not offered again.
-  const boardIssueList = useMemo<BoardIssues | null>(() => {
-    if (!boardIssues || boardIssues.projectId !== projectId) return null;
-    const taken = new Set<string>(issuesPending);
-    for (const t of threads) if (placeOf(t) === projectId && t.issue) taken.add(t.issue.url);
-    return { ...boardIssues, issues: boardIssues.issues.filter((i) => !taken.has(i.webUrl)) };
-  }, [boardIssues, issuesPending, threads, projectId]);
-  const dropIssue = (issue: BoardIssue) => {
-    const rpc = rpcRef.current;
-    if (!rpc || !projectId) return;
-    const url = issue.webUrl;
-    if (issuesPending.includes(url)) return;
-    setIssuesPending((prev) => [...prev, url]);
-    rpc
-      .call<{ threadId: string }>("thread.create", {
-        projectId,
-        draft: true,
-        title: issue.title,
-        description: issue.description,
-        issue: { provider: "gitlab", iid: issue.iid, title: issue.title, url },
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e), null))
-      .finally(() => {
-        reloadBoardThreads().catch(() => undefined);
-        setIssuesPending((prev) => prev.filter((u) => u !== url));
-      });
-  };
+  // The board's issue column reads its own state; see state/useBoardIssues.
+  const { issuesLoading, boardIssueList, dropIssue, loadIssues } = useBoardIssues({
+    threadView,
+    threads,
+    projectId,
+    rpcRef,
+    setError,
+    reloadBoardThreads,
+  });
   // Only threads with a worktree can have a branch PR. The joined id string keeps
   // the poll from restarting when unrelated thread fields change, or when the
   // search narrows the board.
@@ -3019,8 +2116,10 @@ export default function App() {
   );
 
   /** Starts a thread in any project and opens it there (the all-threads view
-   * can pick a project other than the open one). */
-  const startThreadIn = async (pid: string) => {
+   * can pick a project other than the open one). A prompt is sent as the first
+   * turn and the thread opens inside All threads; the setup step is skipped, so
+   * the thread runs with the defaults. */
+  const startThreadIn = async (pid: string, prompt?: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
     // No title: the server names it, and the orchestrator model renames it from
@@ -3028,8 +2127,14 @@ export default function App() {
     const created = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
     const list = await rpc.call<ThreadSummary[]>("thread.list");
     setThreads(list);
+    if (prompt) {
+      setDrafts((prev) => ({ ...prev, [draftKeyOf(pid, created.threadId)]: prompt }));
+      setSetupReadyId(created.threadId);
+      setAutoSend(created.threadId);
+    }
     if (pid === projectId) selectThread(created.threadId);
     else openWorktreeThread(pid, created.threadId);
+    if (prompt) setFromAllThreads(true);
   };
 
   const newThread = async () => {
@@ -3055,18 +2160,45 @@ export default function App() {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at one or more pull or merge request links: the
-   * daemon fetches each head into a worktree of its own. A batch starts its
-   * sibling reviews on the opener; this thread's own opener is sent by the
-   * wizard. Throws the daemon's reason on failure. */
+  /** Points a review thread at one or more pull or merge request links, all on
+   * this thread: the first is the reviewed PR and the rest are checkouts beside
+   * it. The daemon fetches each head into a worktree of its own. The wizard
+   * sends the opener once these are open. Throws the daemon's reason on failure. */
   const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
-    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
+    else await rpc.call("review.openMany", { threadId: activeId, urls });
     refresh(activeId).catch(() => undefined);
     refreshThreadList();
   };
+
+  /** Opens a pull or merge request in a new review thread of its project: the
+   * daemon checks its head out in a worktree, and the thread's setup is left
+   * for the user to start. Throws the daemon's reason on failure. */
+  const reviewRequest = useLatestCallback(async (pid: string, url: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected");
+    const last = loadLastSolo();
+    const runtime =
+      last && harnessOptionsFor("").some((o) => o.value === last.harness)
+        ? last
+        : { harness: firstHarness("", settings, harnessOptionsFor) };
+    if (!runtime.harness) throw new Error("No provider CLI is available to review with.");
+    const { threadId } = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
+    try {
+      await rpc.call("thread.setSolo", { threadId, ...runtime });
+      await rpc.call("thread.setInterview", { threadId, enabled: true });
+      await rpc.call("review.open", { threadId, url });
+    } catch (e) {
+      // A link that cannot be opened leaves no half-made thread behind.
+      await rpc.call("thread.delete", { threadId, removeWorktree: true }).catch(() => undefined);
+      throw e;
+    }
+    setThreads(await rpc.call<ThreadSummary[]>("thread.list"));
+    if (pid === projectId) selectThread(threadId);
+    else openWorktreeThread(pid, threadId);
+  });
 
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
@@ -3086,10 +2218,42 @@ export default function App() {
     const { drafts, pastes, attachments, draftImages } = composerStore.get();
     const input = drafts[draftKey] ?? "";
     const text = expandPastes(input, pastes[draftKey]).trim();
-    if (!rpc || !threadId || !text) return;
+    if (!rpc || !threadId || !text || rewinding[threadId]) return;
     setRecall(null);
+    // Sending moves the thread on, so the last rewind's notice no longer applies.
+    setRewindNote((prev) => (prev?.threadId === threadId ? null : prev));
     // A registered "/name" runs its command. Commands never start or steer a
     // turn; an unknown "/word" is sent as ordinary text.
+    // A picked workflow runs the message as its task, in this thread's project.
+    if (settings?.workflows && workflowPick) {
+      // workflow.run takes text only, so attachments would stay in the composer
+      // and never reach the run. Refuse the send rather than drop them.
+      if ((attachments[draftKey] ?? []).length > 0 || (draftImages[draftKey] ?? []).length > 0) {
+        setError("A workflow run takes text only. Remove the attachments, or send without the workflow.", threadId);
+        return;
+      }
+      try {
+        const run = await rpc.call<{ id: string }>("workflow.run", {
+          workflowId: workflowPick,
+          projectId: projectId ?? "",
+          general: !projectId,
+          task: text,
+          inputs: {},
+        });
+        setInput("");
+        setPastes((prev) => {
+          const rest = { ...prev };
+          delete rest[draftKey];
+          return rest;
+        });
+        setWorkflowPick("");
+        setOpenRunId(run.id);
+        showHome("workflows");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e), threadId);
+      }
+      return;
+    }
     const slash = parseSlash(text);
     const slashCmd = slash && slashCommands().find((c) => c.name === slash.name);
     if (slash && slashCmd) {
@@ -3130,6 +2294,12 @@ export default function App() {
       setError("Remove the image that failed to upload before sending.", threadId);
       return;
     }
+    // Sending a message or a command follows it to the bottom of the thread,
+    // wherever the user had scrolled.
+    pinnedRef.current = true;
+    const stream = streamRef.current;
+    if (stream) stream.scrollTop = stream.scrollHeight;
+    setAtBottom(true);
     setInput("");
     setPastes((prev) => {
       const rest = { ...prev };
@@ -3248,19 +2418,7 @@ export default function App() {
     if (!rpc || !activeId) return;
     const threadId = activeId;
     const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
-    // Callers flip the current value, so the previous one is its negation.
-    const before = settledValue(threadId, field, !value);
     await rpc.call(method, { threadId, enabled: value });
-    settle(threadId, field, value);
-    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
-    if (before !== value) {
-      history.record({
-        label: `${name} ${value ? "on" : "off"}`,
-        threadIds: [threadId],
-        undo: () => callDaemon(method, { threadId, enabled: before }),
-        redo: () => callDaemon(method, { threadId, enabled: value }),
-      });
-    }
     refresh(activeId).catch(() => undefined);
   };
 
@@ -3269,13 +2427,8 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
-    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
     try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
-      settle(threadId, "autoApprovedModels", models);
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
+      await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3286,13 +2439,8 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
-    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
     try {
-      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
-      settle(threadId, "statusPeriod", seconds);
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
+      await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3305,44 +2453,25 @@ export default function App() {
   const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
-    history.record({
-      label: "schedule",
-      threadIds: [threadId],
-      undo: () => callDaemon("thread.unschedule", { threadId }),
-      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
-    });
+    await rpc.call("thread.schedule", { threadId: activeId, dependsOn, prompt });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, history.record]);
+  }, [activeId, refresh]);
 
   /** Cancels the active thread's schedule, back to a plain thread. */
   const unscheduleThread = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const waiting = threads.find((t) => t.id === threadId)?.waiting;
-    await rpc.call("thread.unschedule", { threadId });
-    if (waiting) {
-      history.record({
-        label: "cancel schedule",
-        threadIds: [threadId],
-        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
-        redo: () => callDaemon("thread.unschedule", { threadId }),
-      });
-    }
+    await rpc.call("thread.unschedule", { threadId: activeId });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, threads, history.record]);
+  }, [activeId, refresh]);
 
   /** Grows the lead team by one from the next turn on. */
   const addLead = async (count: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || addingLead) return;
     setAddingLead(true);
-    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
     try {
       await rpc.call("thread.setLeads", { threadId: activeId, count });
-      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -3360,12 +2489,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
     try {
       await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
-      if (before) {
-        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3382,10 +2507,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
     try {
       await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3403,10 +2526,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
     try {
       await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3419,21 +2540,9 @@ export default function App() {
   const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? !!thread.interview : null;
-    const before = settledValue<boolean | null>(threadId, "interview", shown);
     try {
-      const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
+      const args = { threadId: activeId, enabled, ...(agents === undefined ? {} : { agents }) };
       await rpc.call("thread.setInterview", args);
-      settle(threadId, "interview", enabled);
-      if (before !== null && before !== enabled) {
-        history.record({
-          label: enabled ? "interview on" : "interview off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
-          redo: () => callDaemon("thread.setInterview", args),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3450,19 +2559,8 @@ export default function App() {
       threadId,
       runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
     });
-    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
-    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
     try {
       await rpc.call("thread.setPlan", planParams(rts));
-      settle(threadId, "planRuntimes", rts ?? []);
-      if (before !== null) {
-        history.record({
-          label: rts ? "plan mode" : "plan mode off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setPlan", planParams(before)),
-          redo: () => callDaemon("thread.setPlan", planParams(rts)),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3537,6 +2635,9 @@ export default function App() {
   const addComment = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || !draft || !draft.body.trim()) return;
+    // The diff is the thread's own checkout, the review's first request. Naming
+    // it keeps the comment on that PR when the review covers several.
+    const pr = thread?.checkouts?.length && thread.reviewUrl ? requestNumber(thread.reviewUrl) : 0;
     await rpc.call("review.comment", {
       threadId: activeId,
       file: draft.file,
@@ -3544,6 +2645,7 @@ export default function App() {
       endLine: draft.endLine,
       side: draft.side,
       body: draft.body,
+      pr,
     });
     setDraft(null);
     refresh(activeId).catch(() => undefined);
@@ -3599,8 +2701,9 @@ export default function App() {
     paletteReturn.current = null;
     if (el?.isConnected) el.focus();
   }, []);
-  // The super view: every project's threads in one overlay, grouped running /
-  // finished-but-unseen / quiet. Rides the existing 4s thread.list poll.
+  // The super view: every project's threads in one overlay, grouped attention /
+  // running / unseen / quiet. Its list is re-read on daemon thread.changed
+  // events (reloadBoardThreads, throttled to 1s), not polled.
   const [superViewOpen, setSuperViewOpen] = useState(false);
 
   // Option+Tab (Alt+Tab elsewhere) opens the all-threads view from anywhere.
@@ -3713,6 +2816,14 @@ export default function App() {
   useEffect(() => {
     if (setupReadyId) taRef.current?.focus();
   }, [setupReadyId]);
+  // A thread started from the All threads composer sends its first prompt as
+  // soon as it is open and loaded, so the turn never needs the project's composer.
+  const [autoSend, setAutoSend] = useState<string | null>(null);
+  useEffect(() => {
+    if (!autoSend || autoSend !== activeId || thread?.id !== activeId) return;
+    setAutoSend(null);
+    void send();
+  });
   // One playful verb per thread's setup view, picked when the thread changes.
   const startVerb = useMemo(() => START_VERBS[Math.floor(Math.random() * START_VERBS.length)], [activeId]);
   const pendingCaret = useRef<number | null>(null);
@@ -3830,22 +2941,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeId, panes.split]);
-  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
-  // Text fields keep their own undo, so the keystroke is ignored while typing.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
-      const key = e.key.toLowerCase();
-      // Ctrl+Y is redo off macOS, as in VS Code.
-      const redo = key === "y" ? e.ctrlKey && !e.metaKey && !e.shiftKey : key === "z" && e.shiftKey;
-      if ((key !== "z" && !redo) || isTyping(e.target)) return;
-      e.preventDefault();
-      if (redo) history.redo();
-      else history.undo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [history.undo, history.redo]);
   // Dictated text lands after whatever is already typed.
   // Functional update: one onresult can carry several final phrases, and each
   // must build on the previous one rather than the render-time draft.
@@ -3886,31 +2981,37 @@ export default function App() {
           ? "plan"
           : "team"
       : "";
-  const composerHarnessOptions = useMemo(
-    () => harnessOptionsFor(composerHarness),
-    [harnessOptionsFor, composerHarness],
-  );
-  // The model belongs to the old harness, so a switch starts on the default.
-  // A thread with turns forks onto the new harness: thread.switchHarness copies
-  // its turns, logs and worktree files into a new thread, which is selected.
-  // The source stays as it was. One with no turns just changes harness.
-  const composerSwitchHarness = useLatestCallback(async (harness: string) => {
-    if (harness === composerHarness) return;
+  const composerSolo = composerHarness ? thread?.soloRuntime : undefined;
+  const composerForks = thread?.id === activeId && !!thread?.messages?.length;
+  // A thread with no turns just changes runtime, and so does another model or
+  // reasoning level on the same harness. A thread with turns moving to another
+  // harness forks: thread.switchHarness copies its turns, logs and worktree
+  // files into a new thread, which is selected. The source stays as it was.
+  const composerPickModel = useLatestCallback(async (harness: string, model: string, variant: string) => {
     const rpc = rpcRef.current;
     const id = activeIdRef.current;
     if (!rpc || !id) return;
-    if (!thread?.messages?.length) {
-      void setSolo({ harness });
+    const same = harness === composerHarness;
+    if (same && model === (composerSolo?.model ?? "") && variant === (composerSolo?.variant ?? "")) return;
+    if (same || !composerForks) {
+      void setSolo({ harness, model, variant });
       return;
     }
     try {
-      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", { threadId: id, harness });
+      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", {
+        threadId: id,
+        harness,
+        model,
+        variant,
+      });
       if (projectId) lastThreadByProject.current[projectId] = threadId;
       setActiveId(threadId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e), id);
     }
   });
+  const composerRefreshModels = useLatestCallback((harness: string) => discoverModels(harness));
+  const composerAddModel = useLatestCallback((harness: string, model: string) => addModel(harness, model));
   const composerSend = useLatestCallback(() => {
     send();
   });
@@ -3918,6 +3019,29 @@ export default function App() {
   // Only a transition seen on this thread sends it; a queued draft found on an
   // idle thread (after switching back) just becomes a plain draft again.
   const turnIdle = running.length === 0 && !busy;
+  // Checkpoints are read when the thread changes and when a turn ends, not per
+  // event. A rewind or a turn that never ended leaves the list as it was.
+  useEffect(() => {
+    setRewindAsk(null);
+    setChangesOpen(null);
+  }, [activeId]);
+  useEffect(() => {
+    if (activeId && conn) void loadCheckpoints(activeId);
+  }, [activeId, conn, resync, loadCheckpoints]);
+  const turnWasIdle = useRef(turnIdle);
+  useEffect(() => {
+    const ended = turnIdle && !turnWasIdle.current;
+    turnWasIdle.current = turnIdle;
+    if (ended && activeIdRef.current && conn) void loadCheckpoints(activeIdRef.current);
+  }, [turnIdle, conn, loadCheckpoints]);
+  const checkpointByAnchor = useMemo(
+    () => (checkpoints?.threadId === activeId ? checkpointAnchors(checkpoints.list) : new Map<string, string>()),
+    [checkpoints, activeId],
+  );
+  // Rewind waits for the running turn, a shell command, and any rewind in flight.
+  const rewindingHere = !!activeId && !!rewinding[activeId];
+  const rewindLocked = !turnIdle || shellThread === activeId || rewindingHere;
+  const rewoundAt = rewindCut?.threadId === activeId ? rewindCut.at : undefined;
   const idleSeen = useRef({ key: draftKey, idle: turnIdle });
   useEffect(() => {
     const prev = idleSeen.current;
@@ -3931,8 +3055,11 @@ export default function App() {
   );
   const composerSlashCommands = useLatestCallback(() => slashCommands());
   const composerPickSlash = useLatestCallback((cmd: SlashCommand, runNow: boolean) => pickSlash(cmd, runNow));
+  // ArrowUp recalls sent prompts and `! command` lines alike, in sent order.
   const composerUserPrompts = useLatestCallback(() =>
-    (thread?.messages ?? []).filter((m) => m.author === "user").map((m) => m.text),
+    (thread?.messages ?? []).flatMap((m) =>
+      m.author === "user" ? [m.text] : m.author === "shell" ? (shellRecall(m.text) ?? []) : [],
+    ),
   );
 
   /** Makes the view on screen the default for threads that have not set their own. */
@@ -3972,45 +3099,26 @@ export default function App() {
     );
   }, []);
 
-  /** Saves a role's runtime. `prev` is the row before the edit, so the change
-   * can be undone. */
-  const persistRole = useCallback(async (row: RoleConfigView, prev?: RoleConfigView) => {
+  /** Saves a role's runtime. */
+  const persistRole = useCallback(async (row: RoleConfigView) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const save = async (r: RoleConfigView) => {
-      const s = await rpc.call<SettingsView>("settings.set", {
-        role: { id: r.id, harness: r.harness, model: r.model, variant: r.variant },
-      });
-      setSettings(s);
-      flashSaved();
-    };
-    await save(row);
-    if (prev) {
-      history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
-    }
-  }, [history.record]);
+    const s = await rpc.call<SettingsView>("settings.set", {
+      role: { id: row.id, harness: row.harness, model: row.model, variant: row.variant },
+    });
+    setSettings(s);
+    flashSaved();
+  }, []);
 
-  /** Writes a settings patch and records it. `undo` holds the same fields as they
-   * were before the write, so the entry reverses exactly this change. A write that
-   * changes nothing is not recorded. */
-  const saveSettings = useCallback(
-    async (label: string, patch: object, undo: object): Promise<SettingsView> => {
-      const apply = async (p: object): Promise<SettingsView> => {
-        const rpc = rpcRef.current;
-        if (!rpc) throw new Error("Not connected to the daemon");
-        const s = await rpc.call<SettingsView>("settings.set", p);
-        setSettings(s);
-        flashSaved();
-        return s;
-      };
-      const s = await apply(patch);
-      if (JSON.stringify(undo) !== JSON.stringify(patch)) {
-        history.record({ label, undo: () => apply(undo).then(() => undefined), redo: () => apply(patch).then(() => undefined) });
-      }
-      return s;
-    },
-    [history.record],
-  );
+  /** Writes a settings patch. */
+  const saveSettings = useCallback(async (patch: object): Promise<SettingsView> => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected to the daemon");
+    const s = await rpc.call<SettingsView>("settings.set", patch);
+    setSettings(s);
+    flashSaved();
+    return s;
+  }, []);
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -4018,19 +3126,11 @@ export default function App() {
     if (!rpc || row.required) return;
     updateRole(row.id, { enabled });
     try {
-      const setEnabled = async (value: boolean) => {
-        const s = await rpc.call<SettingsView>("settings.set", {
-          roleEnabled: { id: row.id, enabled: value },
-        });
-        setSettings(s);
-        flashSaved();
-      };
-      await setEnabled(enabled);
-      history.record({
-        label: `role ${enabled ? "on" : "off"}`,
-        undo: () => setEnabled(!enabled),
-        redo: () => setEnabled(enabled),
+      const s = await rpc.call<SettingsView>("settings.set", {
+        roleEnabled: { id: row.id, enabled },
       });
+      setSettings(s);
+      flashSaved();
     } catch {
       // Reload so the switch shows what the daemon actually holds.
       loadSettings().catch(() => undefined);
@@ -4043,7 +3143,12 @@ export default function App() {
   // "Done"; idle and new say nothing.
   const crumbs: Crumb[] = !projectId
     ? [{ label: HOME_LABEL[homePage] }]
-    : [
+    : fromAllThreads
+      ? [
+          { label: HOME_LABEL.threads, onClick: () => showHome("threads") },
+          ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
+        ]
+      : [
         // "Projects" is the tab strip's first tab, so the trail starts at the project.
         {
           label: selectedProject?.name ?? "Project",
@@ -4069,16 +3174,6 @@ export default function App() {
           Agent<b>Tunnel</b>
         </span>
       </div>
-      {minimal.shows("titleTools") && (
-      <HistoryButtons
-        canUndo={history.canUndo}
-        canRedo={history.canRedo}
-        undoLabel={history.undoLabel}
-        redoLabel={history.redoLabel}
-        onUndo={history.undo}
-        onRedo={history.redo}
-      />
-      )}
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
       {minimal.shows("titleTools") && (
         <>
@@ -4122,11 +3217,18 @@ export default function App() {
   // Open projects live in a persistent tab strip, so switching projects is one
   // click and never loses what the other project was doing.
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
-  const homeTabOn = (page: HomePage) => projectId === null && homePage === page;
+  const homeTabOn = (page: HomePage) =>
+    fromAllThreads ? page === "threads" : projectId === null && homePage === page;
+  const workflowWaiting = useWaitingRunCount(rpcRef.current, !!settings?.workflows);
+  // The composer can run its message as a saved workflow; the list refreshes as threads change.
+  const workflowOptions = useWorkflowChoices(rpcRef.current, !!settings?.workflows, activeId);
+  const [workflowPick, setWorkflowPick] = useState("");
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const pickWorkflow = useCallback((id: string) => setWorkflowPick(id), []);
   const projectTabs = (
     <div className="project-tabs">
       <div className="env-switch" role="tablist" aria-label="Environment">
-        {ENV_PAGES.map((pg) => {
+        {ENV_PAGES.filter((pg) => !pg.experimental || !!settings?.workflows).map((pg) => {
           const on = homeTabOn(pg.page);
           const open = () => showHome(pg.page);
           return (
@@ -4156,6 +3258,11 @@ export default function App() {
                   {pruneReadyCount}
                 </span>
               )}
+              {pg.page === "workflows" && workflowWaiting > 0 && (
+                <span className="pt-count" title={`${workflowWaiting} workflow run${workflowWaiting === 1 ? "" : "s"} waiting for you`}>
+                  {workflowWaiting}
+                </span>
+              )}
             </div>
           );
         })}
@@ -4167,8 +3274,8 @@ export default function App() {
           return (
             <div
               key={p.id}
-              className={`ptab${p.id === projectId ? " on" : ""}`}
-              {...tabProps(p.id === projectId, () => openProject(p.id))}
+              className={`ptab${p.id === projectId && !fromAllThreads ? " on" : ""}`}
+              {...tabProps(p.id === projectId && !fromAllThreads, () => openProject(p.id))}
               title={p.path || p.name}
             >
               <span className={`pt-led${busy > 0 ? " run" : ""}`} />
@@ -4248,6 +3355,18 @@ export default function App() {
           onDescribe={(description) => saveDraftDescription(draftEdit.id, description)}
           onStart={() => startDraft(draftEdit.id).catch(() => undefined)}
           onClose={() => setDraftEdit(null)}
+        />
+      )}
+      {rewindAsk && rewindAsk.threadId === activeId && (
+        <RewindDialog onRewind={confirmRewind} onCancel={cancelRewind} />
+      )}
+      {changesOpen && changesOpen.threadId === activeId && (
+        <TurnChangesDialog
+          key={changesOpen.checkpointId}
+          threadId={changesOpen.threadId}
+          checkpointId={changesOpen.checkpointId}
+          load={loadTurnDiff}
+          onClose={closeChanges}
         />
       )}
       {renameTarget && (
@@ -4524,7 +3643,7 @@ export default function App() {
       onClose={closePalette}
     />
   );
-  // The super view reads the same thread.list data the views poll; a row opens
+  // The super view reads the same thread.list data the other views read; a row opens
   // the thread the way the palette does, including across projects.
   // A row click always clears the unseen badge, even for the thread already
   // open: switching to the same activeId does not re-run the open-time
@@ -4533,6 +3652,12 @@ export default function App() {
     const rpc = rpcRef.current;
     if (rpc) rpc.call("thread.markSeen", { threadId: t.id }).catch(() => undefined);
     goToThread(t);
+  };
+  // From the All threads page, or from an open thread's sidebar there: the
+  // thread stays inside that view.
+  const openInAllThreads = (t: ThreadSummary) => {
+    openFromAllThreads(t);
+    setFromAllThreads(true);
   };
   const superViewDialog = superViewOpen && (
     <SuperView
@@ -4631,6 +3756,7 @@ export default function App() {
             </div>
           </div>
           <HomeView
+            rpc={rpcRef.current}
             threads={threads}
             projects={projects}
             worktreesToPrune={pruneReadyCount}
@@ -4646,30 +3772,22 @@ export default function App() {
     );
   }
 
-  // Every project's threads in one list, running ones included, with a new
-  // thread in any project. Project views stay as they are.
+  // Every project's threads, running ones apart from the rest, beside the
+  // composer. The composer starts a thread in the project picked there.
   if (!projectId && homePage === "threads") {
     return (
       <div className="screen">
         {linkBanner}
         {titlebar}
         {projectTabs}
-        <div className="screen-body">
-          <div className="screen-head">
-            <div className="screen-title">
-              <h2>All threads</h2>
-              <p className="screen-sub">Every project's threads, running ones included. Start a new one in any project.</p>
-            </div>
-          </div>
-          <div className="all-threads-page">
-            <AllThreads
-              threads={threads}
-              projects={projects}
-              autoFocus={false}
-              onOpen={openFromAllThreads}
-              onNewThread={(pid) => void startThreadIn(pid)}
-            />
-          </div>
+        <div className="screen-body threads-screen">
+          <ThreadsPage
+            threads={threads}
+            projects={projects}
+            startNew={threadsStartNew}
+            onOpen={openInAllThreads}
+            onStart={(pid, prompt) => startThreadIn(pid, prompt)}
+          />
         </div>
         {overlays}
       </div>
@@ -4732,7 +3850,7 @@ export default function App() {
               </p>
             </div>
           </div>
-          <InheritedPage rpc={rpcRef.current} record={history.record} />
+          <InheritedPage rpc={rpcRef.current} />
         </div>
         {overlays}
       </div>
@@ -4762,6 +3880,26 @@ export default function App() {
     );
   }
 
+  if (!projectId && homePage === "pulls") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body prs-screen">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Pull requests</h2>
+              <p className="screen-sub">Pull and merge requests from every project's origin</p>
+            </div>
+          </div>
+          <PullRequestsPage rpc={rpcRef.current} projects={projects} onReview={reviewRequest} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
   // Stats are their own page, not part of the projects grid.
   if (!projectId && homePage === "stats") {
     return (
@@ -4777,6 +3915,37 @@ export default function App() {
             </div>
           </div>
           <StatsPage rpc={rpcRef.current} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // The workflow builder is experimental: its page exists only while the setting is on.
+  if (!projectId && homePage === "workflows" && settings?.workflows) {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Workflows</h2>
+              <p className="screen-sub">Experimental: draw the steps once, then run them on any task</p>
+            </div>
+          </div>
+          <WorkflowsPage
+            rpc={rpcRef.current}
+            projects={projects}
+            threads={threads}
+            openRunId={openRunId}
+            onOpenThread={(threadId) => {
+              const found = threads.find((x) => x.id === threadId);
+              const project = found ? placeOf(found) : undefined;
+              if (project) openWorktreeThread(project, threadId);
+            }}
+          />
         </div>
         {overlays}
       </div>
@@ -4866,80 +4035,19 @@ export default function App() {
               </button>
             </div>
           ) : (
-          <>
-          <div className="screen-head">
-            <div className="screen-title">
-              <h2>Projects</h2>
-              <p className="screen-sub">
-                {`${projects.length} project${projects.length === 1 ? "" : "s"}`}
-              </p>
-            </div>
-          </div>
-          <div className="project-grid">
-            <div
-              className="new-card"
-              aria-label="Add project"
-              title="Add project"
-              {...clickable(addProject)}
-            >
-              <span className="new-card-plus" aria-hidden="true">
-                +
-              </span>
-            </div>
-            <div
-              className={`project-card${openProjectIds.includes(GENERAL_ID) ? " is-open" : ""}`}
-              key={GENERAL_ID}
-              {...clickable(() => openProject(GENERAL_ID))}
-            >
-              <div className="pc-name" title="General">
-                {GENERAL_PROJECT.name}
-              </div>
-              <div className="pc-path">Any folder, any project. No worktree.</div>
-              <div className="pc-meta">
-                <span>
-                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length} thread
-                  {threads.filter((t) => placeOf(t) === GENERAL_ID).length === 1 ? "" : "s"}
-                </span>
-                <span className="pc-arrow" aria-hidden="true">
-                  →
-                </span>
-              </div>
-            </div>
-            {projects.map((p) => (
-              <div
-                className={`project-card${openProjectIds.includes(p.id) ? " is-open" : ""}`}
-                key={p.id}
-                {...clickable(() => openProject(p.id))}
-              >
-                <div className="pc-name" title={p.name}>
-                  {p.name}
-                </div>
-                <div className="pc-path" title={p.path || "No path set"}>
-                  {p.path || "No path set"}
-                </div>
-                <div className="pc-meta">
-                  <span>
-                    {p.threads} thread{p.threads === 1 ? "" : "s"}
-                  </span>
-                  <span className="pc-arrow" aria-hidden="true">
-                    →
-                  </span>
-                </div>
-                <button
-                  className="pc-del"
-                  title="Remove project"
-                  aria-label={`Remove ${p.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteProject(p.id).catch(() => undefined);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-          </>
+          <MissionControl
+            rpc={rpcRef.current}
+            resync={resync}
+            threads={threads}
+            projects={projects}
+            roleNames={rolesById}
+            openProjectIds={openProjectIds}
+            onOpenProject={openProject}
+            onAddProject={() => void addProject()}
+            onRemoveProject={deleteProject}
+            onOpenThread={goToThread}
+            onReadList={reloadBoardThreads}
+          />
           )}
         </div>
         {overlays}
@@ -4954,7 +4062,7 @@ export default function App() {
         {linkBanner}
         {titlebar}
         {projectTabs}
-        <div className="screen-body">
+        <div className={`screen-body${threadView === "prs" ? " prs-screen" : ""}`}>
           <div className="screen-head">
             <button className="back" onClick={showProjects}>
               ← Projects
@@ -4964,8 +4072,8 @@ export default function App() {
               {selectedProject?.path && <p className="screen-sub">{selectedProject.path}</p>}
             </div>
             <div className="screen-actions">
-              <ThreadSearch />
-              <div className="view-toggle" role="group" aria-label="Thread layout">
+              {threadView !== "prs" && <ThreadSearch />}
+              <div className="view-toggle" role="group" aria-label="Project view">
                 <button
                   className={threadView === "list" ? "primary" : undefined}
                   aria-pressed={threadView === "list"}
@@ -4980,50 +4088,69 @@ export default function App() {
                 >
                   Board
                 </button>
+                <button
+                  className={threadView === "prs" ? "primary" : undefined}
+                  aria-pressed={threadView === "prs"}
+                  onClick={() => setThreadView("prs")}
+                >
+                  Pull requests
+                </button>
               </div>
               {threadView === "board" && <button onClick={newDraft}>New draft</button>}
               {threadView === "board" && <button onClick={newThread}>New thread</button>}
-              <button
-                className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
-                onClick={() => setCleanupConfirm(true)}
-                disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
-                title="Clean up all threads in this project"
-                aria-label="Clean up all threads"
-              >
-                <svg
-                  className="cleanup-icon"
-                  viewBox="0 0 16 16"
-                  width="14"
-                  height="14"
-                  aria-hidden="true"
-                  focusable="false"
+              {threadView !== "prs" && (
+                <button
+                  className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
+                  onClick={() => setCleanupConfirm(true)}
+                  disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
+                  title="Clean up all threads in this project"
+                  aria-label="Clean up all threads"
                 >
-                  <path
-                    d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
-                    fill="currentColor"
-                  />
-                </svg>
-                <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
-              </button>
+                  <svg
+                    className="cleanup-icon"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path
+                      d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
+                </button>
+              )}
             </div>
           </div>
-          <ProjectThreads
-            threads={threads}
-            projectId={projectId}
-            view={threadView}
-            states={threadStates}
-            issues={boardIssueList}
-            issuesLoading={issuesLoading}
-            onNew={newThreadStable}
-            onSelect={selectThreadStable}
-            onMenu={openThreadMenuStable}
-            onOpen={openBoardThread}
-            onStartDraft={startDraftStable}
-            onDropIssue={dropIssueStable}
-            onRefreshIssues={loadIssues}
-            onArchive={archiveThreadsStable}
-            onDelete={deleteThreadsStable}
-          />
+          {threadView === "prs" ? (
+            <PullRequestsPage
+              key={projectId}
+              rpc={rpcRef.current}
+              projects={projects}
+              projectId={projectId}
+              onReview={reviewRequest}
+            />
+          ) : (
+            <ProjectThreads
+              threads={threads}
+              projectId={projectId}
+              view={threadView}
+              states={threadStates}
+              issues={boardIssueList}
+              issuesLoading={issuesLoading}
+              onNew={newThreadStable}
+              onSelect={selectThreadStable}
+              onMenu={openThreadMenuStable}
+              onOpen={openBoardThread}
+              onStartDraft={startDraftStable}
+              onDropIssue={dropIssueStable}
+              onRefreshIssues={loadIssues}
+              onArchive={archiveThreadsStable}
+              onDelete={deleteThreadsStable}
+            />
+          )}
           {threadOverlays}
           {overlays}
         </div>
@@ -5037,6 +4164,9 @@ export default function App() {
     tab === "chat" && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0;
   const setupMode = setupPending && setupReadyId !== activeId;
   const composerHidden = setupMode;
+  // An empty thread puts the box mid-pane for the first message; it drops to
+  // the bottom as soon as the turn starts.
+  const chatEmpty = !setupMode && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && !busy;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
   // Autopilot's notes are about the turn, so they are not how it ended.
@@ -5111,18 +4241,28 @@ export default function App() {
                 : setLayout((l) => ({ ...l, sidebarOpen: !l.sidebarOpen }))
             }
           />
-          <button className="new-thread-btn" onClick={newThread} title="New thread in this project (/new)">
-            + New thread
-          </button>
+          {fromAllThreads ? (
+            <button className="new-thread-btn" onClick={() => { showHome("threads"); setThreadsStartNew(true); }} title="New thread from All threads">
+              + New thread
+            </button>
+          ) : (
+            <button className="new-thread-btn" onClick={newThread} title="New thread in this project (/new)">
+              + New thread
+            </button>
+          )}
         </div>
-        <ThreadList
-          threads={threads}
-          projectId={projectId}
-          activeId={activeId}
-          onSelect={selectThreadStable}
-          onMenu={openThreadMenuStable}
-          onDelete={requestDeleteThreadStable}
-        />
+        {fromAllThreads ? (
+          <ThreadsSide threads={threads} projects={projects} activeId={activeId} onOpen={openInAllThreads} />
+        ) : (
+          <ThreadList
+            threads={threads}
+            projectId={projectId}
+            activeId={activeId}
+            onSelect={selectThreadStable}
+            onMenu={openThreadMenuStable}
+            onDelete={requestDeleteThreadStable}
+          />
+        )}
         {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} />}
       </div>
 
@@ -5434,7 +4574,7 @@ export default function App() {
         ) : tab === "chat" || tab === "design" ? (
           <>
             <div
-              className="stream"
+              className={`stream${chatEmpty ? " is-empty" : ""}`}
               ref={streamRef}
               onScroll={(e) => {
                 pinnedRef.current = nearBottom(e.currentTarget);
@@ -5538,12 +4678,23 @@ export default function App() {
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
                     openReview={openReviewLinks}
+                    workflows={
+                      settings?.workflows
+                        ? {
+                            options: workflowOptions,
+                            pick: workflowPick,
+                            onPick: pickWorkflow,
+                            onDefine: () => showHome("workflows"),
+                          }
+                        : undefined
+                    }
                   />
                 </div>
               )}
               {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
-              {!setupMode && thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && (
+              {chatEmpty && thread && (
                 <EmptyChat
+                  part="intro"
                   mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
@@ -5562,6 +4713,11 @@ export default function App() {
                       onStreamGrow={followStream}
                       changes={i === turnBlocks.length - 1 && running.length === 0 && !busy}
                       outcome={i === turnBlocks.length - 1 ? turnOutcome : undefined}
+                      checkpointId={checkpointByAnchor.get(turn[0].id)}
+                      rewindLocked={checkpointByAnchor.has(turn[0].id) && rewindLocked}
+                      changesLocked={i === turnBlocks.length - 1 && !turnIdle}
+                      rewoundAt={i === turnBlocks.length - 1 ? rewoundAt : undefined}
+                      foldable={i < turnBlocks.length - 1}
                     />
                   ))}
                 </MessageImageContext.Provider>
@@ -5627,6 +4783,16 @@ export default function App() {
                 </div>
               )}
               {error && <div className="empty-state err-text">Something went wrong: {error}</div>}
+              {rewindingHere && (
+                <div className="empty-state hint" role="status">
+                  Rewinding…
+                </div>
+              )}
+              {rewindNote?.threadId === activeId && (
+                <div className="empty-state hint" role="status">
+                  {rewindNote.text}
+                </div>
+              )}
               {!atBottom && !setupMode && (
                 <button
                   type="button"
@@ -5642,11 +4808,15 @@ export default function App() {
 
             <Composer
               activeId={activeId}
+              workflowOptions={settings?.workflows ? workflowOptions : []}
+              workflowPick={settings?.workflows ? workflowPick : ""}
+              onPickWorkflow={pickWorkflow}
               draftKey={draftKey}
               agentMode={running.length > 0 || busy}
               stoppable={running.length > 0 || busy || shellThread === activeId}
               onStop={stopTurnStable}
               hidden={composerHidden}
+              centered={chatEmpty}
               taRef={taRef}
               pendingCaret={pendingCaret}
               rpcRef={rpcRef}
@@ -5662,8 +4832,14 @@ export default function App() {
               onToggleModels={composerToggleModels}
               soloHarness={composerHarness}
               teamLabel={composerTeamLabel}
-              harnessOptions={composerHarnessOptions}
-              onSwitchHarness={composerSwitchHarness}
+              soloModel={composerSolo?.model ?? ""}
+              soloVariant={composerSolo?.variant ?? ""}
+              harnesses={enabledHarnesses}
+              models={harnesses.models}
+              forks={composerForks}
+              onPickModel={composerPickModel}
+              onRefreshModels={composerRefreshModels}
+              onAddModel={composerAddModel}
               onSend={composerSend}
               onError={composerError}
               slashCommands={composerSlashCommands}
@@ -5674,6 +4850,15 @@ export default function App() {
               onToggleLog={toggleLogStable}
               onJumpToQuestion={jumpToQuestion}
             />
+            {chatEmpty && thread && (
+              <EmptyChat
+                part="rest"
+                mode={thread.interview ? "interview" : runMode(thread)}
+                summary={setupSummary(thread)}
+                onChangeSetup={changeSetup}
+                onStarter={pickStarter}
+              />
+            )}
           </>
         ) : tab === "context" ? (
           activeId ? (
@@ -5682,7 +4867,6 @@ export default function App() {
               rpcRef={rpcRef}
               activeId={activeId}
               busy={busy}
-              record={history.record}
               shared={thread?.shared}
               sharedOrder={thread?.sharedOrder}
               sharedAuthors={thread?.sharedAuthors}
@@ -6033,7 +5217,7 @@ export default function App() {
               )}
             </>
           ) : asideActive === "inherited" ? (
-            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} record={history.record} />
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
           ) : asideActive === "stats" ? (
             <div className="section stats-section">
               <HarnessStatsView

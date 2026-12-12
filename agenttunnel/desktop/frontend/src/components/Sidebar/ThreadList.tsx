@@ -3,7 +3,7 @@
 // keystroke re-renders the lists that filter by it and nothing else.
 
 import { memo, useMemo, useState, type MouseEvent } from "react";
-import type { ThreadSummary } from "../../App";
+import type { ThreadSummary } from "../../lib/appTypes";
 import { soloHue } from "../../lib/soloIdentity";
 import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";

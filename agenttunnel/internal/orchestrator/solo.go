@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
-	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
@@ -70,7 +69,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 
 	// A PR interview reads its branch once per turn. Only the ingestion turn
 	// fetches, so the base does not move under the questions that follow.
-	var branch gitdiff.BranchView
+	var prs []pullRequest
 	var reviews string
 	var rules string
 	if o.runner.settings != nil {
@@ -78,14 +77,14 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	}
 	ingest := state.Interview && ingesting(state)
 	if state.Interview {
-		branch, err = gitdiff.Branch(ctx, o.runner.workdirFor(ctx, threadID), state.ReviewBase(), interviewDiffBudget, ingest)
+		prs, err = o.runner.interviewRequests(ctx, threadID, state, ingest)
 		if err != nil {
-			return fmt.Errorf("pr interview: %w", err)
+			return err
 		}
 		// Several reviewers read the request before the solo agent does, once,
 		// on ingestion. The solo agent merges their notes into its own review.
 		if ingest && state.ReviewAgents >= 2 {
-			reviews, err = o.runInterviewReviewers(ctx, threadID, id, rt, branch, state.ReviewAgents, rules)
+			reviews, err = o.runInterviewReviewers(ctx, threadID, id, rt, prs, state.ReviewAgents, rules)
 			if err != nil {
 				return err
 			}
@@ -168,7 +167,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 				switch {
 				case state.Interview:
 					history := renderHistory(priorMessages(state, userMessage))
-					prompt = BuildInterviewPrompt(branch, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews) + fluid
+					prompt = BuildInterviewPrompt(prs, ingest, history, userMessage, steering, subthreadsOffered(state) && state.Worktree != nil, rules, reviews) + fluid
 				case session == nil:
 					prompt = soloRequest(renderHistory(priorMessages(state, userMessage)), userMessage, steering)
 				case pass > 0 && len(steering) > 0:

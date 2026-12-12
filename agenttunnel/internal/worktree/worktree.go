@@ -105,7 +105,7 @@ func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (
 		path = filepath.Join(Dir(repo), fmt.Sprintf("%s-%d", name, i))
 	}
 
-	if _, err := git(ctx, repo, "worktree", "add", "-b", branch, path, start); err != nil {
+	if _, err := gitWorktree(ctx, repo, "add", "-b", branch, path, start); err != nil {
 		// Drop the sibling directory we may have just made. Remove only succeeds
 		// on an empty directory, so a populated one is left alone.
 		_ = os.Remove(Dir(repo))
@@ -199,7 +199,7 @@ func List(ctx context.Context, repo string) ([]Info, error) {
 	if err := checkRepoRoot(ctx, repo); err != nil {
 		return nil, nil
 	}
-	out, err := git(ctx, repo, "worktree", "list", "--porcelain")
+	out, err := gitWorktree(ctx, repo, "list", "--porcelain")
 	if err != nil {
 		return nil, err
 	}
@@ -297,18 +297,18 @@ func Remove(ctx context.Context, repo, path string, force bool) error {
 		return ErrUnmanaged
 	}
 	if !target.Exists {
-		if _, err := git(ctx, repo, "worktree", "prune"); err != nil {
+		if _, err := gitWorktree(ctx, repo, "prune"); err != nil {
 			return err
 		}
 	} else {
 		if target.Dirty && !force {
 			return ErrDirty
 		}
-		args := []string{"worktree", "remove"}
+		args := []string{"remove"}
 		if force {
 			args = append(args, "--force")
 		}
-		if _, err := git(ctx, repo, append(args, target.Path)...); err != nil {
+		if _, err := gitWorktree(ctx, repo, append(args, target.Path)...); err != nil {
 			return err
 		}
 	}
@@ -320,9 +320,31 @@ func Remove(ctx context.Context, repo, path string, force bool) error {
 	return nil
 }
 
+// Discard removes a worktree cut moments ago, and its branch. Nothing was
+// committed to either, so unlike Remove it never leaves the branch behind. It
+// is for cleaning up after a multi-checkout create that failed part way.
+func Discard(ctx context.Context, repo string, ref contracts.WorktreeRef) {
+	_ = Remove(context.WithoutCancel(ctx), repo, ref.Path, true)
+	_, _ = git(context.WithoutCancel(ctx), repo, "branch", "-D", ref.Branch)
+}
+
+// Restore cuts ref's worktree again, at ref's path, from its branch, after the
+// directory was lost. The branch keeps its commits, so nothing is lost; a branch
+// that is gone cannot be restored.
+func Restore(ctx context.Context, repo string, ref contracts.WorktreeRef) error {
+	if !exists(ctx, repo, ref.Branch) {
+		return fmt.Errorf("branch %q no longer exists", ref.Branch)
+	}
+	if err := Prune(ctx, repo); err != nil {
+		return err
+	}
+	_, err := git(ctx, repo, "worktree", "add", ref.Path, ref.Branch)
+	return err
+}
+
 // Prune drops administrative records of worktrees whose directories are gone.
 func Prune(ctx context.Context, repo string) error {
-	_, err := git(ctx, repo, "worktree", "prune")
+	_, err := gitWorktree(ctx, repo, "prune")
 	return err
 }
 
@@ -378,6 +400,19 @@ func remoteExists(ctx context.Context, repo, branch string) bool {
 }
 
 // git runs one git command in dir and returns its stdout. Errors carry stderr.
+// worktreeMu serializes git's worktree commands in this process. Git reads every
+// worktree of a repository on each add, so two adds at once can fail on each
+// other's half-written entry; the build that loses would then run in the project
+// checkout.
+var worktreeMu sync.Mutex
+
+// gitWorktree runs a `git worktree` command under worktreeMu.
+func gitWorktree(ctx context.Context, repo string, args ...string) (string, error) {
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
+	return git(ctx, repo, append([]string{"worktree"}, args...)...)
+}
+
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	out, err := gitRun(ctx, dir, nil, nil, args...)
 	return string(out), err

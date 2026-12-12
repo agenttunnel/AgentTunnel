@@ -3,7 +3,7 @@
 // draft, so typing a rule re-renders nothing else.
 
 import { useState } from "react";
-import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../App";
+import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
@@ -38,7 +38,7 @@ export function AutopilotSection({
   rpc: Rpc | null;
   saved: AutopilotView;
   serving?: AutopilotServeStatus;
-  saveSettings: (label: string, patch: object, undo: object) => Promise<SettingsView>;
+  saveSettings: (patch: object) => Promise<SettingsView>;
   onSaved: () => void;
   harnessOptionsFor: (current: string) => DropdownOption[];
   modelOptions: (harness: string, current: string) => DropdownOption[];
@@ -53,7 +53,7 @@ export function AutopilotSection({
   const save = async (next: AutopilotView) => {
     if (!rpc) return;
     try {
-      const s = await saveSettings("autopilot", { autopilot: next }, { autopilot: saved });
+      const s = await saveSettings({ autopilot: next });
       if (s.autopilot) setDraft(s.autopilot);
       setError(null);
       onSaved();

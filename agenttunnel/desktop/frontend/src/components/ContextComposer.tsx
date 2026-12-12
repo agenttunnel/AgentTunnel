@@ -27,6 +27,8 @@ import {
   type ContextCard,
 } from "../lib/contextCompose";
 import { getPref, setLocalPref } from "../lib/prefs";
+import type { Rpc } from "../lib/rpc";
+import { ContextCardSheet } from "./ContextCardSheet";
 
 /**
  * The thread's context hub as a graph. Left to right: the owners that saved
@@ -48,6 +50,8 @@ type Props = {
   roleNames: Record<string, string>;
   /** Receives a group's composed text; the host puts it in the composer. */
   onUse: (text: string) => void;
+  rpcRef: { readonly current: Rpc | null };
+  onError: (message: string) => void;
 };
 
 const MIME = "application/x-agenttunnel-context-card";
@@ -59,14 +63,14 @@ type CardNodeProps = {
   x: number;
   y: number;
   inActive: boolean;
-  onAdd: (title: string) => void;
+  onOpen: (title: string) => void;
 };
 
-const CardNode = memo(function CardNode({ card, owner, x, y, inActive, onAdd }: CardNodeProps) {
+const CardNode = memo(function CardNode({ card, owner, x, y, inActive, onOpen }: CardNodeProps) {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      onAdd(card.title);
+      onOpen(card.title);
     }
   };
   return (
@@ -76,9 +80,9 @@ const CardNode = memo(function CardNode({ card, owner, x, y, inActive, onAdd }: 
       role="button"
       tabIndex={0}
       draggable
-      title={`${card.title}\n\n${card.text}\n\nClick, or press Enter, to add it to the active group. Drag it onto any group.`}
-      aria-label={`${card.title}, from ${owner}. Add to the active group`}
-      onClick={() => onAdd(card.title)}
+      title={`${card.title}\n\n${card.text}\n\nClick, or press Enter, to read and edit it. Drag it onto any group.`}
+      aria-label={`${card.title}, from ${owner}. Open`}
+      onClick={() => onOpen(card.title)}
       onKeyDown={onKey}
       onDragStart={(e) => {
         e.dataTransfer.setData(MIME, card.title);
@@ -92,9 +96,20 @@ const CardNode = memo(function CardNode({ card, owner, x, y, inActive, onAdd }: 
   );
 });
 
-export function ContextComposer({ threadId, shared, sharedOrder, sharedAuthors, agents, roleNames, onUse }: Props) {
+export function ContextComposer({
+  threadId,
+  shared,
+  sharedOrder,
+  sharedAuthors,
+  agents,
+  roleNames,
+  onUse,
+  rpcRef,
+  onError,
+}: Props) {
   const [compose, setCompose] = useState<Compose>(() => parseCompose(getPref(composePrefKey(threadId))));
   const [over, setOver] = useState<string | null>(null);
+  const [openTitle, setOpenTitle] = useState<string | null>(null);
 
   const cards = useMemo(() => deriveCards(shared, sharedOrder, sharedAuthors), [shared, sharedOrder, sharedAuthors]);
   const owners = useMemo(() => deriveOwners(cards, agents, roleNames), [cards, agents, roleNames]);
@@ -112,6 +127,9 @@ export function ContextComposer({ threadId, shared, sharedOrder, sharedAuthors, 
   useEffect(() => setLocalPref(composePrefKey(threadId), JSON.stringify(compose)), [threadId, compose]);
 
   const add = useCallback((title: string) => setCompose((c) => addCard(c, title)), []);
+  const open = useCallback((title: string) => setOpenTitle(title), []);
+  // A card that left the hub (removed by its owner or the user) closes its sheet.
+  const opened = openTitle ? byTitle.get(openTitle) : undefined;
   const active = compose.groups.find((g) => g.id === compose.active);
   const activeCards = useMemo(() => new Set(active?.cards ?? []), [active]);
 
@@ -195,7 +213,7 @@ export function ContextComposer({ threadId, shared, sharedOrder, sharedAuthors, 
                 x={p.x}
                 y={p.y}
                 inActive={activeCards.has(c.title)}
-                onAdd={add}
+                onOpen={open}
               />
             );
           })}
@@ -283,6 +301,18 @@ export function ContextComposer({ threadId, shared, sharedOrder, sharedAuthors, 
           </div>
         </div>
       </div>
+      {opened && (
+        <ContextCardSheet
+          key={opened.title}
+          threadId={threadId}
+          card={opened}
+          ownerName={ownerName(opened.ownerId)}
+          rpcRef={rpcRef}
+          onError={onError}
+          onAddToGroup={() => add(opened.title)}
+          onClose={() => setOpenTitle(null)}
+        />
+      )}
     </div>
   );
 }
