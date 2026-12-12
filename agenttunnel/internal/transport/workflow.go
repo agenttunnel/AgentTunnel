@@ -46,7 +46,11 @@ func (d *Dispatcher) StartWorkflows(ctx context.Context) func() {
 	events, unsub := d.engine.SubscribeAll()
 	loopCtx, cancel := context.WithCancel(ctx)
 	wake := make(chan struct{}, 1)
+	// The wake channel is read under the runner lock elsewhere (wfWake), so
+	// the write takes it too.
+	d.wf.mu.Lock()
 	d.wf.wake = wake
+	d.wf.mu.Unlock()
 	d.wfLoad()
 
 	var wg sync.WaitGroup

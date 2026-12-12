@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +34,9 @@ var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // Open returns the store rooted at dir, creating it when missing.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "schedules"), 0o755); err != nil {
 		return nil, err
 	}
 	return &Store{dir: dir, now: time.Now}, nil
@@ -124,8 +128,8 @@ func (s *Store) SeedOnce(w Workflow) error {
 	return os.WriteFile(marker, nil, 0o644)
 }
 
-// Delete removes a workflow definition. Runs keep their own copy, so their
-// history survives it.
+// Delete removes a workflow definition and the schedules that run it. Runs
+// keep their own copy, so their history survives it.
 func (s *Store) Delete(id string) error {
 	if !idRe.MatchString(id) {
 		return fmt.Errorf("workflow %q: %w", id, ErrNotFound)
@@ -136,7 +140,128 @@ func (s *Store) Delete(id string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("workflow %q: %w", id, ErrNotFound)
 	}
+	if err != nil {
+		return err
+	}
+	for _, sc := range s.schedulesLocked() {
+		if sc.WorkflowID == id {
+			if err := os.Remove(s.schedulePath(sc.ID)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// SaveSchedule stores a schedule, assigning an id to a new one. The caller has
+// already run PrepareSchedule; the store only writes what it was handed.
+func (s *Store) SaveSchedule(sc Schedule) (Schedule, error) {
+	if sc.ID == "" {
+		sc.ID = newID("sch")
+	}
+	if !idRe.MatchString(sc.ID) {
+		return sc, fmt.Errorf("schedule id %q is not allowed", sc.ID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sc, writeJSON(s.schedulePath(sc.ID), sc)
+}
+
+// Schedule returns the schedule with id.
+func (s *Store) Schedule(id string) (Schedule, error) {
+	var sc Schedule
+	if !idRe.MatchString(id) {
+		return sc, fmt.Errorf("schedule %q: %w", id, ErrNotFound)
+	}
+	sc, err := readSchedule(s.schedulePath(id))
+	if err != nil {
+		return sc, err
+	}
+	return sc, nil
+}
+
+// Schedules returns every saved schedule, oldest first.
+func (s *Store) Schedules() ([]Schedule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schedulesLocked(), nil
+}
+
+// schedulesLocked lists every schedule, oldest first. The caller holds mu.
+func (s *Store) schedulesLocked() []Schedule {
+	entries, err := os.ReadDir(filepath.Join(s.dir, "schedules"))
+	if err != nil {
+		// A store with no schedule yet has no directory to read.
+		return nil
+	}
+	var out []Schedule
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		sc, err := readSchedule(filepath.Join(s.dir, "schedules", e.Name()))
+		if err != nil {
+			continue
+		}
+		out = append(out, sc)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			return strings.Compare(a.ID, b.ID) < 0
+		}
+		return a.CreatedAt.Before(b.CreatedAt)
+	})
+	return out
+}
+
+// UpdateSchedule read-modify-writes one schedule under the store lock. The
+// store hands fn the current entry; fn returning an error aborts with nothing
+// written. An entry deleted under the update answers ErrNotFound, so a fire
+// racing an unschedule can never resurrect its entry.
+func (s *Store) UpdateSchedule(id string, fn func(*Schedule) error) (Schedule, error) {
+	if !idRe.MatchString(id) {
+		return Schedule{}, fmt.Errorf("schedule %q: %w", id, ErrNotFound)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sc, err := readSchedule(s.schedulePath(id))
+	if err != nil {
+		return Schedule{}, err
+	}
+	if err := fn(&sc); err != nil {
+		return Schedule{}, err
+	}
+	return sc, writeJSON(s.schedulePath(id), sc)
+}
+
+// DeleteSchedule removes one schedule. Its workflow and runs are untouched.
+func (s *Store) DeleteSchedule(id string) error {
+	if !idRe.MatchString(id) {
+		return fmt.Errorf("schedule %q: %w", id, ErrNotFound)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := os.Remove(s.schedulePath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("schedule %q: %w", id, ErrNotFound)
+	}
 	return err
+}
+
+func (s *Store) schedulePath(id string) string {
+	return filepath.Join(s.dir, "schedules", id+".json")
+}
+
+func readSchedule(path string) (Schedule, error) {
+	var sc Schedule
+	if err := readJSON(path, &sc); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return sc, ErrNotFound
+		}
+		return sc, err
+	}
+	return sc, nil
 }
 
 // SaveRun stores a run's state. A run with no id gets one.
