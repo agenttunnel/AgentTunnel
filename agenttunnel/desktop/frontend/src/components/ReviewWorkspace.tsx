@@ -97,6 +97,9 @@ export function ReviewWorkspace({
   // Findings picked to be fixed together, by key.
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [spawning, setSpawning] = useState("");
+  // Publishes made from here, by finding key: "" while in flight, then the
+  // comment's URL, which covers the gap until the daemon's event lands.
+  const [sent, setSent] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState("");
   // Bumps whenever the desk should read the checkout again: the daemon saw it
   // move, the socket came back, or the desk was just opened.
@@ -220,6 +223,18 @@ export function ReviewWorkspace({
       setSpawning("");
     }
   };
+
+  const publish = async (finding: Finding) => {
+    setSent((s) => ({ ...s, [finding.key]: "" }));
+    try {
+      const { url } = await rpc.call<{ url: string }>("review.publish", { threadId: thread.id, finding });
+      setSent((s) => ({ ...s, [finding.key]: url }));
+    } catch (e) {
+      setSent(({ [finding.key]: _, ...rest }) => rest);
+      onError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const forge = requestLabel(thread.reviewUrl ?? "").startsWith("MR") ? "MR" : "PR";
 
   const review = {
     url: branch?.url ?? thread.reviewUrl ?? "",
@@ -417,6 +432,7 @@ export function ReviewWorkspace({
                 const child = link ? childOf(link) : undefined;
                 const busy = (child?.runningAgents ?? 0) > 0;
                 const others = link ? link.findings.length - 1 : 0;
+                const comment = thread.reviewPublished?.find((x) => x.key === f.key)?.url || sent[f.key];
                 return (
                   <article key={f.key} className={`rv-finding sev-${f.severity}${dismissed ? " set-aside" : ""}${selected.has(f.key) && !link && !dismissed ? " picked" : ""}`}>
                     <div className="rv-finding-top">
@@ -493,6 +509,16 @@ export function ReviewWorkspace({
                           </button>
                         </>
                       )}
+                      {thread.reviewUrl &&
+                        (comment ? (
+                          <button type="button" title={comment} onClick={() => openExternal(comment)}>
+                            Published ↗
+                          </button>
+                        ) : (
+                          <button type="button" disabled={comment === ""} onClick={() => void publish(f)}>
+                            {comment === "" ? "Publishing…" : `Publish to ${forge}`}
+                          </button>
+                        ))}
                     </div>
                   </article>
                 );

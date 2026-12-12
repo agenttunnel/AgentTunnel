@@ -85,6 +85,8 @@ export type ThreadState = {
   reviewUrl?: string;
   /** The fixes a review handed off, oldest first: which findings went to which thread. */
   reviewFixes?: ReviewFixLink[] | null;
+  /** Findings posted as comments on the request, by finding key. */
+  reviewPublished?: { key: string; url: string }[] | null;
   /** The first review of a multi-request batch; absent for a single review. */
   reviewBatch?: string;
   /** Reviewers that read the change in parallel before the solo reviewer merges them; 0, 1 or absent is one. */
