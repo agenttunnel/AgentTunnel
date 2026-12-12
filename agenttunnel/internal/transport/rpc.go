@@ -1080,7 +1080,7 @@ func (d *Dispatcher) toolContext(reqCtx context.Context, threadID contracts.Thre
 // Handle executes one RPC method, recording it in the action log.
 func (d *Dispatcher) Handle(ctx context.Context, req Request) (any, error) {
 	start := time.Now()
-	result, err := d.handle(ctx, req)
+	result, err := d.route(ctx, req)
 	d.auditLog("rpc", map[string]any{
 		"method": req.Method,
 		"ms":     time.Since(start).Milliseconds(),

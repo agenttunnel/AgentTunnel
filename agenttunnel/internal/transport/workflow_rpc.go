@@ -14,14 +14,17 @@ import (
 // experimental setting is off.
 var errWorkflowsOff = errors.New("workflows are experimental; enable them in Settings")
 
-// workflowRPC serves the workflow.* methods. Saving, duplicating and starting a
-// run are the gated entry points. Reading, deleting, deciding and stopping stay
-// open, so a run already in flight keeps moving when the setting is turned off.
+// workflowRPC serves the workflow.* methods. Saving, duplicating, starting a
+// run and scheduling one are the gated entry points. Reading, deleting,
+// deciding, stopping and unscheduling stay open, so a run already in flight
+// keeps moving when the setting is turned off, and a schedule can still be
+// taken down.
 func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if d.workflows == nil {
 		return nil, errors.New("workflows are unavailable")
 	}
-	gated := method == "workflow.save" || method == "workflow.duplicate" || method == "workflow.run"
+	gated := method == "workflow.save" || method == "workflow.duplicate" ||
+		method == "workflow.run" || method == "workflow.schedule"
 	if gated && (d.settings == nil || !d.settings.Workflows()) {
 		return nil, errWorkflowsOff
 	}
@@ -146,8 +149,57 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 			return nil, err
 		}
 		return d.WorkflowStop(p.RunID)
+
+	case "workflow.schedule":
+		var p struct {
+			WorkflowID string            `json:"workflowId"`
+			Cron       string            `json:"cron"`
+			Task       string            `json:"task"`
+			Inputs     map[string]string `json:"inputs"`
+			ProjectID  string            `json:"projectId"`
+			General    bool              `json:"general"`
+		}
+		if err := decode(raw, &p); err != nil {
+			return nil, err
+		}
+		def, err := d.workflows.Get(p.WorkflowID)
+		if err != nil {
+			return nil, err
+		}
+		sc, err := workflow.PrepareSchedule(def, workflow.Schedule{
+			Cron: p.Cron, Task: p.Task, Inputs: p.Inputs,
+			ProjectID: p.ProjectID, General: p.General,
+		}, d.clock())
+		if err != nil {
+			return nil, err
+		}
+		return d.workflows.SaveSchedule(sc)
+
+	case "workflow.schedules":
+		return d.workflows.Schedules()
+
+	case "workflow.unschedule":
+		var p struct {
+			ScheduleID string `json:"scheduleId"`
+		}
+		if err := decode(raw, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, d.workflows.DeleteSchedule(p.ScheduleID)
 	}
 	return nil, fmt.Errorf("unknown workflow method %q", method)
+}
+
+// route sends the workflow scheduling methods to the workflow dispatcher and
+// every other method to the dispatch switch in handle. The switch is being
+// restructured in parallel; new entry points reach Handle through here instead
+// of extending its case list.
+func (d *Dispatcher) route(ctx context.Context, req Request) (any, error) {
+	switch req.Method {
+	case "workflow.schedule", "workflow.unschedule", "workflow.schedules":
+		return d.workflowRPC(ctx, req.Method, req.Params)
+	}
+	return d.handle(ctx, req)
 }
 
 // WorkflowStop ends a run. Its turns already in flight finish on their own.
