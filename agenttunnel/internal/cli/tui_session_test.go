@@ -773,6 +773,16 @@ func TestTUIDesignView(t *testing.T) {
 	// The save forces the view to read the thread again.
 	waitMoreCalls(t, s, "thread.get", getCalls)
 	run.term.waitNextDraw(t, containsLine("saved design"))
+
+	// The hint names g: plain g opens the editor too, not just ctrl+g.
+	run.keys <- tuiKey{Kind: keyRune, Rune: 'g'}
+	waitMoreCalls(t, s, "design.save", 1)
+	if err := json.Unmarshal(s.waitCall(t, "design.save").params, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(saved.Design, "added in the editor") {
+		t.Fatalf("plain g did not open the editor: %+v", saved)
+	}
 }
 
 // The daemon refuses a design.save while the designer's turn runs; the

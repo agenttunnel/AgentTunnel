@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,66 @@ func TestTuiFixTaskAndTitle(t *testing.T) {
 		if !strings.Contains(task, want) {
 			t.Fatalf("group brief missing %q:\n%s", want, task)
 		}
+	}
+}
+
+// The branch header is the heavy read — its reply carries the whole base
+// diff — so it is gated like the graph view's snapshot: the view's plain TTL
+// renewal re-reads the comments but not the branch, and a review.changed
+// push (or r) reads it again.
+func TestTUIReviewBranchReadingIsEventDriven(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewReview)
+	if !ok {
+		t.Fatal("the review view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	m := tuiViewModel()
+	c := &tuiFakeCaller{replies: map[string]string{
+		"thread.get":    `{"exists":true,"interview":true,"messages":[{"author":"solo","text":"no fence"}],"reviewThreads":[]}`,
+		"review.watch":  `{}`,
+		"review.branch": `{"branch":"feat","base":"main","url":"https://x/1"}`,
+		"review.diff":   `{"files":[],"empty":true}`,
+	}}
+	m.view = tuiViewReview
+	v := tuiViewOf(t, tuiViewReview)
+	v.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	counts := func() map[string]int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		out := map[string]int{}
+		for _, call := range c.calls {
+			out[call.method]++
+		}
+		return out
+	}
+	if got := counts()["review.branch"]; got != 1 {
+		t.Fatalf("review.branch read %d times on the first load, want 1", got)
+	}
+
+	// A plain TTL renewal (the gate forced without a change) re-reads the
+	// comments and the diff, never the branch. branchForced stays clear.
+	st := tuiReviewOf(m)
+	st.mu.Lock()
+	st.gate.force = true
+	st.mu.Unlock()
+	v.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	after := counts()
+	if after["review.branch"] != 1 {
+		t.Fatalf("review.branch read %d times on a TTL renewal, want it gated", after["review.branch"])
+	}
+	if after["thread.get"] != 2 || after["review.diff"] != 2 {
+		t.Fatalf("the cheap reads did not renew: %v", after)
+	}
+
+	// A review.changed push forces the branch back in, the way the session
+	// loop's noteEvent sets it.
+	m.noteEvent(Event{Method: "review.changed", Params: json.RawMessage(`{"threadId":"t1"}`)})
+	v.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	if got := counts()["review.branch"]; got != 2 {
+		t.Fatalf("review.branch read %d times after a change push, want the forced re-read", got)
 	}
 }
 

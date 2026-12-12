@@ -186,7 +186,7 @@ func (st *tuiDesignState) key(m *tuiModel, k tuiKey) bool {
 		return true
 	}
 	switch {
-	case k.Kind == keyEditor:
+	case k.Kind == keyEditor || (k.Kind == keyRune && k.Rune == 'g'):
 		if st.threadID == "" || st.mode == "" {
 			st.say("no design or plan to edit on this thread")
 			return true

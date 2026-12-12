@@ -19,6 +19,9 @@ const (
 	tuiViewDeliverables = "deliverables"
 )
 
+// tuiDocWrap is the wrap width for long document text rendered as rows.
+const tuiDocWrap = 200
+
 // tuiKnowledgeOffError is the daemon's word for a knowledge graph that was
 // never wired; it renders as a faint line, not an error.
 const tuiKnowledgeOffError = "the knowledge graph is unavailable"
@@ -80,7 +83,13 @@ func tuiKnowledgeOf(m *tuiModel) *tuiKnowledgeState {
 // out there too, with any expanded node folded back in.
 func (st *tuiKnowledgeState) fetchJob() tuiJob {
 	base := &st.tuiBase
-	detail := st.detail
+	// A copy on the session loop: the job below reads the expansions while
+	// Enter can add one, so it works from its own map. The entries themselves
+	// are never mutated after creation.
+	detail := make(map[string]*tuiNodeDetail, len(st.detail))
+	for k, v := range st.detail {
+		detail[k] = v
+	}
 	return func(ctx context.Context, c cliCaller) func(*tuiModel) {
 		var graph tuiKnowledgeGraphWire
 		if err := c.Call(ctx, "knowledge.graph", nil, &graph); err != nil {
@@ -145,8 +154,12 @@ func tuiKnowledgeRows(graph tuiKnowledgeGraphWire, detail map[string]*tuiNodeDet
 			}
 			push(row, n.ID)
 			if d, expanded := detail[n.ID]; expanded {
-				rows = append(rows, wrapRows(d.node.Body, 200, tuiInk{fg: tuiColDim})...)
-				for range strings.Split(strings.TrimRight(d.node.Body, "\n"), "\n") {
+				// One pass for both rows and nodeAt: wrapped text can take
+				// more rows than the body has lines, so padding by the line
+				// count would shift everything below the expansion.
+				bodyRows := wrapRows(d.node.Body, tuiDocWrap, tuiInk{fg: tuiColDim})
+				rows = append(rows, bodyRows...)
+				for range bodyRows {
 					nodeAt = append(nodeAt, "")
 				}
 				for _, e := range d.edges {
@@ -407,7 +420,7 @@ func (st *tuiDeliverablesState) key(m *tuiModel, k tuiKey) bool {
 			if err := c.Call(ctx, "markdown.read", map[string]string{"threadId": item.threadID, "path": item.path}, &doc); err != nil {
 				return tuiViewErrJob(&st.tuiBase, err)
 			}
-			docRows := wrapRows(doc.Text, 200, tuiInk{fg: tuiColText})
+			docRows := wrapRows(doc.Text, tuiDocWrap, tuiInk{fg: tuiColText})
 			return func(m *tuiModel) {
 				st := tuiDeliverablesOf(m)
 				if st.cursor >= len(st.itemAt) || st.itemAt[st.cursor] != item {

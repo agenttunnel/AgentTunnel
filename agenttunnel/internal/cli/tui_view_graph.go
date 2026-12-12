@@ -101,26 +101,28 @@ func (st *tuiGraphState) load(ctx context.Context, c cliCaller, m *tuiModel) {
 	}
 }
 
-// reloadSnapshot queues the mailbox snapshot read now. The fold stamps the
-// seq it was read at; if the seq moves again mid-flight the next due check
-// simply reads again.
+// reloadSnapshot queues the mailbox snapshot read now. The thread id is
+// captured here, on the session loop — a job never reads the model back, so
+// it cannot race a focus change. The fold stamps the seq it was read at; if
+// the seq moves again mid-flight the next due check simply reads again.
 func (st *tuiGraphState) reloadSnapshot(m *tuiModel) {
-	seq := m.threadEventSeq[st.threadID]
+	threadID := st.threadID
+	seq := m.threadEventSeq[threadID]
 	m.startJob(func(ctx context.Context, c cliCaller) func(*tuiModel) {
 		var snapshot tuiGraphSnapshotWire
-		if err := c.Call(ctx, "thread.get", map[string]string{"threadId": st.threadID}, &snapshot); err != nil {
+		if err := c.Call(ctx, "thread.get", map[string]string{"threadId": threadID}, &snapshot); err != nil {
 			return tuiViewErrJob(&st.tuiBase, err)
 		}
 		arcs := tuiGraphArcs(snapshot.Mailbox)
 		return func(m *tuiModel) {
 			g := tuiGraphOf(m)
-			if g.threadID != st.threadID {
+			if g.threadID != threadID {
 				return
 			}
 			g.mailbox, g.arcs = snapshot.Mailbox, arcs
 			g.refreshRows()
 			g.snapGate.loaded, g.snapGate.at, g.snapGate.seq = true, time.Now(), seq
-			g.snapGate.force, g.snapGate.threadID = false, st.threadID
+			g.snapGate.force, g.snapGate.threadID = false, threadID
 		}
 	})
 }

@@ -236,7 +236,9 @@ func renderAutoModels(ctx context.Context, env *Env, c cliCaller, ref string, se
 		return err
 	}
 	models := map[string][]string{}
-	if len(sets) > 0 {
+	if !clear {
+		// Both the bare read and the --set path need the thread's current
+		// allowlist: the bare one to print it, the set one to merge into it.
 		st, err := fetchTuiThreadState(ctx, c, row.ID)
 		if err != nil {
 			return err
@@ -244,9 +246,9 @@ func renderAutoModels(ctx context.Context, env *Env, c cliCaller, ref string, se
 		for h, ms := range st.AutoApprovedModels {
 			models[h] = append([]string(nil), ms...)
 		}
-		for _, set := range sets {
-			models[set.harness] = set.models
-		}
+	}
+	for _, set := range sets {
+		models[set.harness] = set.models
 	}
 	if clear || len(sets) > 0 {
 		if err := c.Call(ctx, "thread.setAutoApprovedModels", map[string]any{"threadId": row.ID, "models": models}, nil); err != nil {

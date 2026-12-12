@@ -24,6 +24,12 @@ const tuiViewReview = "review"
 // on screen — the desktop's REVIEW_BEAT_MS.
 const tuiReviewBeat = 20 * time.Second
 
+// tuiReviewBranchTTL is the branch header's fallback re-read while the tab
+// is open; a review.changed push or r re-reads it at once. The desktop is
+// event-driven here, so the fallback is only a safety net, deliberately far
+// slower than the view's comment cadence.
+const tuiReviewBranchTTL = 5 * time.Minute
+
 // tuiInterviewOpener is the first turn an opened review starts with: the
 // desktop's INTERVIEW_OPENER.
 const tuiInterviewOpener = "Take in this PR, then walk me through it."
@@ -119,6 +125,14 @@ type tuiReviewState struct {
 	marked map[string]bool
 	// watchAt is when review.watch last beat.
 	watchAt time.Time
+	// The branch read is heavy — the reply carries the whole base diff,
+	// clipped at 2MB — so it never rides the view's fast TTL. It re-reads
+	// when a review.changed push or a manual reload forced it (branchForced),
+	// when the focus changed, or on the long fallback. All guarded by mu,
+	// because noteEvent forces it from the event path.
+	branchAt       time.Time
+	branchForced   bool
+	branchThreadID string
 }
 
 func tuiReviewOf(m *tuiModel) *tuiReviewState {
@@ -127,13 +141,22 @@ func tuiReviewOf(m *tuiModel) *tuiReviewState {
 
 // fetchJob reads the thread, the diff and the review comments in the
 // background, and lays the rows out there too so each paint only windows
-// them. On a review it beats review.watch first and reads the branch header
-// and the findings. The fold drops the result if the focus moved to another
-// thread meanwhile.
+// them. On a review it beats review.watch first and reads the findings; the
+// branch header is gated (see branchForced) because its reply is the heavy
+// one. The rows are built without the space-marks; the fold re-applies them
+// on the session loop, so the job never reads the model back. The fold drops
+// the result if the focus moved to another thread meanwhile.
 func (st *tuiReviewState) fetchJob() tuiJob {
 	id := st.threadID
 	base := &st.tuiBase
 	watch := st
+	branch := st.branch
+	// The branch gate is read here, on the loop; the job below never reads
+	// the model's state.
+	st.mu.Lock()
+	branchDue := st.branchForced || st.branchThreadID != id || st.branchAt.IsZero() ||
+		time.Since(st.branchAt) >= tuiReviewBranchTTL
+	st.mu.Unlock()
 	return func(ctx context.Context, c cliCaller) func(*tuiModel) {
 		if id == "" {
 			return func(m *tuiModel) {
@@ -148,7 +171,8 @@ func (st *tuiReviewState) fetchJob() tuiJob {
 		if err := c.Call(ctx, "thread.get", map[string]string{"threadId": id}, &thread); err != nil {
 			return tuiViewErrJob(base, err)
 		}
-		branch, findings := tuiReviewBranchWire{}, []tuiFinding{}
+		findings := []tuiFinding{}
+		readBranch := false
 		if thread.Interview {
 			// The watch keeps the daemon watching this checkout; its beat is
 			// the desktop's. A failed beat is retried after the interval.
@@ -163,8 +187,11 @@ func (st *tuiReviewState) fetchJob() tuiJob {
 				watch.watchAt = time.Now()
 				watch.mu.Unlock()
 			}
-			if err := c.Call(ctx, "review.branch", map[string]string{"threadId": id}, &branch); err != nil {
-				return tuiViewErrJob(base, err)
+			if branchDue {
+				if err := c.Call(ctx, "review.branch", map[string]string{"threadId": id}, &branch); err != nil {
+					return tuiViewErrJob(base, err)
+				}
+				readBranch = true
 			}
 			findings = tuiParseFindings(tuiSoloTexts(thread.Messages))
 		}
@@ -172,7 +199,9 @@ func (st *tuiReviewState) fetchJob() tuiJob {
 		if err := c.Call(ctx, "review.diff", map[string]string{"threadId": id}, &diff); err != nil {
 			return tuiViewErrJob(base, err)
 		}
-		rows, anchors, findingKeys := tuiReviewRows(diff, thread, branch, findings, watch.marked)
+		// The marks are re-applied in the fold, on the loop; the job passes nil
+		// so it never reads the marked map.
+		rows, anchors, findingKeys := tuiReviewRows(diff, thread, branch, findings, nil)
 		open := 0
 		for _, t := range thread.ReviewThreads {
 			if t.Status == "open" {
@@ -185,8 +214,22 @@ func (st *tuiReviewState) fetchJob() tuiJob {
 				return // the user focused another thread meanwhile
 			}
 			st.interview, st.pipelineFrom = thread.Interview, thread.PipelineFrom
-			st.branch, st.findings, st.fixes = branch, findings, thread.ReviewFixes
+			st.findings, st.fixes = findings, thread.ReviewFixes
 			st.rows, st.anchors, st.findingKeys, st.open = rows, anchors, findingKeys, open
+			if readBranch {
+				st.branch = branch
+				st.mu.Lock()
+				st.branchAt, st.branchForced = time.Now(), false
+				st.branchThreadID = id
+				st.mu.Unlock()
+			}
+			// The space-marks survive the rebuild: re-mark the marked rows
+			// here, on the loop.
+			for i, key := range findingKeys {
+				if key != "" && st.marked[key] {
+					st.rows[i] = tuiFindingRow(st.findingByKey(key), true)
+				}
+			}
 			st.cursor = tuiMoveCursor(st.cursor, 0, len(st.rows))
 		}
 	}
@@ -559,6 +602,9 @@ func (st *tuiReviewState) key(m *tuiModel, k tuiKey) bool {
 			return "review submitted", err
 		})
 	case k.Kind == keyRune && k.Rune == 'r':
+		st.mu.Lock()
+		st.branchForced = true
+		st.mu.Unlock()
 		tuiReloadJob(m, &st.tuiBase, st.fetchJob())
 	default:
 		return false
@@ -609,6 +655,7 @@ func (st *tuiReviewState) focus(m *tuiModel) {
 		st.marked, st.watchAt = map[string]bool{}, time.Time{}
 		st.mu.Lock()
 		st.gate.force = true
+		st.branchAt, st.branchForced, st.branchThreadID = time.Time{}, false, id
 		st.mu.Unlock()
 	}
 }

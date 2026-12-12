@@ -69,6 +69,20 @@ func TestTUIKnowledgeGraphAndOff(t *testing.T) {
 		}
 	}
 
+	// long lines wrap to several rows; the parallel arrays must grow together
+	var graph tuiKnowledgeGraphWire
+	if err := json.Unmarshal([]byte(mustJSONString(t, knowledgeGraphScript())), &graph); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", 450)
+	detail := map[string]*tuiNodeDetail{"kn_req1": {node: knowledgeNodeWire{
+		ID: "kn_req1", Kind: "requirement", Title: "Terminal parity", Body: long + "\nline two",
+	}}}
+	nodeRows, nodeAt := tuiKnowledgeRows(graph, detail)
+	if len(nodeRows) != len(nodeAt) {
+		t.Fatalf("rows=%d nodeAt=%d: a wrapped body desynced the parallel arrays", len(nodeRows), len(nodeAt))
+	}
+
 	// A knowledge-off daemon: the answer is a faint line, not an error.
 	c2 := &tuiFakeCaller{
 		replies: map[string]string{},

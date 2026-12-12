@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,58 @@ func TestReturnCommandSendsTheText(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output %q missing %q", out.String(), want)
 		}
+	}
+}
+
+// The note and the return text are free text: no quoting needed, the words
+// past the thread reference join into one string.
+func TestAdvanceRunTakesAnUnquotedNote(t *testing.T) {
+	s := knobServer()
+	s.results["project.list"] = []map[string]any{} // the Connect ping
+	s.results["pipeline.advance"] = map[string]any{"threadId": "th_next789", "created": true}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	env, _ := newUsageTestEnv()
+	env.DaemonURL = "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	if err := runAdvance(context.Background(), env, []string{"th_abc", "ship", "it", "now", "--mode", "plan"}); err != nil {
+		t.Fatalf("runAdvance: %v", err)
+	}
+	var params struct {
+		ThreadID string `json:"threadId"`
+		Note     string `json:"note"`
+		Mode     string `json:"mode"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "pipeline.advance").params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.ThreadID != "th_abc123" || params.Note != "ship it now" || params.Mode != "plan" {
+		t.Fatalf("pipeline.advance params = %+v, want the three-word note joined", params)
+	}
+}
+
+// A multi-word return text also needs no quotes.
+func TestReturnRunTakesUnquotedText(t *testing.T) {
+	s := knobServer()
+	s.results["project.list"] = []map[string]any{} // the Connect ping
+	s.results["pipeline.return"] = map[string]any{"threadId": "th_prev000", "created": false}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	env, _ := newUsageTestEnv()
+	env.DaemonURL = "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	if err := runReturn(context.Background(), env, []string{"th_abc", "fix", "the", "flaky", "test"}); err != nil {
+		t.Fatalf("runReturn: %v", err)
+	}
+	var params struct {
+		ThreadID string `json:"threadId"`
+		Text     string `json:"text"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "pipeline.return").params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Text != "fix the flaky test" {
+		t.Fatalf("pipeline.return text = %q, want the four words joined", params.Text)
 	}
 }
 
@@ -172,6 +225,38 @@ func TestThreadKnobCLIParamsAndOutput(t *testing.T) {
 	}
 	if cleared.Models == nil || len(cleared.Models) != 0 {
 		t.Fatalf("--clear sent %v, want an explicitly empty map", cleared.Models)
+	}
+}
+
+// A bare `automodels <thread>` reads and prints the thread's own allowlist —
+// the same read the --set path merges into — instead of always claiming the
+// thread inherits the environment's.
+func TestAutomodelsBareReadsTheAllowlist(t *testing.T) {
+	s := knobServer()
+	s.results["thread.get"] = map[string]any{
+		"autoApprovedModels": map[string]any{"codex": []string{"gpt-5"}, "claude": []string{"opus"}},
+	}
+	c := dialScripted(t, s)
+
+	env, out := newUsageTestEnv()
+	if err := renderAutoModels(context.Background(), env, c, "th_abc", nil, false); err != nil {
+		t.Fatalf("renderAutoModels(bare): %v", err)
+	}
+	if !strings.Contains(out.String(), "claude") || !strings.Contains(out.String(), "codex: gpt-5") {
+		t.Fatalf("bare output = %q, want the thread's own allowlist", out.String())
+	}
+	if tuiCallCount(s, "thread.setAutoApprovedModels") != 0 {
+		t.Fatal("a bare read must not write the allowlist back")
+	}
+
+	// A thread with no allowlist of its own says so.
+	s.results["thread.get"] = map[string]any{"exists": true}
+	env, out = newUsageTestEnv()
+	if err := renderAutoModels(context.Background(), env, c, "th_abc", nil, false); err != nil {
+		t.Fatalf("renderAutoModels(empty): %v", err)
+	}
+	if !strings.Contains(out.String(), "inherits the environment's") {
+		t.Fatalf("empty output = %q", out.String())
 	}
 }
 

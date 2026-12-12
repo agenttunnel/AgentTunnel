@@ -103,8 +103,9 @@ shows a PARENT column; `attach` names the parent in its header.
   steering text (`/stop`, `/detach`, `/help`). It leaves when the turn it
   watches ends, or on Ctrl-C (which detaches and leaves the turn running).
 - `advance <thread> [note] [--mode plan|implement]`: hand a thread's output to
-  the next pipeline stage. A design thread is asked where it hands off when
-  no `--mode` is named; the reply prints the stage the work landed on.
+  the next pipeline stage. A design thread hands off to a plan by default —
+  the daemon's own rule — unless `--mode implement` names the build; the
+  reply prints the stage the work landed on.
 - `return <thread> <text>`: send text back to the pipeline stage before a
   thread — a review's findings to its build, a build's question to its plan.
 - `ralph <thread> <on|off>`, `leads <thread> <n>`,

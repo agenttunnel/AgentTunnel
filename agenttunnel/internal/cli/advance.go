@@ -26,8 +26,10 @@ func init() {
 }
 
 // parsePipelineArgs splits the positional arguments from the flags the
-// pipeline commands take. Exactly want positionals are required; the mode
-// flag must name plan or implement, and only advance accepts it.
+// pipeline commands take. At least want positionals are required; the words
+// past them are free text — the note of an advance, the text of a return —
+// so neither needs quoting. The mode flag must name plan or implement, and
+// only advance accepts it.
 func parsePipelineArgs(usage string, args []string, want int, withMode bool) (pos []string, mode string, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -44,7 +46,7 @@ func parsePipelineArgs(usage string, args []string, want int, withMode bool) (po
 			pos = append(pos, arg)
 		}
 	}
-	if len(pos) != want {
+	if len(pos) < want {
 		return nil, "", usageError("usage: %s", usage)
 	}
 	if mode != "" && mode != "plan" && mode != "implement" {
@@ -59,10 +61,7 @@ func runAdvance(ctx context.Context, env *Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	note := ""
-	if len(pos) > 1 {
-		note = strings.Join(pos[1:], " ")
-	}
+	note := strings.Join(pos[1:], " ")
 	c, err := connectReadOnly(ctx, env)
 	if err != nil {
 		return err
@@ -82,7 +81,7 @@ func runReturn(ctx context.Context, env *Env, args []string) error {
 		return err
 	}
 	defer c.Close()
-	return renderReturn(ctx, env, c, pos[0], pos[1])
+	return renderReturn(ctx, env, c, pos[0], strings.Join(pos[1:], " "))
 }
 
 // pipelineOutcome is what a terminal pipeline move prints: the stage the

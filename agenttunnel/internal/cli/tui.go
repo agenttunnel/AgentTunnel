@@ -797,6 +797,7 @@ func (m *tuiModel) noteEvent(ev Event) {
 		}
 		st.mu.Lock()
 		st.gate.force = true
+		st.branchForced = true
 		st.mu.Unlock()
 		return
 	}
