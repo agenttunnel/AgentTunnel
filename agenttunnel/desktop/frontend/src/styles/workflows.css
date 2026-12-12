@@ -378,3 +378,25 @@
   border: 0;
   padding: 0;
 }
+
+/* Saved schedules: one row per cron entry on the workflows page. */
+.wf-schedules .wf-schedule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wf-schedule-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+/* The custom-expression field under the repeats picker; matches the select's width. */
+.wf-cron {
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}

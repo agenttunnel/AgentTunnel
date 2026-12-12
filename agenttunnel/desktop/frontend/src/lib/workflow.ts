@@ -80,6 +80,57 @@ export type WorkflowRun = {
   startedAt: string;
 };
 
+/** A saved cron entry that starts a workflow run; workflow.schedule's shape. */
+export type WorkflowSchedule = {
+  id: string;
+  workflowId: string;
+  cron: string;
+  /** The task template, {{input}} refs substituted each fire. */
+  task: string;
+  inputs?: Record<string, string>;
+  projectId?: string;
+  general?: boolean;
+  createdAt: string;
+  /** Next fire time; zero means the schedule is broken and never fires. */
+  nextAt: string;
+  lastAt?: string;
+  lastRunId?: string;
+  lastError?: string;
+};
+
+/** The cron presets a schedule can start from; custom expressions allowed. */
+export const CRON_PRESETS: { value: string; label: string }[] = [
+  { value: "0 9 * * *", label: "Every morning at 9:00" },
+  { value: "0 9 * * 1-5", label: "Weekdays at 9:00" },
+  { value: "0 18 * * 5", label: "Fridays at 18:00" },
+  { value: "0 9 * * 1", label: "Mondays at 9:00" },
+  { value: "0 * * * *", label: "Every hour" },
+];
+
+/** cronSummary says what a cron expression does, covering the presets' shapes
+ * by hand; anything else reads as the expression itself. Five fields only:
+ * minute hour day month weekday. */
+export function cronSummary(cron: string): string {
+  const parts = cron.trim().split(/\s+/);
+  // Only shapes cron can hold: numbers, lists, ranges, steps, wildcards.
+  if (parts.length !== 5 || parts.some((p) => !/^[\d*,/-]+$/.test(p))) return `cron: ${cron}`;
+  const [min, hour, day, , dow] = parts;
+  const preset = CRON_PRESETS.find((p) => p.value === cron.trim());
+  if (preset) return preset.label;
+  const hh = (hour.length === 1 ? "0" : "") + hour;
+  const mm = (min.length === 1 ? "0" : "") + min;
+  const at = (h: string, m: string) => ` at ${(h.length === 1 ? "0" : "") + h}:${(m.length === 1 ? "0" : "") + m}`;
+  const when =
+    dow === "*" ? "" : dow === "1-5" ? " on weekdays" : dow === "6,0" || dow === "0,6" ? " on weekends" : ` on weekday ${dow}`;
+  const dayOf = day === "*" ? "" : ` on day ${day} of the month`;
+  if (hour === "*") {
+    const every = /^\*?\/?(\d+)/.exec(min);
+    return min === "0" ? `every hour${dayOf}${when}` : `every ${every?.[1] ?? min} minutes${dayOf}${when}`;
+  }
+  if (min === "*") return `every hour of ${hh}:00${dayOf}${when}`;
+  return `daily${at(hour, mm)}${dayOf}${when}`;
+}
+
 const stageKinds: NodeKind[] = ["design", "plan", "implement", "review"];
 const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review", "compare", "human"];
 

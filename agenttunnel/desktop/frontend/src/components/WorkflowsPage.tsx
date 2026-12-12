@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { NODE_H, contextNode, type DraggedSource, type Workflow, type WorkflowRun } from "../lib/workflow";
+import { CRON_PRESETS, NODE_H, contextNode, cronSummary, type DraggedSource, type Workflow, type WorkflowRun, type WorkflowSchedule } from "../lib/workflow";
 import type { DropdownOption } from "./Dropdown";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { EdgeInspector, WorkflowInspector } from "./WorkflowInspector";
@@ -50,6 +50,10 @@ export function WorkflowsPage({
   const [runFor, setRunFor] = useState<Workflow | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  // Saved cron schedules, and the workflow whose schedule form is open.
+  const [schedules, setSchedules] = useState<WorkflowSchedule[] | null>(null);
+  const [scheduleFor, setScheduleFor] = useState<Workflow | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
 
   useEffect(() => {
     if (openRunId) setOpenRun(openRunId);
@@ -87,15 +91,29 @@ export function WorkflowsPage({
     }
   }, [rpc]);
 
+  const loadSchedules = useCallback(async () => {
+    if (!rpc) return;
+    try {
+      setSchedules(await rpc.call<WorkflowSchedule[]>("workflow.schedules"));
+    } catch {
+      setSchedules([]);
+    }
+  }, [rpc]);
+
   useEffect(() => {
     void load();
     void loadRuns();
+    void loadSchedules();
     if (!rpc) return;
     // Any run change may add, finish or pause a run: re-read the run list.
+    // A schedule firing starts a run, so its next and last times ride along.
     return rpc.onNotification(({ method }) => {
-      if (method === "workflow.changed") void loadRuns();
+      if (method === "workflow.changed") {
+        void loadRuns();
+        void loadSchedules();
+      }
     });
-  }, [rpc, load, loadRuns]);
+  }, [rpc, load, loadRuns, loadSchedules]);
 
   useEffect(() => {
     if (!rpc) return;
@@ -221,6 +239,38 @@ export function WorkflowsPage({
     }
   };
 
+  const startSchedule = async (
+    w: Workflow,
+    f: { project: string; cron: string; task: string; inputs: Record<string, string> },
+  ) => {
+    if (!rpc || !w.id) return;
+    setScheduleError(null);
+    try {
+      await rpc.call<WorkflowSchedule>("workflow.schedule", {
+        workflowId: w.id,
+        cron: f.cron,
+        task: f.task,
+        inputs: f.inputs,
+        projectId: f.project === GENERAL ? "" : f.project,
+        general: f.project === GENERAL,
+      });
+      setScheduleFor(null);
+      void loadSchedules();
+    } catch (e) {
+      setScheduleError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const cancelSchedule = async (id: string) => {
+    if (!rpc) return;
+    try {
+      await rpc.call("workflow.unschedule", { scheduleId: id });
+      void loadSchedules();
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const removeSaved = async (w: Workflow) => {
     if (!rpc || !w.id) return;
     if (confirmDelete !== w.id) {
@@ -269,13 +319,36 @@ export function WorkflowsPage({
   };
 
   const back = (
-    <button className="wf-back" onClick={() => (runFor ? setRunFor(null) : openRun !== null ? setOpenRun(null) : closeEditor())}>
+    <button
+      className="wf-back"
+      onClick={() => {
+        if (scheduleFor) setScheduleFor(null);
+        else if (runFor) setRunFor(null);
+        else if (openRun !== null) setOpenRun(null);
+        else closeEditor();
+      }}
+    >
       ← Workflows
     </button>
   );
 
   // Two pages: the list of workflows and runs, then one workflow's run form,
-  // run, or editor with the whole width to itself.
+  // schedule form, run, or editor with the whole width to itself.
+  if (scheduleFor !== null) {
+    return (
+      <div className="wf-page">
+        {back}
+        <ScheduleForm
+          workflow={scheduleFor}
+          projects={projects}
+          error={scheduleError}
+          onSave={(f) => void startSchedule(scheduleFor, f)}
+          onCancel={() => setScheduleFor(null)}
+        />
+      </div>
+    );
+  }
+
   if (runFor !== null) {
     return (
       <div className="wf-page">
@@ -417,6 +490,16 @@ export function WorkflowsPage({
               >
                 Run
               </button>
+              <button
+                disabled={!rpc || !w.id}
+                title={cronSummary((schedules ?? []).find((s) => s.workflowId === w.id)?.cron ?? "")}
+                onClick={() => {
+                  setScheduleError(null);
+                  setScheduleFor(w);
+                }}
+              >
+                Schedule{(schedules ?? []).some((s) => s.workflowId === w.id) ? " •" : ""}
+              </button>
               <button disabled={!rpc || !w.id} onClick={() => open(w)}>
                 Edit
               </button>
@@ -441,6 +524,41 @@ export function WorkflowsPage({
                 </button>
               </li>
             ))}
+          </ul>
+        </>
+      )}
+      {schedules !== null && schedules.length > 0 && (
+        <>
+          <h3 className="wfl-sub">Scheduled</h3>
+          <ul className="wfl-runs wf-schedules" aria-label="Scheduled workflows">
+            {schedules.map((s) => {
+              const wf = (list ?? []).find((w) => w.id === s.workflowId);
+              const next = s.nextAt && Date.parse(s.nextAt) > 0 ? new Date(s.nextAt) : null;
+              return (
+                <li key={s.id} className="wf-schedule">
+                  <span className="wf-schedule-main">
+                    <strong className="wf-item">{wf?.name ?? s.workflowId}</strong>
+                    <span className="hint">{cronSummary(s.cron)}</span>
+                    <span className="hint">
+                      {next
+                        ? `next ${next.toLocaleString()}`
+                        : "broken — its cron no longer parses, and it never fires"}
+                      {s.lastError ? ` · last try failed: ${s.lastError}` : ""}
+                    </span>
+                  </span>
+                  <span className="wf-row-actions">
+                    {s.lastRunId && (
+                      <button onClick={() => setOpenRun(s.lastRunId ?? null)} title="Open the run the schedule last started">
+                        Last run
+                      </button>
+                    )}
+                    <button className="wf-del" onClick={() => void cancelSchedule(s.id)}>
+                      Cancel
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
@@ -524,6 +642,100 @@ function RunForm({
       <div className="wf-actions">
         <button type="submit" disabled={!task.trim()}>
           Start run
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** ScheduleForm asks for the project, a cron cadence, the task template, and
+ * each declared input, then saves the schedule. It starts from the presets;
+ * any five-field cron expression can be typed instead. The daemon validates
+ * the whole schedule and the error shows here. */
+function ScheduleForm({
+  workflow,
+  projects,
+  error,
+  onSave,
+  onCancel,
+}: {
+  workflow: Workflow;
+  projects: { id: string; name: string }[];
+  error: string | null;
+  onSave: (f: { project: string; cron: string; task: string; inputs: Record<string, string> }) => void;
+  onCancel: () => void;
+}) {
+  const firstPreset = CRON_PRESETS[0].value;
+  const [project, setProject] = useState(projects[0]?.id ?? GENERAL);
+  const [cron, setCron] = useState(firstPreset);
+  const [task, setTask] = useState("");
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  return (
+    <form
+      className="wf-runform"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (task.trim() && cron.trim()) onSave({ project, cron: cron.trim(), task: task.trim(), inputs });
+      }}
+    >
+      <h3>Schedule {workflow.name}</h3>
+      <label className="wf-field">
+        <span>Project</span>
+        <select value={project} onChange={(e) => setProject(e.target.value)}>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+          <option value={GENERAL}>General (no project)</option>
+        </select>
+      </label>
+      <label className="wf-field">
+        <span>Repeats</span>
+        <select value={CRON_PRESETS.some((p) => p.value === cron) ? cron : ""} onChange={(e) => setCron(e.target.value)}>
+          {CRON_PRESETS.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+          <option value="">Custom…</option>
+        </select>
+        <input
+          className="wf-cron"
+          value={cron}
+          aria-label="Cron expression"
+          placeholder="minute hour day month weekday"
+          onChange={(e) => setCron(e.target.value)}
+        />
+        <span className="hint">{cronSummary(cron)}</span>
+      </label>
+      <label className="wf-field">
+        <span>Task each run starts</span>
+        <textarea
+          rows={3}
+          value={task}
+          placeholder="What every run should do; {{input}} refs fill from the fields below"
+          onChange={(e) => setTask(e.target.value)}
+          autoFocus
+        />
+      </label>
+      {(workflow.inputs ?? []).map((input) => (
+        <label className="wf-field" key={input.name}>
+          <span>{input.label || input.name}</span>
+          <input
+            value={inputs[input.name] ?? ""}
+            placeholder={input.default ?? ""}
+            onChange={(e) => setInputs({ ...inputs, [input.name]: e.target.value })}
+          />
+        </label>
+      ))}
+      {error && <p className="wf-error" role="alert">{error}</p>}
+      <div className="wf-actions">
+        <button type="submit" disabled={!task.trim() || !cron.trim()}>
+          Save schedule
         </button>
         <button type="button" onClick={onCancel}>
           Cancel
