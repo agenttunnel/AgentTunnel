@@ -436,10 +436,9 @@ type ThreadSummary struct {
 	Issue    *contracts.IssueRef    `json:"issue,omitempty"`
 	// SoloRuntime is the thread's solo override; nil means orchestrator mode.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
-	// ReviewURL and ReviewBatch are the request a review opened on and the batch
-	// it belongs to; empty for a thread that is not a review or a single one.
-	ReviewURL   string `json:"reviewUrl,omitempty"`
-	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// ReviewURL is the request a review opened on; empty for a thread that is
+	// not a review.
+	ReviewURL string `json:"reviewUrl,omitempty"`
 	// PlanRuntimes is the thread's plan panel; empty means not a plan thread.
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
@@ -1357,7 +1356,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
-					ReviewURL: st.ReviewURL, ReviewBatch: st.ReviewBatch,
+					ReviewURL:     st.ReviewURL,
 					DesignRuntime: st.DesignRuntime,
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -2322,21 +2321,21 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
 			URLs     []string           `json:"urls"`
-			Prompt   string             `json:"prompt"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs, p.Prompt)
+		return d.reviewOpenMany(ctx, p.ThreadID, p.URLs)
 
 	case "review.branch":
 		var p struct {
 			ThreadID contracts.ThreadID `json:"threadId"`
+			Index    int                `json:"index"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		return d.reviewBranch(ctx, p.ThreadID)
+		return d.reviewBranch(ctx, p.ThreadID, p.Index)
 
 	case "review.watch":
 		var p struct {
@@ -2545,6 +2544,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			EndLine  int                `json:"endLine"`
 			Side     string             `json:"side"`
 			Body     string             `json:"body"`
+			PR       int                `json:"pr"`
 		}
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
@@ -2555,6 +2555,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			Line:      p.Line,
 			EndLine:   p.EndLine,
 			Side:      p.Side,
+			PR:        p.PR,
 			Body:      p.Body,
 			AuthorID:  "user",
 			CreatedAt: time.Now().UTC(),
@@ -3273,7 +3274,7 @@ func (d *Dispatcher) deleteThread(ctx context.Context, id contracts.ThreadID, re
 		return fmt.Errorf("%w: thread %q is running; stop it first", domain.ErrInvalidCommand, id)
 	}
 	if removeWorktree && st.Worktree != nil && !st.Worktree.Inherited {
-		if _, err := d.worktreeRemove(ctx, st.ProjectID, st.Worktree.Path, false); err != nil {
+		if err := d.removeOwnedWorktrees(ctx, st); err != nil {
 			return err
 		}
 		// Checkpoint refs live in the repository, not the worktree, so they

@@ -109,6 +109,7 @@ import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import { soloHue } from "./lib/soloIdentity";
+import { requestNumber } from "./lib/reviewBatch";
 import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
@@ -2249,15 +2250,15 @@ export default function App() {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at one or more pull or merge request links: the
-   * daemon fetches each head into a worktree of its own. A batch starts its
-   * sibling reviews on the opener; this thread's own opener is sent by the
-   * wizard. Throws the daemon's reason on failure. */
+  /** Points a review thread at one or more pull or merge request links, all on
+   * this thread: the first is the reviewed PR and the rest are checkouts beside
+   * it. The daemon fetches each head into a worktree of its own. The wizard
+   * sends the opener once these are open. Throws the daemon's reason on failure. */
   const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
-    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
+    else await rpc.call("review.openMany", { threadId: activeId, urls });
     refresh(activeId).catch(() => undefined);
     refreshThreadList();
   };
@@ -2769,6 +2770,9 @@ export default function App() {
   const addComment = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || !draft || !draft.body.trim()) return;
+    // The diff is the thread's own checkout, the review's first request. Naming
+    // it keeps the comment on that PR when the review covers several.
+    const pr = thread?.checkouts?.length && thread.reviewUrl ? requestNumber(thread.reviewUrl) : 0;
     await rpc.call("review.comment", {
       threadId: activeId,
       file: draft.file,
@@ -2776,6 +2780,7 @@ export default function App() {
       endLine: draft.endLine,
       side: draft.side,
       body: draft.body,
+      pr,
     });
     setDraft(null);
     refresh(activeId).catch(() => undefined);

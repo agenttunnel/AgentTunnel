@@ -62,6 +62,9 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 	if !st.Exists || st.ProjectID == "" {
 		return nil
 	}
+	if err := d.restoreCheckouts(ctx, st); err != nil {
+		return err
+	}
 	switch {
 	case st.Worktree == nil && st.Interview:
 		// A PR interview reads the branch the project is on; a fresh worktree
@@ -83,6 +86,26 @@ func (d *Dispatcher) ensureWorktree(ctx context.Context, id contracts.ThreadID, 
 	default:
 		return d.replaceWorktree(ctx, id, hint)
 	}
+}
+
+// restoreCheckouts cuts again each extra checkout whose directory is gone, from
+// its own branch, so the turn never runs in a missing one. A checkout whose
+// branch is gone fails the turn with the reason.
+func (d *Dispatcher) restoreCheckouts(ctx context.Context, st *domain.ThreadState) error {
+	for _, c := range st.Checkouts {
+		if dirExists(c.Worktree.Path) {
+			continue
+		}
+		repo, err := d.projectPath(st.ProjectID)
+		if err != nil {
+			return fmt.Errorf("checkout %s is missing and thread %s has no project to recut it from: %w", c.Worktree.Path, st.ID, err)
+		}
+		if err := worktree.Restore(ctx, repo, c.Worktree); err != nil {
+			return fmt.Errorf("checkout %s for %s is missing and could not be cut again from %s: %w", c.Worktree.Path, c.URL, c.Worktree.Branch, err)
+		}
+		d.auditLog("worktree.restored", map[string]any{"threadId": string(st.ID), "path": c.Worktree.Path})
+	}
+	return nil
 }
 
 // cutFirstWorktree gives a thread with none its worktree: a top-level thread's
@@ -156,8 +179,10 @@ func (d *Dispatcher) refollowParent(ctx context.Context, id, parentID contracts.
 	return d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeAttach, ThreadID: id, Worktree: inheritWorktree(parent.Worktree)})
 }
 
-// detachOwners clears the worktree from every top-level thread that owns path.
-// Subthreads keep their inherited ref; the turn-start gate re-points them.
+// detachOwners clears the worktree from every top-level thread that owns path,
+// and drops path from the extra checkouts of a review that has it. Subthreads
+// keep their inherited ref; the turn-start gate re-points them. A dropped
+// checkout is not restored by the next turn.
 func (d *Dispatcher) detachOwners(ctx context.Context, path string) error {
 	ids, err := d.engine.Threads(ctx)
 	if err != nil {
@@ -165,11 +190,22 @@ func (d *Dispatcher) detachOwners(ctx context.Context, path string) error {
 	}
 	for _, id := range ids {
 		st, err := d.engine.State(ctx, id)
-		if err != nil || st.Worktree == nil || st.Worktree.Inherited || !worktree.SamePath(st.Worktree.Path, path) {
+		if err != nil {
 			continue
 		}
-		if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeDetach, ThreadID: id}); err != nil {
-			return err
+		if st.Worktree != nil && !st.Worktree.Inherited && worktree.SamePath(st.Worktree.Path, path) {
+			if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeDetach, ThreadID: id}); err != nil {
+				return err
+			}
+		}
+		for _, c := range st.Checkouts {
+			if !worktree.SamePath(c.Worktree.Path, path) {
+				continue
+			}
+			ref := contracts.WorktreeRef{Path: c.Worktree.Path}
+			if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeDetach, ThreadID: id, Worktree: &ref}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -302,6 +338,60 @@ func (d *Dispatcher) dropWorktree(ctx context.Context, projectID string, ref *co
 	}
 }
 
+// ownedWorktrees are the worktrees a thread owns: its own unless it borrows one,
+// and each extra checkout. Deleting the thread removes them.
+func ownedWorktrees(st *domain.ThreadState) []contracts.WorktreeRef {
+	var out []contracts.WorktreeRef
+	if st.Worktree != nil && !st.Worktree.Inherited {
+		out = append(out, *st.Worktree)
+	}
+	for _, c := range st.Checkouts {
+		out = append(out, c.Worktree)
+	}
+	return out
+}
+
+// usesWorktree reports whether a thread works in the directory path, as its own
+// or borrowed worktree or as one of its extra checkouts.
+func usesWorktree(st *domain.ThreadState, path string) bool {
+	if st.Worktree != nil && worktree.SamePath(st.Worktree.Path, path) {
+		return true
+	}
+	for _, c := range st.Checkouts {
+		if worktree.SamePath(c.Worktree.Path, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeOwnedWorktrees removes every worktree a thread owns. A dirty one is
+// refused before anything is removed, so a refusal keeps all of them.
+func (d *Dispatcher) removeOwnedWorktrees(ctx context.Context, st *domain.ThreadState) error {
+	owned := ownedWorktrees(st)
+	repo, err := d.projectPath(st.ProjectID)
+	if err != nil {
+		return err
+	}
+	infos, err := worktree.List(ctx, repo)
+	if err != nil {
+		return err
+	}
+	for _, info := range infos {
+		for _, ref := range owned {
+			if info.Dirty && worktree.SamePath(info.Path, ref.Path) {
+				return worktree.ErrDirty
+			}
+		}
+	}
+	for _, ref := range owned {
+		if _, err := d.worktreeRemove(ctx, st.ProjectID, ref.Path, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // inheritWorktree is the parent's worktree as a subthread sees it: the same
 // directory, never owned by the subthread.
 func inheritWorktree(parent *contracts.WorktreeRef) *contracts.WorktreeRef {
@@ -354,10 +444,12 @@ func (d *Dispatcher) worktreeList(ctx context.Context, projectID string) (any, e
 	if ids, err := d.engine.Threads(ctx); err == nil {
 		for _, id := range ids {
 			st, err := d.engine.State(ctx, id)
-			if err != nil || st.ProjectID != projectID || st.Worktree == nil || st.Worktree.Inherited {
+			if err != nil || st.ProjectID != projectID {
 				continue
 			}
-			owners[st.Worktree.Branch] = append(owners[st.Worktree.Branch], id)
+			for _, ref := range ownedWorktrees(st) {
+				owners[ref.Branch] = append(owners[ref.Branch], id)
+			}
 		}
 	}
 
@@ -386,7 +478,7 @@ func (d *Dispatcher) worktreeRemove(ctx context.Context, projectID, path string,
 	if ids, err := d.engine.Threads(ctx); err == nil {
 		for _, id := range ids {
 			st, err := d.engine.State(ctx, id)
-			if err != nil || st.Worktree == nil || !worktree.SamePath(st.Worktree.Path, path) {
+			if err != nil || !usesWorktree(st, path) {
 				continue
 			}
 			if d.threadRunning(id) {
