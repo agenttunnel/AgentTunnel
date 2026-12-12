@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from "react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
+import { ModelPicker, type ModelPickerProps } from "./ModelPicker";
 import { uploadImage, type Conn, type Rpc } from "../lib/rpc";
 import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { useRotatingPlaceholder } from "../lib/placeholder";
@@ -90,18 +91,23 @@ export type ComposerProps = {
   /** Shown in place of a harness on a thread with turns that runs more than
    * one agent ("team", "plan" or "design"); empty otherwise. */
   teamLabel: string;
-  /** The solo agent's model; empty when the harness default runs. */
+  /** The solo agent's model and reasoning level; empty for the defaults. */
   soloModel: string;
-  /** Memoized by App, like the callbacks below. */
-  harnessOptions: DropdownOption[];
+  soloVariant: string;
+  harnesses: ModelPickerProps["harnesses"];
+  models: ModelPickerProps["models"];
+  /** The thread has turns, so another harness continues as a new thread. */
+  forks: boolean;
   /** Saved workflows the message can run as; empty while the experiment is off. */
   workflowOptions: DropdownOption[];
   /** The workflow the next message runs as, or "". */
   workflowPick: string;
   onPickWorkflow: (id: string) => void;
-  onSwitchHarness: (harness: string) => void;
   // The callbacks below must be stable: the composer is memoized so streamed
   // thread updates do not re-render it.
+  onPickModel: ModelPickerProps["onPick"];
+  onRefreshModels: ModelPickerProps["onRefresh"];
+  onAddModel: ModelPickerProps["onAdd"];
   onSend: () => void;
   onError: (message: string, threadId?: string) => void;
   slashCommands: () => SlashCommand[];
@@ -147,8 +153,13 @@ export const Composer = memo(function Composer({
   workflowPick,
   onPickWorkflow,
   soloModel,
-  harnessOptions,
-  onSwitchHarness,
+  soloVariant,
+  harnesses,
+  models,
+  forks,
+  onPickModel,
+  onRefreshModels,
+  onAddModel,
   onSend: send,
   onError: setError,
   slashCommands,
@@ -724,21 +735,21 @@ export const Composer = memo(function Composer({
           </div>
         )}
         {(soloHarness || teamLabel) && (
-          <div
-            className="composer-harness"
-            title={
-              soloHarness
-                ? "Switch harness. A thread with turns continues as a new thread on it, with the same turns and files."
-                : "Continue as one agent on a harness: a new thread with this thread's turns, files and what its agents knew."
-            }
-          >
-            <Dropdown value={soloHarness} placeholder={teamLabel} options={harnessOptions} onChange={onSwitchHarness} />
-          </div>
-        )}
-        {soloHarness && soloModel && (
-          <span className="composer-model" title={`Model: ${soloModel}`}>
-            {soloModel}
-          </span>
+          <ModelPicker
+            // Another thread starts with the picker closed.
+            key={activeId}
+            harness={soloHarness}
+            model={soloModel}
+            variant={soloVariant}
+            teamLabel={teamLabel}
+            harnesses={harnesses}
+            models={models}
+            forks={forks}
+            onPick={onPickModel}
+            onRefresh={onRefreshModels}
+            onAdd={onAddModel}
+            onDone={() => taRef.current?.focus()}
+          />
         )}
         {imageCount >= MAX_TURN_IMAGES - 2 && (
           <span className={`composer-limit${imageCount >= MAX_TURN_IMAGES ? " full" : ""}`}>
