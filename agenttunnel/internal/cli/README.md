@@ -117,6 +117,39 @@ shows a PARENT column; `attach` names the parent in its header.
   daemon — so it can drive any daemon that is already running, including the
   desktop's.
 
+## Workflow commands
+
+The workflow commands run the graphs the desktop's workflow builder saves, so a
+saved workflow is also a headless command:
+
+- `workflow list`: the saved workflows with their inputs (a `name=default`
+  column fills from the definition's defaults) and when each was updated.
+- `workflow run <name-or-id> [--task <text>] [--input name=value]...
+  [--project <id|path|name>]`: start a run and follow it. The task comes from
+  `--task` or, on a terminal, from a prompt that reads stdin until Ctrl-D;
+  without either the command refuses to start. Inputs fill the workflow's
+  declared inputs; `--project` places the run (the working directory's project
+  by default, like `run`). The follow is level-triggered on `workflow.runGet`
+  and streams each stage's thread like `run --follow` does, moving to the next
+  stage as the run advances. Only a run that finishes exits 0: a failed stage,
+  a gate waiting for a decision, or a stopped run exits 1 and names where to
+  decide it. The `workflow.run` RPC is gated behind the experimental workflows
+  setting, so a daemon with it off answers with the settings hint.
+- `workflow runs [workflow]`: every stored run, newest first, or the runs of one
+  workflow by id, name (case-insensitive), or a unique id prefix. Status is
+  derived: an active run reads running, failed, waiting, or starting by what its
+  stages are doing.
+- `workflow stop <run-id>`: end a run where it stands (id or unique prefix). A
+  finished run reports its real status rather than claiming a stop.
+
+Name and id resolution follows the CLI's tiered convention: exact id, then exact
+name, then a unique prefix; ambiguity lists the candidates. Because runs of a
+deleted workflow keep their own copy of the definition, `runs` and `stop` match
+against the runs themselves, not the saved list. The commands share the client's
+JSON-RPC connection but lift its frame cap: `workflow.runs` replies with every
+run's definition and reports, which grows past the 4 MiB default as history
+accumulates.
+
 ## WhatsApp
 
 - `whatsapp connect`: pair WhatsApp as a linked device. The QR code is drawn in
