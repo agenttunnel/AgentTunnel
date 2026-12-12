@@ -368,6 +368,90 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 	return map[string]any{"threadId": child}, nil
 }
 
+// reviewPublishParams names one finding to post on the review's request. Key
+// is the review view's identity for it.
+type reviewPublishParams struct {
+	ThreadID contracts.ThreadID `json:"threadId"`
+	Finding  struct {
+		Key string `json:"key"`
+		scm.ReviewFinding
+	} `json:"finding"`
+}
+
+// reviewPublish posts one finding as a comment on the request under review and
+// records it, so the same finding is never posted twice.
+func (d *Dispatcher) reviewPublish(ctx context.Context, p reviewPublishParams) (any, error) {
+	id, key := p.ThreadID, p.Finding.Key
+	st, err := d.reviewThread(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if st.ReviewURL == "" {
+		return nil, fmt.Errorf("%w: this review was not opened on a pull or merge request", domain.ErrInvalidCommand)
+	}
+	if strings.TrimSpace(key) == "" || strings.TrimSpace(p.Finding.Title) == "" {
+		return nil, fmt.Errorf("%w: a finding needs a key and a title", domain.ErrInvalidCommand)
+	}
+
+	inFlight, release, err := d.claimPublish(id, key)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Read again now the key is claimed: a publish that just finished has
+	// recorded it.
+	if st, err = d.reviewThread(ctx, id); err != nil {
+		return nil, err
+	}
+	if st.PublishedURL(key) != "" {
+		return nil, fmt.Errorf("%w: this finding is already published", domain.ErrInvalidCommand)
+	}
+	// Checked before posting, so no comment goes out that cannot be recorded.
+	if len(st.ReviewPublished)+inFlight > contracts.MaxReviewPublished {
+		return nil, fmt.Errorf("%w: a review publishes at most %d findings", domain.ErrInvalidCommand, contracts.MaxReviewPublished)
+	}
+
+	// A dropped socket must not stop a post halfway: the comment could reach
+	// the forge and never be recorded, and a retry would post it again.
+	bg := context.WithoutCancel(ctx)
+	link, err := d.forgeClient().PublishFinding(bg, d.threadWorkdir(bg, id), st.ReviewURL, p.Finding.ReviewFinding)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.engine.Dispatch(bg, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdReviewPublish, ThreadID: id,
+		ReviewPublished: &contracts.ReviewFindingPublished{Key: key, URL: link},
+	}); err != nil {
+		return nil, fmt.Errorf("the comment was posted at %s but could not be recorded: %w", link, err)
+	}
+	return map[string]any{"url": link}, nil
+}
+
+// claimPublish marks a finding as being posted, or refuses when it already is.
+// It reports how many of the thread's findings are now in flight.
+func (d *Dispatcher) claimPublish(id contracts.ThreadID, key string) (int, func(), error) {
+	d.publishMu.Lock()
+	defer d.publishMu.Unlock()
+	if d.publishing[id][key] {
+		return 0, nil, fmt.Errorf("%w: this finding is already being published", domain.ErrInvalidCommand)
+	}
+	if d.publishing == nil {
+		d.publishing = map[contracts.ThreadID]map[string]bool{}
+	}
+	if d.publishing[id] == nil {
+		d.publishing[id] = map[string]bool{}
+	}
+	d.publishing[id][key] = true
+	return len(d.publishing[id]), func() {
+		d.publishMu.Lock()
+		defer d.publishMu.Unlock()
+		delete(d.publishing[id], key)
+		if len(d.publishing[id]) == 0 {
+			delete(d.publishing, id)
+		}
+	}, nil
+}
+
 // firstLine is the title a custom fix is listed under: the given title, else
 // the task's first line, kept short.
 func firstLine(title, task string) string {

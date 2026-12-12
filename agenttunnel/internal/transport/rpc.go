@@ -231,6 +231,11 @@ type Dispatcher struct {
 	// the real CLIs. Only tests set it.
 	forge scm.Client
 
+	// publishing holds, per thread, the finding keys being posted to the forge
+	// right now, so one finding is never posted twice.
+	publishMu  sync.Mutex
+	publishing map[contracts.ThreadID]map[string]bool
+
 	// shellStarted, when set by a test, runs once a thread.runCommand child is
 	// live. Nil in production.
 	shellStarted func()
@@ -2357,6 +2362,13 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 	case "workflow.list", "workflow.get", "workflow.save", "workflow.delete", "workflow.duplicate",
 		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop":
 		return d.workflowRPC(ctx, req.Method, req.Params)
+
+	case "review.publish":
+		var p reviewPublishParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewPublish(ctx, p)
 
 	case "pipeline.advance":
 		var p pipelineParams

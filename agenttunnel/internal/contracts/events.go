@@ -56,6 +56,7 @@ const (
 	EvtReviewThreadReply       EventType = "review.thread-replied"
 	EvtReviewThreadStatus      EventType = "review.thread-status-changed"
 	EvtReviewFixLinked         EventType = "review.fix-linked"
+	EvtReviewFindingPublished  EventType = "review.finding-published"
 	EvtAgentOutput             EventType = "agent.output"
 	EvtQuestionAsked           EventType = "thread.question-asked"
 	EvtQuestionClosed          EventType = "thread.question-closed"
@@ -214,6 +215,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ReviewThreadStatusChanged](data)
 	case EvtReviewFixLinked:
 		return decodePayload[ReviewFixLinked](data)
+	case EvtReviewFindingPublished:
+		return decodePayload[ReviewFindingPublished](data)
 	case EvtQuestionAsked:
 		return decodePayload[QuestionAsked](data)
 	case EvtQuestionClosed:
@@ -879,6 +882,20 @@ type ReviewFixLinked struct {
 }
 
 func (ReviewFixLinked) eventType() EventType { return EvtReviewFixLinked }
+
+// MaxReviewPublished bounds how many of a review's findings can be posted to
+// its request, since thread.get ships them all.
+const MaxReviewPublished = 200
+
+// ReviewFindingPublished records that a review finding was posted as a comment
+// on the request under review. Key is the review view's identity for the
+// finding, and URL the comment on the forge.
+type ReviewFindingPublished struct {
+	Key string `json:"key"`
+	URL string `json:"url"`
+}
+
+func (ReviewFindingPublished) eventType() EventType { return EvtReviewFindingPublished }
 
 // PullRequestRef identifies a pull request a thread opened. URL is the key:
 // a thread tracks every request it has opened, and each one is recorded once.

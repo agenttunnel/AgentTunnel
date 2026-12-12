@@ -50,6 +50,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		SoloRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m", Variant: "v"}},
 		PlanRuntimeSet{Runtimes: []LeadRuntime{{Harness: HarnessClaude, Model: "m"}, {Harness: HarnessCodex, Variant: "high"}}},
 		DesignRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m"}},
+		ReviewFindingPublished{Key: "a.go:1:x", URL: "https://github.com/o/r/pull/7#discussion_r1"},
 		InterviewSet{Enabled: true},
 		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Batch: "t1", Agents: 3},
 	}

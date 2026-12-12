@@ -227,6 +227,9 @@ type ThreadState struct {
 	// findings went to which thread. A finding handed off again appears again;
 	// the newest entry is its current fix.
 	ReviewFixes []contracts.ReviewFixLinked `json:"reviewFixes,omitempty"`
+	// ReviewPublished are the findings posted to the request under review,
+	// oldest first. A key is in it once.
+	ReviewPublished []contracts.ReviewFindingPublished `json:"reviewPublished,omitempty"`
 
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
@@ -438,6 +441,17 @@ func (s *ThreadState) ReviewBase() string {
 	return s.Worktree.Base
 }
 
+// PublishedURL is the forge comment a finding was posted as, or "" when it has
+// not been published.
+func (s *ThreadState) PublishedURL(key string) string {
+	for _, p := range s.ReviewPublished {
+		if p.Key == key {
+			return p.URL
+		}
+	}
+	return ""
+}
+
 // Clone returns a deep copy so readers cannot race the engine's worker.
 func (s *ThreadState) Clone() *ThreadState {
 	c := *s
@@ -466,6 +480,7 @@ func (s *ThreadState) Clone() *ThreadState {
 		c.ReviewFixes[i] = f
 		c.ReviewFixes[i].Findings = append([]contracts.ReviewFinding(nil), f.Findings...)
 	}
+	c.ReviewPublished = append([]contracts.ReviewFindingPublished(nil), s.ReviewPublished...)
 	c.Questions = append([]Question(nil), s.Questions...)
 	c.Subthreads = append([]contracts.ThreadID(nil), s.Subthreads...)
 	if s.Waiting != nil {
