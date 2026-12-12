@@ -353,6 +353,7 @@ export const SettingsSheet = memo(function SettingsSheet({
             <AutopilotSection
               rpc={rpc}
               saved={settings.autopilot}
+              serving={settings.autopilotServe}
               saveSettings={saveSettings}
               onSaved={flashSaved}
               harnessOptionsFor={harnessOptionsFor}

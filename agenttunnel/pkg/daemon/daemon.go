@@ -10,6 +10,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -69,8 +70,9 @@ type Daemon struct {
 	Remote   *remote.Bridge
 	Token    string
 
-	endpoint      *atomic.Value
-	stopScheduler func()
+	endpoint       *atomic.Value
+	stopScheduler  func()
+	autopilotServe *autopilot.Server
 }
 
 // New assembles a daemon and starts its engine.
@@ -252,6 +254,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("whatsapp bridge: %w", err)
 	}
 
+	// The decision model runs under the daemon when Autopilot asks for it. Its
+	// state changes reach every client through the settings broadcast.
+	autopilotServe := autopilot.NewServer(ctx, func() {
+		if disp != nil {
+			disp.BroadcastSettings()
+		}
+	})
 	disp = transport.NewDispatcher(transport.DispatcherDeps{
 		Engine:         eng,
 		Runner:         runner,
@@ -272,6 +281,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
 		Knowledge:      graph,
+		AutopilotServe: autopilotServe,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,
@@ -290,6 +300,9 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("cancel stale agents: %w", err)
 	}
 	stopScheduler := disp.StartScheduler(ctx)
+	// Serving follows the saved setup: a daemon restarts the decision model it
+	// was serving.
+	autopilotServe.Apply(store.Autopilot())
 	// Questions left open by a previous run have no caller to answer them.
 	if err := disp.CloseStaleQuestions(ctx); err != nil {
 		return nil, fmt.Errorf("close stale questions: %w", err)
@@ -336,6 +349,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Remote:   bridge,
 		Token:    opts.Token,
 		endpoint: &endpoint, stopScheduler: stopScheduler,
+		autopilotServe: autopilotServe,
 	}, nil
 }
 
@@ -366,6 +380,9 @@ func followRelayTransitions(ctx context.Context, relay *relayclient.Client, disp
 func (d *Daemon) Close() {
 	if d.stopScheduler != nil {
 		d.stopScheduler()
+	}
+	if d.autopilotServe != nil {
+		d.autopilotServe.Stop()
 	}
 	if d.Remote != nil {
 		d.Remote.Close()

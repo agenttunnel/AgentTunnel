@@ -589,11 +589,11 @@ func (s *Store) SetReviewRules(rules string) {
 
 // --- autopilot (experimental) ---
 
-// The decision server Autopilot talks to when none is configured: vLLM's
-// default address, serving Liquid's d1.
+// The decision server Autopilot talks to when none is configured: the loopback
+// port the daemon serves d1 2B on when serving is on (see autopilot.ServeModel).
 const (
-	DefaultAutopilotEndpoint = "http://127.0.0.1:8000"
-	DefaultAutopilotModel    = "LiquidAI/d1-3B"
+	DefaultAutopilotEndpoint = "http://127.0.0.1:8080"
+	DefaultAutopilotModel    = "LiquidAI/d1-2B"
 )
 
 // Autopilot returns the Autopilot setup with its defaults filled in: off,
@@ -689,7 +689,7 @@ func (s *Store) snapshotLocked() fileConfig {
 	}
 	fc.MasterReporter = s.masterReporter
 	fc.ReviewRules = s.reviewRules
-	if c := s.autopilot; c.Mode != "" || len(c.Models) > 0 || c.Rules != "" || c.Endpoint != "" {
+	if c := s.autopilot; c.Mode != "" || c.Serve || len(c.Models) > 0 || c.Rules != "" || c.Endpoint != "" {
 		fc.Autopilot = &c
 	}
 	return fc

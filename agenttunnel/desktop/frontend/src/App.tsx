@@ -417,9 +417,15 @@ export type RoleConfigView = {
   experimental: boolean;
 };
 export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotServeStatus = {
+  state: "stopped" | "starting" | "running" | "failed";
+  error?: string;
+};
 /** The experimental Autopilot's setup. */
 export type AutopilotView = {
   mode: "off" | "shadow" | "on";
+  /** The daemon runs the decision model itself as a llama-server child. */
+  serve: boolean;
   endpoint: string;
   decisionModel: string;
   rules: string;
@@ -428,6 +434,8 @@ export type AutopilotView = {
 export type SettingsView = {
   /** Absent on a daemon that predates Autopilot. */
   autopilot?: AutopilotView;
+  /** Where the daemon-run decision model is. Absent on a daemon that predates serving. */
+  autopilotServe?: AutopilotServeStatus;
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */
