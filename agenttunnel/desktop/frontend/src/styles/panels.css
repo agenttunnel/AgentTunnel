@@ -1,0 +1,365 @@
+/* panels — aside panels, agents, workflow status, usage. Split from style.css in file order, so the cascade is unchanged. */
+/* --- section + aside ---------------------------------------------------- */
+.section {
+  padding: 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.section:last-child {
+  border-bottom: 0;
+}
+.section h3 {
+  margin: 0 0 12px;
+  font-size: var(--fs-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--faint);
+  font-weight: var(--fw-semibold);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.section h3 span {
+  color: var(--faint);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+/* Review comments sit with the diff, not pinned to every aside tab. */
+.stream > .section {
+  max-width: var(--content-max);
+  margin: 4px auto 24px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--panel);
+}
+/* Context as a center tab: the notebook reads as a column, not a 360px strip. */
+.context-view .context-section {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: 20px 24px;
+}
+.aside-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.tab-x {
+  margin-left: 2px;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.tab-x:hover {
+  color: var(--text);
+  background: var(--border);
+}
+.tab-add {
+  color: var(--faint);
+  font-weight: 600;
+  padding: 5px 9px;
+}
+.tab-add:hover {
+  color: var(--text);
+}
+
+/* --- agents / workflow -------------------------------------------------- */
+.lane {
+  margin-bottom: 14px;
+}
+.lane:last-child {
+  margin-bottom: 4px;
+}
+.lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.lane-name {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+.lane-count {
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.wf-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition:
+    background var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.wf-row:hover {
+  background: var(--panel);
+  border-color: var(--border-soft);
+}
+.wf-main {
+  flex: 1;
+  min-width: 0;
+}
+.wf-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-kind {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  margin-left: 8px;
+}
+.wf-task {
+  font-size: 11px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-sub {
+  color: var(--faint);
+  font-size: 10.5px;
+  margin-top: 2px;
+}
+.wf-side {
+  text-align: right;
+  flex: none;
+}
+.wf-role {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.wf-meta {
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.wf-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.agent {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 9px 10px;
+  margin-bottom: 7px;
+  cursor: pointer;
+}
+.agent:hover {
+  border-color: var(--border);
+}
+.agent .row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agent .nm {
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent .task {
+  color: var(--faint);
+  font-size: 11.5px;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent .meta {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 5px;
+  font-family: var(--mono);
+}
+
+/* --- usage -------------------------------------------------------------- */
+.usage-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.stat {
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.stat .k {
+  color: var(--faint);
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+}
+.stat .v {
+  font-size: 17px;
+  font-weight: 600;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  overflow: hidden;
+  margin-top: 9px;
+  display: flex;
+}
+.bar .orch {
+  background: var(--accent);
+}
+.bar .sub {
+  background: var(--ok);
+}
+
+.roles {
+  margin: 0;
+  padding: 0;
+}
+.roles li {
+  list-style: none;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12px;
+}
+.roles li:last-child {
+  border-bottom: 0;
+}
+.roles li.clickable {
+  cursor: pointer;
+}
+.roles li.clickable:hover .role-name {
+  text-decoration: underline;
+}
+.role-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.role-head .dot {
+  margin-top: 0;
+}
+.role-name {
+  font-weight: 550;
+  white-space: nowrap;
+}
+.roles .harness {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.role-meta {
+  margin: 3px 0 0 15px;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.role-task {
+  margin: 3px 0 0 15px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  background: var(--panel);
+}
+.turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.turn-total {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.turn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 11.5px;
+}
+.turn-row .tr-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.turn-row .tr-name.orch {
+  color: var(--accent);
+  font-weight: 550;
+}
+.turn-row .tr-tok {
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+table.grid {
+  font-size: 11px;
+  width: 100%;
+}
+table.grid th,
+table.grid td {
+  padding: 5px 6px;
+  white-space: nowrap;
+  border-color: var(--border-soft);
+}
+table.grid th {
+  color: var(--faint);
+  font-weight: 600;
+  background: var(--panel-2);
+}
+table.grid td:first-child {
+  white-space: normal;
+}
+table.grid tr.rowlink {
+  cursor: pointer;
+}
+table.grid tr.rowlink:hover td {
+  background: var(--panel-2);
+}
+table.grid tr.rowlink:active td {
+  background: var(--panel-3);
+}
+

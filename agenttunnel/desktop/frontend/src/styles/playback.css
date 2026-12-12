@@ -1,0 +1,355 @@
+/* playback — splash and graph playback. Split from style.css in file order, so the cascade is unchanged. */
+/* --- splash ------------------------------------------------------------- */
+.splash {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.splash img {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+}
+.splash .mark {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.splash-sub {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+@media (max-width: 1180px) {
+  .screen-body {
+    padding: 24px 24px 40px;
+  }
+  .thread-filter {
+    width: 170px;
+  }
+}
+
+/* --- graph playback ------------------------------------------------------ */
+/* Motion is transform/opacity (or a one-shot stroke dash on the pulse), never
+ * an infinite loop, so an idle graph costs nothing per frame. */
+.graph-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  font-size: 11px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.graph-bar button,
+.graph-bar select {
+  font-size: 11px;
+}
+.graph-live.on {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.graph-track {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 140px;
+  max-width: 420px;
+}
+.graph-scrub {
+  display: block;
+  width: 100%;
+}
+/* Markers sit on the track above the range input. Each is a small tick in the
+ * kind's color; no motion. */
+.graph-mark {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 12px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 0;
+  border-radius: 1px;
+  background: var(--faint);
+  cursor: pointer;
+}
+.graph-mark.turn {
+  background: var(--text);
+}
+.graph-mark.spawn {
+  background: var(--accent);
+}
+.graph-mark.message {
+  background: var(--muted);
+}
+.graph-mark.done {
+  background: var(--green, var(--accent));
+}
+.graph-mark.steer-queued {
+  background: var(--warn);
+}
+.graph-mark.steer-injected {
+  background: var(--ok);
+}
+.graph-steer {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+.graph-mark:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.graph-marker-step {
+  padding: 0 6px;
+}
+.graph-speed {
+  display: inline-flex;
+  gap: 2px;
+}
+.graph-speed button.on {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.graph-clock {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.graph-pulse {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0.18 1.2;
+  opacity: 0;
+  animation: graph-pulse 900ms ease-out;
+}
+@keyframes graph-pulse {
+  from {
+    stroke-dashoffset: 1.38;
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+.graph-node.enter {
+  animation: graph-enter 240ms ease-out both;
+}
+@keyframes graph-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+/* Agent groups: a dashed box around the members, a composer, and proximity while
+   dragging. Rings and the snap are transform/opacity only, and the rings are
+   mounted only while a dragged node is in range. */
+.graph-group {
+  position: absolute;
+  border: 1px dashed var(--accent-line);
+  border-radius: 14px;
+  background: var(--accent-wash);
+  pointer-events: none;
+}
+.graph-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 10px;
+  color: var(--faint);
+  pointer-events: auto;
+}
+.graph-group-head span {
+  margin-right: auto;
+}
+.graph-group-head button {
+  font-size: 10px;
+  padding: 1px 7px;
+}
+.graph-unlink {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  line-height: 16px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--faint);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.graph-unlink:hover {
+  color: var(--text);
+  border-color: var(--accent-line);
+}
+.graph-node.near {
+  border-color: var(--accent);
+}
+.graph-node.snap {
+  scale: 1.04;
+  transition: scale 140ms ease-out;
+}
+.graph-rings {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.graph-rings i {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  border-radius: inherit;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: graph-ring 1350ms ease-out infinite;
+}
+/* One ring per running node: a busy graph can hold many running agents, and
+ * three staggered infinite layers each cost a composited layer per node. */
+.graph-rings i:nth-child(n + 2) {
+  display: none;
+}
+@keyframes graph-ring {
+  from {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+/* A group being born: concentric rings wash outward from the group's center
+   while its members rise and fade into place. Both are one-shot, transform and
+   opacity only, and the ripple unmounts once it has played. */
+.graph-ripple {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.graph-ripple i {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid var(--accent);
+  border-radius: 999px;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: graph-birth-ring 900ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+.graph-ripple i:nth-child(2) {
+  animation-delay: 120ms;
+}
+.graph-ripple i:nth-child(3) {
+  animation-delay: 240ms;
+}
+@keyframes graph-birth-ring {
+  0% {
+    transform: scale(0.82);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+/* graph-enter stays in the list (finished, `both`) so dropping .born does not
+   replay it, and graph-born animates the separate translate/scale properties
+   plus opacity, which compose with the entrance's transform. */
+.graph-node.born {
+  animation:
+    graph-enter 240ms ease-out both,
+    graph-born 420ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+@keyframes graph-born {
+  from {
+    opacity: 0.35;
+    translate: 0 8px;
+    scale: 0.97;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+.graph-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.graph-composer-to {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.graph-chip {
+  font-size: 10px;
+  padding: 1px 8px;
+  color: var(--faint);
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+}
+.graph-composer textarea {
+  resize: vertical;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.graph-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.graph-hint-keys {
+  margin-right: auto;
+  font-size: 10px;
+  color: var(--faint);
+}
+@media (prefers-reduced-motion: reduce) {
+  .graph-pulse,
+  .graph-node.enter,
+  .graph-node.born {
+    animation: none;
+  }
+  .graph-node.snap {
+    scale: none;
+    transition: none;
+  }
+  .graph-rings,
+  .graph-ripple {
+    display: none;
+  }
+}
+

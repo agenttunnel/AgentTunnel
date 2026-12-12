@@ -1,0 +1,758 @@
+/* pr — the PR/MR aside panel. Split from style.css in file order, so the cascade is unchanged. */
+/* --- PR/MR aside panel --------------------------------------------------- */
+.pr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.pr-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pr-heading {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.pr-url {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.pr-url,
+.pr-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+.pr-url:hover,
+.pr-link:hover {
+  text-decoration: underline;
+}
+.pr-git {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.pr-git-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pr-git-form textarea {
+  width: 100%;
+  resize: vertical;
+}
+.pr-check-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.pr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pr-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+  font-weight: 600;
+}
+.pr-comments-label {
+  margin-top: 6px;
+}
+.pr-checks,
+.pr-comments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pr-checks li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pr-check-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pr-comments li {
+  border-left: 2px solid var(--border-soft);
+  padding-left: 8px;
+}
+.pr-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The thread's plan, docked on the composer. Glyph color is the state; only a
+   running task animates (one small transform spin, off under reduced motion). */
+.task-dock {
+  margin: 0 0 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.task-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-dock-head:hover {
+  color: var(--text);
+}
+.task-dock-chev {
+  flex: none;
+  font: 600 14px/1 var(--mono);
+  color: var(--faint);
+  transition: transform var(--dur) ease;
+}
+.task-dock.open .task-dock-chev {
+  transform: rotate(90deg);
+}
+.task-dock-tag {
+  font-family: var(--mono);
+  color: var(--accent-2);
+}
+.task-dock-bar {
+  flex: none;
+  width: 56px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.task-dock-fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transform-origin: left;
+  transition: transform 0.35s ease;
+}
+.task-dock-now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+}
+.task-dock-now.running {
+  color: var(--accent-2);
+}
+.task-dock-rows {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0 4px;
+  max-height: 30vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-soft);
+  animation: task-dock-in 0.16s ease-out;
+}
+.task-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.task-dock-glyph {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  transition:
+    background-color var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.task-dock-row.waiting .task-dock-glyph {
+  border: 1.5px dashed var(--warn);
+}
+.task-dock-row.running .task-dock-glyph {
+  border-color: var(--accent-line);
+  border-top-color: var(--accent);
+  animation: task-spin 0.9s linear infinite;
+}
+.task-dock-row.done .task-dock-glyph {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.task-dock-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-dock-row.running .task-dock-title {
+  color: var(--accent-2);
+}
+.task-dock-row.waiting .task-dock-title {
+  color: var(--faint);
+}
+.task-dock-row.done .task-dock-title {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.task-dock-deps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: 11px/1.4 var(--mono);
+}
+.task-dock-after {
+  color: var(--faint);
+}
+.task-dock-dep {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  color: var(--muted);
+}
+.task-dock-dep.waiting {
+  color: var(--warn);
+  border-color: var(--warn-line);
+}
+.task-dock-dep.running {
+  color: var(--accent-2);
+  border-color: var(--accent-line);
+}
+.task-dock-dep.done {
+  color: var(--ok);
+  border-color: var(--ok-line);
+  text-decoration: line-through;
+}
+@keyframes task-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes task-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-dock-row.running .task-dock-glyph,
+  .task-dock-rows {
+    animation: none;
+  }
+}
+
+/* Task board: one column per status, cards open the agent detail. */
+.board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px;
+  overflow: hidden;
+}
+.board-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.board-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.board-cards {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.board-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  text-align: left;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+}
+.board-card.plan-only {
+  cursor: default;
+}
+.board-card:hover {
+  border-color: var(--border-strong);
+}
+.board-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.board-card-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-card-role,
+.board-card-deps {
+  color: var(--faint);
+  font-size: 11px;
+}
+.board-card-role {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.board-card-task {
+  color: var(--muted);
+  font-size: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Worktrees page: a stat strip, then one card grid per project. Merged
+ * checkouts get the green spine and lead their group, because they are the
+ * only ones a single click can safely clear. */
+.wt-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.wt-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.wt-stats {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.wt-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 11px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  transition:
+    background var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.wt-stat:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+}
+.wt-stat.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.wt-stat-n {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.wt-stat-label {
+  color: var(--faint);
+  font-size: 11px;
+}
+.wt-stat.is-ready .wt-stat-n {
+  color: var(--ok);
+}
+.wt-stat.is-ready.on {
+  border-color: rgba(95, 211, 155, 0.5);
+  background: rgba(95, 211, 155, 0.08);
+}
+.wt-refresh {
+  flex: none;
+}
+.wt-callout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid rgba(95, 211, 155, 0.32);
+  border-radius: 10px;
+  background: rgba(95, 211, 155, 0.06);
+}
+.wt-callout-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(95, 211, 155, 0.13);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 700;
+}
+.wt-callout-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wt-callout-main strong {
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.wt-callout-main span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.wt-callout-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wt-project-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wt-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wt-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.wt-project {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-group-meta {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wt-group-meta .ok {
+  color: var(--ok);
+}
+.wt-group-prune {
+  flex: none;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.wt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+.wt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--panel);
+  transition:
+    background var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.wt-card:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+}
+.wt-card.merged {
+  border-color: rgba(95, 211, 155, 0.4);
+  box-shadow: inset 3px 0 0 var(--ok);
+}
+.wt-card.merged:hover {
+  border-color: rgba(95, 211, 155, 0.65);
+}
+.wt-card.merged-dirty {
+  border-color: rgba(229, 181, 103, 0.4);
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.wt-card.merged-dirty:hover {
+  border-color: rgba(229, 181, 103, 0.65);
+}
+.wt-card.missing {
+  border-style: dashed;
+  background: transparent;
+}
+.wt-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wt-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 10px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wt-badge.merged {
+  color: var(--ok);
+  border-color: rgba(95, 211, 155, 0.3);
+  background: rgba(95, 211, 155, 0.08);
+}
+.wt-badge.merged-dirty {
+  color: var(--warn);
+  border-color: rgba(229, 181, 103, 0.28);
+  background: rgba(229, 181, 103, 0.07);
+}
+.wt-badge.review {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.wt-badge.dirty {
+  color: var(--warn);
+  border-color: rgba(229, 181, 103, 0.26);
+  background: rgba(229, 181, 103, 0.07);
+}
+.wt-pr {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-decoration: none;
+}
+.wt-pr:hover {
+  text-decoration: underline;
+}
+.wt-ab {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.wt-branch {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-base {
+  color: var(--faint);
+  font-size: 11px;
+}
+.wt-owners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.wt-owner {
+  max-width: 100%;
+  padding: 0 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-owner:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.wt-owner-empty {
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-style: italic;
+}
+.wt-path {
+  margin-top: 4px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.wt-actions button {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.wt-actions button:first-child:not(:only-child) {
+  margin-right: auto;
+}
+.wt-empty {
+  padding: 28px 16px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 12px;
+  color: var(--faint);
+  text-align: center;
+  font-size: 12px;
+}
+@media (max-width: 1180px) {
+  .wt-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Daily prune prompt: the scan's short list, with the same green signal the
+ * Worktrees page uses for a merged, clean checkout. */
+.prune-sheet {
+  width: min(540px, 92vw);
+}
+.prune-list {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 42vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.prune-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-left: 3px solid var(--ok);
+}
+.prune-row + .prune-row {
+  border-top: 1px solid var(--border-soft);
+}
+.prune-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.prune-branch {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prune-project {
+  color: var(--faint);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prune-pr {
+  flex: none;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-decoration: none;
+}
+.prune-pr:hover {
+  text-decoration: underline;
+}
+.prune-sheet .sheet-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+

@@ -1,0 +1,192 @@
+/* ui — badges and pills. Split from style.css in file order, so the cascade is unchanged. */
+/* --- badges / pills ----------------------------------------------------- */
+.badge {
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+}
+.badge.experimental {
+  margin-left: 6px;
+  vertical-align: middle;
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+.badge.running {
+  color: var(--status-running);
+  border-color: var(--status-running-line);
+  background: var(--status-running-soft);
+}
+.badge.succeeded {
+  color: var(--status-done);
+  border-color: var(--status-done-line);
+  background: var(--status-done-soft);
+}
+.badge.failed {
+  color: var(--status-failed);
+  border-color: var(--status-failed-line);
+  background: var(--status-failed-soft);
+}
+.badge.pending,
+.badge.cancelled {
+  color: var(--status-waiting);
+}
+.badge.added {
+  color: var(--ok);
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+}
+.badge.deleted {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+.badge.modified {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+}
+.badge.untracked,
+.badge.renamed,
+.badge.unmerged {
+  color: var(--muted);
+}
+.badge.sm {
+  font-size: 9.5px;
+  padding: 0 5px;
+  line-height: 15px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+  line-height: 17px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-soft);
+  color: var(--faint);
+  background: transparent;
+  white-space: nowrap;
+}
+.pill.run {
+  color: var(--status-running);
+  border-color: var(--status-running-line);
+  background: var(--status-running-soft);
+}
+.pill.stale {
+  color: var(--status-attention);
+  border-color: var(--status-attention-line);
+  background: var(--status-attention-soft);
+}
+.pill.live {
+  color: var(--status-waiting);
+}
+/* Scheduled is calm: the thread is intentionally waiting, not working. */
+.pill.wait {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+/* Head-of-stream banner: a scheduled thread says what it waits on. */
+.schedule-banner {
+  max-width: var(--content-max);
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-lg);
+  background: var(--accent-soft);
+}
+.schedule-banner-main {
+  flex: 1;
+  min-width: 0;
+}
+.schedule-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.schedule-waiting {
+  color: var(--dim);
+  font-size: 12px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.schedule-prompt {
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.schedule-cancel {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+/* Links a relaunched thread to the thread that controls it. */
+.controlled-link {
+  display: block;
+  width: fit-content;
+  max-width: var(--content-max);
+  margin: 0 auto 12px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--agent);
+  border: 1px solid var(--agent-line);
+  background: var(--agent-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.controlled-link:hover {
+  color: var(--agent);
+  border-color: var(--agent-line);
+  background: var(--agent-soft);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+  margin-top: 5px;
+}
+.dot.running {
+  background: var(--status-running);
+}
+.dot.succeeded {
+  background: var(--status-done);
+}
+.dot.failed {
+  background: var(--status-failed);
+}
+.dot.pending,
+.dot.cancelled {
+  background: var(--status-waiting);
+}
+.dot.clean {
+  background: var(--ok);
+}
+.dot.dirty {
+  background: var(--warn);
+}
+.dot.missing {
+  background: var(--faint);
+}
+

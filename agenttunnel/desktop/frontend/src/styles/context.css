@@ -1,0 +1,189 @@
+/* context — context cards and inherited context. Split from style.css in file order, so the cascade is unchanged. */
+/* --- context / inherited ------------------------------------------------ */
+.ctx-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inherited-section {
+  display: flex;
+  flex-direction: column;
+}
+.inh-block {
+  margin-top: 10px;
+}
+.inh-edit {
+  width: 100%;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  line-height: 1.5;
+  resize: vertical;
+}
+.inh-rule {
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+}
+.inh-rule .inh-rule-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  flex: 1;
+}
+.inh-rule .cm-row {
+  margin-bottom: 4px;
+}
+
+/* Inherited context page: read form beside the source files, so what an agent
+ * receives and what you edit stay visible together on one screen. */
+.inh-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.inh-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.inh-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.inh-saved {
+  color: var(--ok);
+  font-size: 11.5px;
+}
+.inh-refresh {
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.inh-refresh:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-2);
+}
+.inh-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+.inh-panel {
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: 14px;
+  min-width: 0;
+}
+.inh-panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.inh-panel-head h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.inh-panel-head .hint {
+  margin: 0;
+  font-size: 11px;
+}
+.inh-read {
+  max-height: 70vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+.inh-edit-block {
+  margin-bottom: 16px;
+}
+.inh-edit-block:last-child {
+  margin-bottom: 0;
+}
+.inh-edit-block .hint {
+  margin: 0 0 6px;
+}
+.inh-edit-page {
+  width: 100%;
+  font-size: 12px;
+  font-family: var(--mono);
+  line-height: 1.55;
+  resize: vertical;
+}
+@media (max-width: 900px) {
+  .inh-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.field-label {
+  display: block;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--faint);
+  margin-bottom: 6px;
+}
+.cm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cm-name {
+  width: 110px;
+}
+.cm-perspective {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.cm-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  line-height: 1;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  padding: 0;
+}
+.cm-remove:hover:not(:disabled) {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+.cm-add {
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--faint);
+  border-radius: 9px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.cm-add:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+

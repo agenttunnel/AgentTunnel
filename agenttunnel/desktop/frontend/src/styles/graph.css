@@ -1,0 +1,314 @@
+/* graph — the agent graph. Split from style.css in file order, so the cascade is unchanged. */
+/* --- graph -------------------------------------------------------------- */
+.graph-scroll {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: 20px 24px 32px;
+}
+.graph-hint {
+  color: var(--faint);
+  font-size: 12px;
+  margin: 0 0 14px;
+  max-width: 720px;
+  line-height: 1.55;
+}
+.graph-hint b {
+  color: var(--muted);
+  font-weight: 600;
+}
+.graph-hint code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
+.graph-legend {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 16px;
+  font-size: 10px;
+  color: var(--faint);
+  align-items: center;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.graph-lg {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 1.5px solid var(--border-strong);
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.graph-lg.depends {
+  border-top-style: dashed;
+}
+.graph-lg.message {
+  border-color: var(--accent);
+}
+.graph-canvas {
+  position: relative;
+}
+.graph-edges {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.graph-spawn {
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  fill: none;
+}
+.graph-depends {
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+  fill: none;
+  opacity: 0.8;
+}
+.graph-msg {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  fill: none;
+  opacity: 0.85;
+}
+.graph-pair.on .graph-msg {
+  stroke-width: 2.25;
+}
+.graph-msg-count {
+  fill: var(--muted);
+  font-size: 10px;
+  font-family: var(--sans);
+  pointer-events: none;
+  user-select: none;
+}
+.graph-arrow-head {
+  fill: var(--accent);
+}
+.graph-hit {
+  stroke: transparent;
+  stroke-width: 18;
+  fill: none;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.graph-hit:focus-visible {
+  stroke: var(--accent);
+  stroke-width: 14;
+  outline: none;
+}
+.graph-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.graph-node:hover {
+  border-color: var(--accent-line);
+  /* Brightness, not a background swap, so a harness tint survives the hover. */
+  filter: brightness(1.25);
+}
+.graph-node:active {
+  cursor: grabbing;
+}
+/* Harness tints: light pastel washes keyed by provider CLI. Static classes,
+   no animation cost; text stays --text so it reads on every wash. */
+.graph-node.h-claude {
+  background: rgba(250, 179, 135, 0.1);
+  border-color: rgba(250, 179, 135, 0.45);
+}
+.graph-node.h-opencode {
+  background: rgba(140, 169, 238, 0.1);
+  border-color: rgba(140, 169, 238, 0.45);
+}
+.graph-node.h-codex {
+  background: rgba(166, 209, 137, 0.1);
+  border-color: rgba(166, 209, 137, 0.45);
+}
+/* pi is pale lemon, commandcode a warmer amber, so neighbors stay
+   distinguishable. */
+.graph-node.h-pi {
+  background: rgba(244, 231, 148, 0.1);
+  border-color: rgba(244, 231, 148, 0.45);
+}
+.graph-node.h-commandcode {
+  background: rgba(227, 196, 113, 0.12);
+  border-color: rgba(227, 196, 113, 0.5);
+}
+.graph-node.h-grok {
+  background: rgba(171, 178, 196, 0.1);
+  border-color: rgba(171, 178, 196, 0.45);
+}
+/* Solo identity (lib/soloIdentity.ts): each solo thread takes one of these six
+   hues, the harness tints above, picked by its id. Its card, sidebar row, and
+   chat-head tabs wear the hue, and the open solo thread's shell takes it as
+   the accent (.solo-accent). Sits after .tab.on and .thread-card:hover, so
+   equal specificity lets the wash hold on the active tab and through hover. */
+.solo-hue-0 {
+  --hue-base: #fab387;
+}
+.solo-hue-1 {
+  --hue-base: #8ca9ee;
+}
+.solo-hue-2 {
+  --hue-base: #a6d189;
+}
+.solo-hue-3 {
+  --hue-base: #f4e794;
+}
+.solo-hue-4 {
+  --hue-base: #e3c471;
+}
+.solo-hue-5 {
+  --hue-base: #abb2c4;
+}
+.thread-card.solo-identity,
+.thread-row.solo-identity,
+.tab.solo-identity {
+  background: color-mix(in srgb, var(--hue-base) 8%, transparent);
+  border-color: color-mix(in srgb, var(--hue-base) 45%, transparent);
+}
+/* The selected solo row deepens its own hue instead of sharing the faint
+   wash every other solo row wears. */
+.thread-row.solo-identity.active {
+  background: color-mix(in srgb, var(--hue-base) 18%, transparent);
+  border-color: var(--hue-base);
+}
+.thread-row.solo-identity.active::before {
+  background: var(--hue-base);
+}
+/* The shell's accent: every var(--accent) below resolves to the open solo
+   thread's hue. Tokens derived from --accent on :root (focus, running status)
+   are repeated here, since a custom property's computed value is fixed where
+   it is declared. Pastel hues are text-poor on paper, so Solarized Light
+   darkens them for accent text. */
+.solo-accent {
+  --hue: var(--hue-base);
+  --accent: var(--hue);
+  --accent-2: var(--hue);
+  --accent-ink: #14161c;
+  --accent-soft: color-mix(in srgb, var(--hue) 12%, transparent);
+  --accent-line: color-mix(in srgb, var(--hue) 45%, transparent);
+  --accent-wash: color-mix(in srgb, var(--hue) 4%, transparent);
+  --focus-color: var(--accent);
+  --status-running: var(--accent);
+  --status-running-soft: var(--accent-soft);
+  --status-running-line: var(--accent-line);
+}
+[data-theme="solarized-light"] .solo-accent,
+[data-theme="catppuccin-latte"] .solo-accent {
+  --hue: color-mix(in srgb, var(--hue-base) 55%, #000);
+}
+/* A base-panel ring keeps the status dot readable over any tint. */
+.graph-node .dot {
+  box-shadow: 0 0 0 2px var(--panel);
+}
+.graph-reset {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--faint);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.graph-reset:hover {
+  color: var(--text);
+}
+.graph-node-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.graph-node-name {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-node-tokens {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--faint);
+}
+.graph-node-role {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  padding: 0 7px;
+  align-self: flex-start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.graph-node-model {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.graph-msg-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.graph-msg-item:last-child {
+  border-bottom: none;
+}
+.graph-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.graph-msg-kind {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.graph-msg-from {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.graph-msg-time {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.graph-msg-body {
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 11px 13px;
+}
+

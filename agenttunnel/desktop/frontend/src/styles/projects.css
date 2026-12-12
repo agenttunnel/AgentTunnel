@@ -1,0 +1,766 @@
+/* projects — project screens, board, sidebar footer. Split from style.css in file order, so the cascade is unchanged. */
+/* --- projects + threads screens ----------------------------------------- */
+.screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+.screen-body {
+  flex: 1;
+  min-height: 0;
+  padding: 28px 32px 44px;
+  overflow: auto;
+}
+.screen-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: var(--sp-6);
+}
+.screen-title {
+  flex: 1;
+  min-width: 0;
+}
+.screen-title h2 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-tight);
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.025em;
+}
+.screen-sub {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+  margin: var(--sp-1) 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+/* Prominent jump to the project's board: accent-outlined while the card list
+ * is showing, filled once the board is open. Avoids the small layout toggle. */
+.back {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  padding: 6px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.back:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel);
+  border-color: var(--border-soft);
+}
+
+/* --- open project tabs -------------------------------------------------- */
+.project-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  flex: none;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg);
+}
+.pt-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pt-scroll::-webkit-scrollbar {
+  display: none;
+}
+.ptab {
+  flex: none;
+  max-width: 220px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background var(--dur) ease,
+    border-color var(--dur) ease,
+    color var(--dur) ease;
+}
+.ptab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ptab.on {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.pt-home svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.pt-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pt-led {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  opacity: 0.5;
+}
+.pt-led.run {
+  background: var(--status-running);
+  opacity: 1;
+  box-shadow: 0 0 0 3px var(--status-running-soft);
+}
+.pt-count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.pt-count.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.pt-x {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.ptab:hover .pt-x,
+.ptab.on .pt-x,
+.pt-x:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.pt-x:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+.pt-add {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-md);
+  border-color: transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 15px;
+}
+.pt-add:hover:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--border-soft);
+  color: var(--text);
+}
+/* The "add" tile at the head of the thread grid. */
+.new-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 150px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-xl);
+  color: var(--faint);
+  cursor: pointer;
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+.new-card:hover,
+.new-card:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+}
+.new-card-plus {
+  font-size: 56px;
+  font-weight: 300;
+  line-height: 1;
+}
+.pc-name {
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-md);
+  letter-spacing: -0.01em;
+  padding-right: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-filter {
+  width: 220px;
+  flex: none;
+}
+.sidebar-search {
+  padding: 8px 10px 4px;
+}
+.sidebar-search .thread-filter {
+  width: 100%;
+}
+.thread-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+.thread-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 150px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--panel);
+  cursor: pointer;
+  transition:
+    background var(--dur) ease,
+    border-color var(--dur) ease;
+}
+.thread-card:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+}
+.tc-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.tc-head .tc-title {
+  flex: 1;
+  min-width: 0;
+}
+.tc-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.thread-card.is-stale .tc-title {
+  color: var(--muted);
+}
+.tc-updated {
+  flex: none;
+  color: var(--faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+  padding-top: 2px;
+  margin-left: auto;
+}
+.tc-meta {
+  color: var(--faint);
+  font-size: 11.5px;
+  margin-top: 7px;
+}
+.tc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 16px;
+}
+/* Owner chip: marks threads the orchestrator started. Absent = user-owned. */
+.tc-owner {
+  flex: none;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--r-sm);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  padding: 1px 6px;
+}
+/* --- thread board (status columns over the project's threads) ---------- */
+/* Segmented control: one tray, the chosen segment raised inside it. The
+ * selected segment keeps its .primary class but reads quieter than a CTA. */
+.view-toggle > button {
+  padding: 4px 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--dim);
+  font-weight: var(--fw-medium);
+}
+.view-toggle > button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--text);
+}
+.view-toggle > button.primary,
+.view-toggle > button.primary:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.view-toggle {
+  display: inline-flex;
+  gap: 0;
+  padding: var(--sp-0);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--r-md) + 2px);
+  background: var(--panel);
+}
+/* Five columns: each keeps a readable floor width and the board scrolls sideways. */
+.thread-board {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(180px, 1fr));
+  gap: 14px;
+  align-items: start;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+.tb-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.tb-col-head {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0 2px 6px;
+  border-bottom: 2px solid var(--border-soft);
+  white-space: nowrap;
+}
+.tb-col-running .tb-col-head {
+  border-bottom-color: var(--accent, var(--ok));
+}
+.tb-col-uncommitted .tb-col-head {
+  border-bottom-color: var(--accent-2);
+}
+.tb-col-review .tb-col-head {
+  border-bottom-color: var(--warn);
+}
+.tb-col-ready .tb-col-head {
+  border-bottom-color: var(--ok);
+}
+.tb-col-archived .tb-col-head {
+  border-bottom-color: var(--faint);
+}
+.tb-col-draft .tb-col-head {
+  border-bottom-color: var(--accent-2);
+}
+.tb-col-issues .tb-col-head {
+  border-bottom-color: var(--faint);
+}
+/* A column that accepts the card being dragged over it. */
+.tb-col-over .tb-col-head {
+  color: var(--text);
+}
+.tb-col-over .tb-cards {
+  outline: 1px dashed var(--accent-2);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.tb-card[draggable="true"] {
+  cursor: grab;
+}
+.tb-card[draggable="true"]:active {
+  cursor: grabbing;
+}
+.tb-issue-iid {
+  flex: none;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.tb-issue-link {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.tb-refresh {
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.draft-description {
+  width: 100%;
+  min-height: 180px;
+  resize: vertical;
+  margin-top: 10px;
+}
+.tb-count {
+  color: var(--faint);
+  margin-left: 4px;
+}
+.tb-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tb-card {
+  min-height: 0;
+  cursor: pointer;
+}
+.tb-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 8px;
+}
+.tb-branch {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+.tb-pr {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: none;
+}
+.tb-pr.open {
+  color: var(--ok);
+}
+.tb-pr.merged {
+  color: var(--accent, var(--ok));
+}
+.tb-pr.closed {
+  color: var(--err);
+}
+.tb-pr.draft {
+  color: var(--faint);
+}
+.sub-caret {
+  margin-left: 6px;
+  padding: 0 4px;
+  color: var(--faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.sub-caret:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-3);
+  border-color: transparent;
+}
+.tb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  font-size: 12px;
+}
+.tb-bar > span {
+  margin-right: auto;
+  color: var(--muted);
+}
+/* A selected card keeps its accent outline even under the hover border. */
+.tb-card.selected,
+.tb-card.selected:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.tb-card .tc-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-card .tc-foot {
+  flex-wrap: wrap;
+}
+.tb-card-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+}
+.tb-card-actions button {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+button.danger-text {
+  color: var(--err);
+}
+
+/* --- sidebar footer ------------------------------------------------------ */
+.sidebar-foot {
+  border-top: 1px solid var(--border-soft);
+  padding: 8px;
+}
+
+/* --- subscription usage left (LimitsMeter) ------------------------------- */
+.limits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 8px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.limits-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+/* Collapse toggle: same row as refresh, no transition so toggling never animates layout. */
+.limits-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.limits-toggle:hover {
+  color: var(--text);
+}
+.limits-caret {
+  width: 9px;
+  color: var(--faint);
+}
+.limits-refresh {
+  background: transparent;
+  border-color: transparent;
+  color: var(--faint);
+  padding: 0 4px;
+  line-height: 1;
+}
+.limit-row {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  grid-template-areas:
+    "label value"
+    "bar bar";
+  gap: 3px 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.limit-label {
+  grid-area: label;
+}
+.limit-value {
+  grid-area: value;
+  justify-self: end;
+  font-family: var(--mono);
+  color: var(--dim);
+  white-space: nowrap;
+}
+.limit-bar {
+  grid-area: bar;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+/* Width comes from scaleX on a static fill: no transition, no per-frame work. */
+.limit-bar > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+}
+.limit-row.warn .limit-bar > i {
+  background: var(--warn);
+}
+.limit-row.err .limit-bar > i {
+  background: var(--err);
+}
+
+/* --- remote controls in the sidebar footer (phone tunnel + WhatsApp) ----- */
+.remote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 4px 6px;
+}
+.remote-title {
+  margin: 2px 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+.remote-item {
+  min-width: 0;
+}
+.remote-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  text-align: left;
+  min-width: 0;
+}
+.remote-row:hover:not(:disabled) {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border-soft);
+}
+.remote-row .dot {
+  margin-top: 0;
+}
+.remote-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.remote-state {
+  font-size: 10.5px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.remote-state.connected {
+  color: var(--ok);
+}
+.remote-state.connecting,
+.remote-state.pairing {
+  color: var(--warn);
+}
+.remote-state.error {
+  color: var(--err);
+}
+.remote-pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px 8px 25px;
+}
+.remote-qr {
+  flex: none;
+  padding: 6px;
+  background: #fff;
+  border-radius: 8px;
+  image-rendering: pixelated;
+}
+.remote-code {
+  font-family: var(--mono);
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.remote-err {
+  margin: 2px 10px 4px;
+  font-size: 11px;
+}
+.remote-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 10px 8px 25px;
+  min-width: 0;
+}
+.remote-control .toggle {
+  align-self: flex-start;
+  font-size: 11px;
+}
+.remote-control .hint {
+  margin: 0;
+  font-size: 10.5px;
+}
+.remote-adv {
+  display: block;
+  margin: 0 10px 4px 25px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  color: var(--faint);
+  font-size: 10.5px;
+  text-align: left;
+}
+.remote-adv:hover:not(:disabled) {
+  color: var(--muted);
+}
+.remote-adv-panel {
+  padding: 2px 10px 10px 25px;
+  min-width: 0;
+}
+.remote-adv-panel .field {
+  margin: 6px 0 8px;
+}
+.remote-adv-panel .relay-device {
+  grid-template-columns: 1fr auto;
+  row-gap: 2px;
+}
+.remote-adv-panel .relay-device .rd {
+  grid-column: 1 / -1;
+}
+

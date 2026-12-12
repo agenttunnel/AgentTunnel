@@ -1,0 +1,199 @@
+/* sheets — modal sheets and overlays. Split from style.css in file order, so the cascade is unchanged. */
+/* --- overlays / sheets -------------------------------------------------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: var(--z-overlay);
+}
+.sheet {
+  width: min(720px, 92vw);
+  max-height: 86vh;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2xl);
+  box-shadow: var(--shadow-3);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sheet.wide {
+  width: min(980px, 94vw);
+  max-height: 88vh;
+}
+/* Release notes after an update: close button leads the header, top left. */
+.notes-sheet {
+  width: min(620px, 92vw);
+}
+.notes-head {
+  justify-content: flex-start;
+}
+.notes-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+.notes-close:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 14px var(--sp-5);
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--fs-base);
+}
+.sheet-head strong {
+  font-weight: var(--fw-semibold);
+}
+.sheet-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.saved {
+  color: var(--ok);
+  font-size: 11.5px;
+}
+.sheet-body {
+  overflow: auto;
+  padding: var(--sp-1) var(--sp-5) var(--sp-5);
+}
+.set-section {
+  padding: var(--sp-4) 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.set-section:last-child {
+  border-bottom: none;
+}
+.set-section h4 {
+  margin: 0 0 10px;
+  font-size: var(--fs-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--faint);
+  font-weight: var(--fw-semibold);
+}
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 9px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  cursor: pointer;
+}
+.theme-card:hover:not(.on) {
+  background: var(--panel-2);
+  border-color: var(--border-strong);
+}
+.theme-card.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.theme-swatch {
+  display: flex;
+  height: 22px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.theme-swatch span {
+  flex: 1 1 0;
+}
+.theme-name {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+.theme-note {
+  font-size: 11px;
+  color: var(--faint);
+}
+.set-section .hint {
+  color: var(--faint);
+  font-size: var(--fs-sm);
+  margin: 0 0 12px;
+}
+.about-section .hint:last-child {
+  margin-bottom: 0;
+}
+.about-section a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.about-section a:hover {
+  text-decoration: underline;
+}
+.field {
+  display: block;
+}
+.field > span {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.field + .field {
+  margin-top: 12px;
+}
+.sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.detail-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.detail-sub {
+  color: var(--faint);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md.mission {
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+}
+.detail-logs {
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  max-height: 300px;
+  overflow: auto;
+}
+
