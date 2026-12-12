@@ -264,6 +264,10 @@ func readSchedule(path string) (Schedule, error) {
 	return sc, nil
 }
 
+// NewRunID returns an id for a run its caller has not saved yet, so the run
+// can be named before it is stored.
+func (s *Store) NewRunID() string { return newID("run") }
+
 // SaveRun stores a run's state. A run with no id gets one.
 func (s *Store) SaveRun(r *Run) error {
 	if r.ID == "" {

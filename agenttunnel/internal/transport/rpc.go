@@ -360,7 +360,7 @@ const maxSummaryPromptRunes = 200
 
 // blankThread finds the project's newest blank thread: a top-level user
 // thread nothing has happened in yet (no messages, agents, worktree, draft,
-// issue or schedule), not archived. thread.open reuses it.
+// issue, schedule or workflow run), not archived. thread.open reuses it.
 func (d *Dispatcher) blankThread(ctx context.Context, projectID string) (contracts.ThreadID, bool, error) {
 	ids, err := d.engine.Threads(ctx)
 	if err != nil {
@@ -376,7 +376,7 @@ func (d *Dispatcher) blankThread(ctx context.Context, projectID string) (contrac
 		if st.ProjectID != projectID || st.ParentThreadID != "" || st.Archived ||
 			st.Owner.Normalized() != contracts.ThreadOwnerUser ||
 			len(st.Messages) > 0 || len(st.Agents) > 0 || st.Worktree != nil ||
-			st.Draft || st.Issue != nil || st.Waiting != nil {
+			st.Draft || st.Issue != nil || st.Waiting != nil || st.WorkflowRun != "" {
 			continue
 		}
 		if best == "" || st.CreatedAt.After(bestAt) {
@@ -457,6 +457,9 @@ type ThreadSummary struct {
 	// ControlledBy names the thread that controls this one; empty means the
 	// user runs it.
 	ControlledBy contracts.ThreadID `json:"controlledBy,omitempty"`
+	// WorkflowRun is the id of the workflow run the thread shows; empty for an
+	// ordinary thread. Clients read the run itself through workflow.runGet.
+	WorkflowRun string `json:"workflowRun,omitempty"`
 	// LastSeenAt is when a user last opened the thread; nil is never. A pointer
 	// keeps the zero time off the wire for never-viewed threads.
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
@@ -1360,6 +1363,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ReviewURL: st.ReviewURL, ReviewBatch: st.ReviewBatch,
 					DesignRuntime: st.DesignRuntime,
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
+					WorkflowRun:   st.WorkflowRun,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
 					LastSeenAt: st.LastSeenAt, Unseen: unseen,
 					PendingQuestions: pendingQuestions(st),

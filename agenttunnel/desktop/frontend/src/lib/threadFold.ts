@@ -107,6 +107,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     case "thread.renamed":
       n.title = str(p.title);
       return n;
+    case "thread.workflow-set":
+      n.workflowRun = str(p.runId);
+      return n;
     case "thread.described":
       n.description = str(p.description);
       return n;

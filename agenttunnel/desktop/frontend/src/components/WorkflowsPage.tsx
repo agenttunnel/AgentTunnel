@@ -33,15 +33,12 @@ export function WorkflowsPage({
   onOpenThread,
   projects,
   threads,
-  openRunId,
 }: {
   rpc: Rpc | null;
   onOpenThread: (threadId: string) => void;
   projects: { id: string; name: string }[];
   /** Titles for the deliverables listed beside the canvas. */
   threads: { id: string; title: string }[];
-  /** A run started elsewhere (the composer) that should open here. */
-  openRunId?: string | null;
 }) {
   const [list, setList] = useState<Workflow[] | null>(null);
   const [runs, setRuns] = useState<WorkflowRun[] | null>(null);
@@ -51,9 +48,6 @@ export function WorkflowsPage({
   const [runError, setRunError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (openRunId) setOpenRun(openRunId);
-  }, [openRunId]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Workflow | null>(null);
   const [selected, setSelected] = useState<string | null>(null);

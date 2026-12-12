@@ -45,3 +45,17 @@ test("a search keeps the ranking it was given", () => {
   const ranked = [thread("second", { updatedAt: "2026-12-01T00:00:00Z" }), thread("first", { updatedAt: "2026-12-08T00:00:00Z" })];
   expect(splitRunning(ranked, true).rest.map((t) => t.id)).toEqual(["second", "first"]);
 });
+
+test("a thread whose workflow run is in flight is a running row", () => {
+  const runsById = new Map([
+    ["run-1", { id: "run-1", workflowId: "wf", def: { name: "x", nodes: [], edges: [] }, task: "", status: "active", nodes: {}, startedAt: "" }],
+  ]);
+  const runOf = (t: ThreadSummary) => t.workflowRun ? runsById.get(t.workflowRun) : undefined;
+  const out = splitRunning(
+    [thread("wf", { workflowRun: "run-1" }), thread("idle"), thread("old-run", { workflowRun: "run-gone" })],
+    false,
+    runOf,
+  );
+  expect(out.running.map((t) => t.id)).toEqual(["wf"]);
+  expect(out.rest.map((t) => t.id)).toEqual(["idle", "old-run"]);
+});

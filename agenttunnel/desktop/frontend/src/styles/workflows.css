@@ -378,3 +378,24 @@
   border: 0;
   padding: 0;
 }
+/* A run shown inside its thread, as the stream's last block above the
+ * composer: the same run view the Workflows page shows, framed like a card so
+ * it reads as one piece of the conversation. The canvas is shorter here —
+ * the thread column is narrower than the Workflows page. */
+.stream-wf {
+  margin: 10px 0 4px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+}
+.stream-wf .wf-head {
+  margin-bottom: 6px;
+}
+.stream-wf .wf-body-run {
+  min-height: 0;
+}
+.stream-wf .wf-canvas {
+  min-height: 300px;
+}
+

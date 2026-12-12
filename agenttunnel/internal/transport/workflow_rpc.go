@@ -83,30 +83,51 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 
 	case "workflow.run":
 		var p struct {
-			WorkflowID string            `json:"workflowId"`
-			ProjectID  string            `json:"projectId"`
-			General    bool              `json:"general"`
-			Task       string            `json:"task"`
-			Inputs     map[string]string `json:"inputs"`
+			WorkflowID string `json:"workflowId"`
+			// ThreadID is the thread the run shows on: the composer it was
+			// started from. Blank opens a new thread.
+			ThreadID  string            `json:"threadId"`
+			ProjectID string            `json:"projectId"`
+			General   bool              `json:"general"`
+			Task      string            `json:"task"`
+			Inputs    map[string]string `json:"inputs"`
 		}
 		if err := decode(raw, &p); err != nil {
 			return nil, err
 		}
-		if p.ProjectID == "" && !p.General {
-			return nil, errors.New("a run needs a project, or the general flag")
+		if p.ThreadID == "" && p.ProjectID == "" && !p.General {
+			return nil, errors.New("a run needs a project, the general flag, or the thread it shows on")
 		}
 		def, err := d.workflows.Get(p.WorkflowID)
 		if err != nil {
 			return nil, err
 		}
-		r, err := d.WorkflowBegin(ctx, def, p.ProjectID, p.General, p.Task, p.Inputs)
+		r, err := d.WorkflowBegin(ctx, WorkflowStart{
+			Def: def, Task: p.Task, Inputs: p.Inputs,
+			ThreadID: p.ThreadID, ProjectID: p.ProjectID, General: p.General,
+		})
 		if err != nil {
 			return nil, err
 		}
 		return r, nil
 
 	case "workflow.runs":
-		return d.workflows.Runs()
+		// Active asks for the runs in flight only. The desktop's thread lists
+		// read it on every change, so it must not carry the whole history.
+		var p struct {
+			Active bool `json:"active"`
+		}
+		if err := decode(raw, &p); err != nil {
+			return nil, err
+		}
+		runs, err := d.WorkflowRuns(p.Active)
+		if err != nil {
+			return nil, err
+		}
+		if runs == nil {
+			runs = []*workflow.Run{}
+		}
+		return runs, nil
 
 	case "workflow.runGet":
 		var p struct {
@@ -200,6 +221,30 @@ func (d *Dispatcher) route(ctx context.Context, req Request) (any, error) {
 		return d.workflowRPC(ctx, req.Method, req.Params)
 	}
 	return d.handle(ctx, req)
+}
+
+// WorkflowRuns lists runs, most recently started first. With active set, only
+// the runs in flight. They come from the runner while it holds them; a runner
+// that has not started, or failed to load, leaves the store to answer.
+func (d *Dispatcher) WorkflowRuns(active bool) ([]*workflow.Run, error) {
+	if !active {
+		return d.workflows.Runs()
+	}
+	runs := d.wfActiveRuns()
+	if len(runs) > 0 {
+		return runs, nil
+	}
+	all, err := d.workflows.Runs()
+	if err != nil {
+		return nil, err
+	}
+	runs = runs[:0]
+	for _, r := range all {
+		if r.Status == workflow.RunActive {
+			runs = append(runs, wfCopy(r))
+		}
+	}
+	return runs, nil
 }
 
 // WorkflowStop ends a run. Its turns already in flight finish on their own.

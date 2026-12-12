@@ -69,7 +69,8 @@ import { DraftEditor } from "./components/DraftEditor";
 import { HarnessStatsView } from "./components/HarnessStatsPanel";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { WorkflowsPage, useWorkflowChoices } from "./components/WorkflowsPage";
-import { useWaitingRunCount } from "./components/WorkflowRunView";
+import { useActiveRuns, WorkflowRunView } from "./components/WorkflowRunView";
+import { waitingRuns } from "./lib/workflow";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
@@ -2286,7 +2287,8 @@ export default function App() {
     setRewindNote((prev) => (prev?.threadId === threadId ? null : prev));
     // A registered "/name" runs its command. Commands never start or steer a
     // turn; an unknown "/word" is sent as ordinary text.
-    // A picked workflow runs the message as its task, in this thread's project.
+    // A picked workflow runs the message as its task, on this thread: the run
+    // shows above the composer, and the thread's row carries its progress.
     if (settings?.workflows && workflowPick) {
       // workflow.run takes text only, so attachments would stay in the composer
       // and never reach the run. Refuse the send rather than drop them.
@@ -2295,10 +2297,9 @@ export default function App() {
         return;
       }
       try {
-        const run = await rpc.call<{ id: string }>("workflow.run", {
+        await rpc.call("workflow.run", {
           workflowId: workflowPick,
-          projectId: projectId ?? "",
-          general: !projectId,
+          threadId: activeId,
           task: text,
           inputs: {},
         });
@@ -2309,8 +2310,8 @@ export default function App() {
           return rest;
         });
         setWorkflowPick("");
-        setOpenRunId(run.id);
-        showHome("workflows");
+        refresh(activeId).catch(() => undefined);
+        refreshThreadList();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), threadId);
       }
@@ -3397,11 +3398,14 @@ export default function App() {
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
   const homeTabOn = (page: HomePage) =>
     fromAllThreads ? page === "threads" : projectId === null && homePage === page;
-  const workflowWaiting = useWaitingRunCount(rpcRef.current, !!settings?.workflows);
+  // The runs in flight, one shared list: the nav badge, the thread rows and
+  // the open thread's run view all read it, refreshed on every change.
+  const workflowRuns = useActiveRuns(rpcRef.current, !!settings?.workflows);
+  const runsById = useMemo(() => new Map(workflowRuns.map((r) => [r.id, r] as const)), [workflowRuns]);
+  const workflowWaiting = waitingRuns(workflowRuns);
   // The composer can run its message as a saved workflow; the list refreshes as threads change.
   const workflowOptions = useWorkflowChoices(rpcRef.current, !!settings?.workflows, activeId);
   const [workflowPick, setWorkflowPick] = useState("");
-  const [openRunId, setOpenRunId] = useState<string | null>(null);
   const pickWorkflow = useCallback((id: string) => setWorkflowPick(id), []);
   const projectTabs = (
     <div className="project-tabs">
@@ -3674,6 +3678,11 @@ export default function App() {
     if (place) openWorktreeThread(place, t.id);
     else selectThread(t.id);
   };
+  // A run's node thread, opened from a run view (the Workflows page's or the
+  // thread's own copy of it): the run knows only the id.
+  const openRunNodeThread = useLatestCallback((threadId: string) => {
+    goToThread(threads.find((x) => x.id === threadId) ?? { id: threadId });
+  });
   // Turns that finish or ask while the user is away: title count, dock badge,
   // notifications (lib/attention.ts). A click on a notification opens the thread.
   useAttention({
@@ -3962,6 +3971,7 @@ export default function App() {
           <ThreadsPage
             threads={threads}
             projects={projects}
+            runsById={runsById}
             startNew={threadsStartNew}
             onOpen={openInAllThreads}
             onStart={(pid, prompt) => startThreadIn(pid, prompt)}
@@ -4097,12 +4107,7 @@ export default function App() {
             rpc={rpcRef.current}
             projects={projects}
             threads={threads}
-            openRunId={openRunId}
-            onOpenThread={(threadId) => {
-              const found = threads.find((x) => x.id === threadId);
-              const project = found ? placeOf(found) : undefined;
-              if (project) openWorktreeThread(project, threadId);
-            }}
+            onOpenThread={openRunNodeThread}
           />
         </div>
         {overlays}
@@ -4298,14 +4303,17 @@ export default function App() {
   }
 
   // A new thread shows its setup until the user presses Start; then the setup
-  // view and the hidden composer both give way to the normal empty chat.
+  // view and the hidden composer both give way to the normal empty chat. A
+  // workflow run is its own driver: its thread never shows the setup.
   const setupPending =
-    tab === "chat" && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0;
+    tab === "chat" && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && !thread.workflowRun;
   const setupMode = setupPending && setupReadyId !== activeId;
   const composerHidden = setupMode;
   // An empty thread puts the box mid-pane for the first message; it drops to
-  // the bottom as soon as the turn starts.
-  const chatEmpty = !setupMode && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && !busy;
+  // the bottom as soon as the turn starts. A thread whose workflow is running
+  // has its run view where the starters would be, so it is not empty either.
+  const chatEmpty =
+    !setupMode && !!thread && (thread.messages?.length ?? 0) === 0 && running.length === 0 && !busy && !thread.workflowRun;
   // A finished turn in a thread with its own worktree points at what comes
   // next. Only once the turn has ended and nothing waits on the user.
   // Autopilot's notes are about the turn, so they are not how it ended.
@@ -4391,11 +4399,12 @@ export default function App() {
           )}
         </div>
         {fromAllThreads ? (
-          <ThreadsSide threads={threads} projects={projects} activeId={activeId} onOpen={openInAllThreads} />
+          <ThreadsSide threads={threads} projects={projects} runsById={runsById} activeId={activeId} onOpen={openInAllThreads} />
         ) : (
           <ThreadList
             threads={threads}
             projectId={projectId}
+            runsById={runsById}
             activeId={activeId}
             onSelect={selectThreadStable}
             onMenu={openThreadMenuStable}
@@ -4930,6 +4939,15 @@ export default function App() {
               {rewindNote?.threadId === activeId && (
                 <div className="empty-state hint" role="status">
                   {rewindNote.text}
+                </div>
+              )}
+              {/* The thread's workflow run: the one its composer started, or
+                  the one it was opened for. Its progress and steps sit at the
+                  bottom of the stream, above the composer, and follow every
+                  workflow.changed. */}
+              {settings?.workflows && thread?.workflowRun && (
+                <div className="stream-wf">
+                  <WorkflowRunView rpc={rpcRef.current} runId={thread.workflowRun} onOpenThread={openRunNodeThread} />
                 </div>
               )}
               {!atBottom && !setupMode && (

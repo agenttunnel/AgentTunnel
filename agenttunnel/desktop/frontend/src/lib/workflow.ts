@@ -268,3 +268,24 @@ export function waitingRuns(runs: WorkflowRun[]): number {
     (r) => r.status === "active" && Object.values(r.nodes).some((n) => n.status === "waiting" || n.status === "failed"),
   ).length;
 }
+
+/** runOfThread returns the run a thread shows, when that run is in the list.
+ * Rows use it to find their thread's run among the ones in flight. */
+export function runOfThread(
+  t: { workflowRun?: string },
+  runsById: ReadonlyMap<string, WorkflowRun>,
+): WorkflowRun | undefined {
+  return t.workflowRun ? runsById.get(t.workflowRun) : undefined;
+}
+
+/** stepProgress counts a run's steps: its executable nodes, and how many have
+ * settled as done or skipped. Failed and waiting nodes still owe their step. */
+export function stepProgress(run: WorkflowRun): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const nr of Object.values(run.nodes)) {
+    total++;
+    if (nr.status === "done" || nr.status === "skipped") done++;
+  }
+  return { done, total };
+}

@@ -151,7 +151,9 @@ func (d *Dispatcher) wfStartScheduled(ctx context.Context, sc workflow.Schedule)
 	if err != nil {
 		return nil, err
 	}
-	return d.WorkflowBegin(ctx, def, sc.ProjectID, sc.General, task, inputs)
+	return d.WorkflowBegin(ctx, WorkflowStart{
+		Def: def, Task: task, Inputs: inputs, ProjectID: sc.ProjectID, General: sc.General,
+	})
 }
 
 // wfScheduleSkipped records why a fire produced no run. The fire time has

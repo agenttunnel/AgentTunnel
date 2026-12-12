@@ -72,6 +72,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.ThreadControlled:
 		s.ControlledBy = p.Controller
 
+	case contracts.WorkflowRunSet:
+		s.WorkflowRun = p.RunID
+
 	case contracts.MessageSent:
 		at := e.At
 		if !p.At.IsZero() {

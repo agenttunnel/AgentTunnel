@@ -148,7 +148,7 @@ func TestWorkflowRunLoopsThroughReviewThenWaitsAtGate(t *testing.T) {
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
 
-	run, err := f.disp.WorkflowBegin(ctx, authWorkflow(), f.projectID, false, "login with passkeys", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: authWorkflow(), ProjectID: f.projectID, Task: "login with passkeys"})
 	if err != nil {
 		t.Fatalf("WorkflowBegin: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestWorkflowRecoversAfterRestart(t *testing.T) {
 
 	// No runner is running: the run starts, and the design runs but nothing
 	// reads its outcome.
-	run, err := f.disp.WorkflowBegin(ctx, authWorkflow(), f.projectID, false, "login", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: authWorkflow(), ProjectID: f.projectID, Task: "login"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestBuiltInTemplateRunsEndToEnd(t *testing.T) {
 			def.Nodes[i].Runtimes = []contracts.LeadRuntime{{Harness: contracts.HarnessOpenCode}}
 		}
 	}
-	run, err := f.disp.WorkflowBegin(ctx, def, f.projectID, false, "add a cache", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "add a cache"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ esac
 			{From: "d", To: "lo", When: `design.risk == "low"`},
 		},
 	}
-	run, err := f.disp.WorkflowBegin(ctx, def, f.projectID, false, "login", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "login"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ esac
 			{From: "p", To: "a"}, {From: "p", To: "b"}, {From: "a", To: "c"}, {From: "b", To: "c"}, {From: "c", To: "rv"},
 		},
 	}
-	run, err := f.disp.WorkflowBegin(ctx, def, f.projectID, false, "pick a build", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "pick a build"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ esac
 		},
 		Edges: []workflow.Edge{{From: "p", To: "a"}, {From: "p", To: "b"}, {From: "a", To: "m"}, {From: "b", To: "m"}},
 	}
-	run, err := f.disp.WorkflowBegin(ctx, def, f.projectID, false, "combine", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "combine"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestWorkflowFetchesAURLSourceIntoTheThread(t *testing.T) {
 		},
 		Edges: []workflow.Edge{{From: "p", To: "d"}, {From: "s", To: "d"}, {From: "x", To: "d"}},
 	}
-	run, err := f.disp.WorkflowBegin(ctx, def, f.projectID, false, "cache", nil)
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "cache"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,11 +511,11 @@ func TestSavedWorkflowRunsTwiceWithItsOwnTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first, err := f.disp.WorkflowBegin(ctx, saved, f.projectID, false, "login", nil)
+	first, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: saved, ProjectID: f.projectID, Task: "login"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := f.disp.WorkflowBegin(ctx, saved, f.projectID, false, "cache", map[string]string{"tone": "terse"})
+	second, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: saved, ProjectID: f.projectID, Task: "cache", Inputs: map[string]string{"tone": "terse"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		DesignRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m"}},
 		InterviewSet{Enabled: true},
 		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Batch: "t1", Agents: 3},
+		WorkflowRunSet{RunID: "run-1a2b3c4d5e6f"},
 	}
 
 	for _, payload := range payloads {

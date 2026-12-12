@@ -62,6 +62,7 @@ const (
 	EvtPRTracked               EventType = "thread.pr-tracked"
 	EvtCheckpointCaptured      EventType = "thread.checkpoint-captured"
 	EvtThreadRewound           EventType = "thread.rewound"
+	EvtWorkflowRunSet          EventType = "thread.workflow-set"
 )
 
 // EventPayload is implemented by every concrete event payload. The unexported
@@ -184,6 +185,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ThreadScheduleCancelled](data)
 	case EvtThreadControlled:
 		return decodePayload[ThreadControlled](data)
+	case EvtWorkflowRunSet:
+		return decodePayload[WorkflowRunSet](data)
 	case EvtTaskAdded:
 		return decodePayload[TaskAdded](data)
 	case EvtTaskStatusChanged:
@@ -581,6 +584,15 @@ type ThreadControlled struct {
 }
 
 func (ThreadControlled) eventType() EventType { return EvtThreadControlled }
+
+// WorkflowRunSet records the workflow run a thread shows: the one started from
+// its composer, or the one it was opened for. The run itself lives in the
+// workflow store; a later run on the same thread replaces the id.
+type WorkflowRunSet struct {
+	RunID string `json:"runId"`
+}
+
+func (WorkflowRunSet) eventType() EventType { return EvtWorkflowRunSet }
 
 // TaskStatus is where a task on a thread's agreed list stands. Statuses are
 // set by the leads as they judge progress; they are not derived from agent runs.

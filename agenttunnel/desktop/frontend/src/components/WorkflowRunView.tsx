@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { waitingRuns, type WfNode, type WorkflowRun } from "../lib/workflow";
+import { type WfNode, type WorkflowRun } from "../lib/workflow";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 
 /** RELOAD_DEBOUNCE_MS coalesces a burst of change notices into one reload. */
@@ -21,20 +21,21 @@ function onRunChange(rpc: Rpc, runId: string | null, onChange: () => void): () =
   };
 }
 
-/** useWaitingRunCount is how many active runs need a person, for the nav badge.
- * It reads nothing while the workflows setting is off. */
-export function useWaitingRunCount(rpc: Rpc | null, enabled: boolean): number {
-  const [count, setCount] = useState(0);
+/** useActiveRuns lists the runs in flight, refreshed on every workflow.changed.
+ * The whole app reads this one list — the nav badge, every thread row and the
+ * open thread's run view — so a burst of changes costs one workflow.runs call. */
+export function useActiveRuns(rpc: Rpc | null, enabled: boolean): WorkflowRun[] {
+  const [runs, setRuns] = useState<WorkflowRun[]>([]);
   useEffect(() => {
     if (!rpc || !enabled) {
-      setCount(0);
+      setRuns([]);
       return;
     }
     let live = true;
     const load = () =>
       rpc
-        .call<WorkflowRun[]>("workflow.runs")
-        .then((runs) => live && setCount(waitingRuns(runs)))
+        .call<WorkflowRun[]>("workflow.runs", { active: true })
+        .then((rs) => live && setRuns(rs))
         .catch(() => undefined);
     void load();
     const off = onRunChange(rpc, null, load);
@@ -43,7 +44,7 @@ export function useWaitingRunCount(rpc: Rpc | null, enabled: boolean): number {
       off();
     };
   }, [rpc, enabled]);
-  return count;
+  return runs;
 }
 
 /** candidatesOf lists the keys a compare node can pick: the implement and compare
