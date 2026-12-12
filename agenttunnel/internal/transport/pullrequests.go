@@ -135,3 +135,95 @@ func (d *Dispatcher) prList(ctx context.Context, req Request) (any, error) {
 	}
 	return c.Details(ctx, wd, list, st.PullRequests), nil
 }
+
+// registerPullRequestHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerPullRequestHandlers(m map[string]handler) {
+	addHandler(m, "pr.status", d.rpcPrStatus)
+	addHandler(m, "pr.list", d.prList)
+	addHandler(m, "pr.attach", d.prAttach)
+	addHandler(m, "pr.states", d.rpcPrStates)
+	addHandler(m, "pr.commit", d.prAction)
+	addHandler(m, "pr.push", d.prAction)
+	addHandler(m, "pr.pull", d.prAction)
+	addHandler(m, "pr.create", d.prAction)
+	addHandler(m, "pr.ready", d.prAction)
+	addHandler(m, "pr.merge", d.prAction)
+}
+
+func (d *Dispatcher) rpcPrStatus(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Workdir  string             `json:"workdir"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	wd := p.Workdir
+	if wd == "" {
+		wd = d.threadWorkdir(ctx, p.ThreadID)
+	}
+	return scm.Fetch(ctx, wd), nil
+}
+
+func (d *Dispatcher) rpcPrStates(ctx context.Context, req Request) (any, error) {
+	// Takes thread ids, never directories: the daemon resolves each thread's
+	// own worktree, so a client cannot point gh at an arbitrary path.
+	var p struct {
+		ThreadIDs []contracts.ThreadID `json:"threadIds"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return threadStates(p.ThreadIDs, func(id contracts.ThreadID) string {
+		st, err := d.engine.State(ctx, id)
+		if err != nil || st.Worktree == nil {
+			return ""
+		}
+		return d.threadWorkdir(ctx, id)
+	}, d.prBoard.Peek, d.dirtyBoard.Peek), nil
+}
+
+// prAction runs one git or forge write from the PR tab in the thread's worktree.
+// It takes only a threadId, never a workdir: a write must not land in a
+// directory the client chose. Agent tool calls do not reach it.
+func (d *Dispatcher) prAction(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Message  string             `json:"message"`
+		All      bool               `json:"all"`
+		Title    string             `json:"title"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if p.ThreadID == "" {
+		return nil, errors.New("threadId is required")
+	}
+	wd := d.threadWorkdir(ctx, p.ThreadID)
+	if wd == "" {
+		return nil, errors.New("thread has no workdir")
+	}
+	c := scm.Live()
+	var (
+		msg string
+		err error
+	)
+	switch req.Method {
+	case "pr.commit":
+		msg, err = c.Commit(ctx, wd, p.Message, p.All)
+	case "pr.push":
+		msg, err = c.Push(ctx, wd)
+	case "pr.pull":
+		msg, err = c.Pull(ctx, wd)
+	case "pr.create":
+		msg, err = c.CreateRequest(ctx, wd, p.Title)
+	case "pr.ready":
+		msg, err = c.MarkReady(ctx, wd)
+	case "pr.merge":
+		msg, err = c.Merge(ctx, wd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"message": msg}, nil
+}

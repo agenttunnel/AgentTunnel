@@ -104,3 +104,16 @@ func (d *Dispatcher) projectLines(home string) string {
 	}
 	return b.String()
 }
+
+// registerNotesHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerNotesHandlers(m map[string]handler) {
+	addHandler(m, "notes.start", d.rpcNotesStart)
+}
+
+func (d *Dispatcher) rpcNotesStart(ctx context.Context, req Request) (any, error) {
+	var p notesParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.startNotes(ctx, p)
+}

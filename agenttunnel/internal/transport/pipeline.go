@@ -382,3 +382,52 @@ func (d *Dispatcher) planSave(ctx context.Context, id contracts.ThreadID, plan s
 
 // planEditor is the shared-context author of a plan the user edited by hand.
 const planEditor = contracts.AgentID("user")
+
+// registerPipelineHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerPipelineHandlers(m map[string]handler) {
+	addHandler(m, "pipeline.advance", d.rpcPipelineAdvance)
+	addHandler(m, "plan.save", d.rpcPlanSave)
+	addHandler(m, "design.save", d.rpcDesignSave)
+	addHandler(m, "pipeline.return", d.rpcPipelineReturn)
+}
+
+func (d *Dispatcher) rpcPipelineAdvance(ctx context.Context, req Request) (any, error) {
+	var p pipelineParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.pipelineAdvance(ctx, p)
+}
+
+func (d *Dispatcher) rpcPlanSave(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Plan     string             `json:"plan"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.planSave(ctx, p.ThreadID, p.Plan)
+}
+
+func (d *Dispatcher) rpcDesignSave(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Design   string             `json:"design"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.designSave(ctx, p.ThreadID, p.Design)
+}
+
+func (d *Dispatcher) rpcPipelineReturn(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+		Text     string             `json:"text"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.pipelineReturn(ctx, p.ThreadID, p.Text)
+}

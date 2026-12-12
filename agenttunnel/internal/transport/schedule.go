@@ -475,3 +475,40 @@ func finalTurnMessages(st *domain.ThreadState) []domain.Message {
 		return m.Author == contracts.AuthorAutopilot
 	})
 }
+
+// registerScheduleHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerScheduleHandlers(m map[string]handler) {
+	addHandler(m, "thread.schedule", d.rpcThreadSchedule)
+	addHandler(m, "thread.unschedule", d.rpcThreadUnschedule)
+}
+
+func (d *Dispatcher) rpcThreadSchedule(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID  contracts.ThreadID   `json:"threadId"`
+		DependsOn []contracts.ThreadID `json:"dependsOn"`
+		Prompt    string               `json:"prompt"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.armSchedule(ctx, p.ThreadID, p.DependsOn, p.Prompt); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (d *Dispatcher) rpcThreadUnschedule(ctx context.Context, req Request) (any, error) {
+	var p threadParams
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.engine.Dispatch(ctx, contracts.Command{
+		ID: d.nextID(), Type: contracts.CmdThreadScheduleCancel, ThreadID: p.ThreadID,
+	}); err != nil {
+		return nil, err
+	}
+	// The disarmed thread leaves the scheduler's index now rather than on
+	// the event, which a busy channel could drop.
+	d.scheduleForget(p.ThreadID)
+	return map[string]any{"ok": true}, nil
+}

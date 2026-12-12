@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
@@ -149,4 +151,100 @@ func (d *Dispatcher) steerThread(ctx context.Context, threadID contracts.ThreadI
 	}
 	d.steering.Post(threadID, messageID, prompt, inputs...)
 	return nil
+}
+
+// registerMasterHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerMasterHandlers(m map[string]handler) {
+	addHandler(m, "master.send", d.rpcMasterSend)
+	addHandler(m, "master.summary", d.rpcMasterSummary)
+	addHandler(m, "master.runtime.get", d.rpcMasterRuntimeGet)
+	addHandler(m, "master.runtime.set", d.rpcMasterRuntimeSet)
+	addHandler(m, "master.reporter.get", d.rpcMasterReporterGet)
+	addHandler(m, "master.reporter.set", d.rpcMasterReporterSet)
+}
+
+func (d *Dispatcher) rpcMasterSend(ctx context.Context, req Request) (any, error) {
+	// The home-screen orchestrator answers from a snapshot and may propose a
+	// thread. Dispatch is fire-and-forget: the first turn runs for as long
+	// as the work takes, so the reply cannot wait for it.
+	var p struct {
+		Text     string                       `json:"text"`
+		History  []orchestrator.MasterMessage `json:"history"`
+		ThreadID contracts.ThreadID           `json:"threadId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.Text) == "" {
+		return nil, errors.New("text is required")
+	}
+	if d.master == nil {
+		return nil, errors.New("master chat is unavailable")
+	}
+	// A caller that named a master conversation records the exchange into
+	// it and reads prior exchanges from it, serialized per conversation, so
+	// history survives restarts and device switches. A caller that passes
+	// no thread keeps the stateless shape: its own history, nothing
+	// recorded.
+	if p.ThreadID != "" {
+		return d.sendMasterWithThread(ctx, p.ThreadID, p.Text)
+	}
+	result, err := d.master.Send(ctx, p.Text, p.History)
+	if err != nil {
+		return nil, err
+	}
+	d.runMaster(ctx, &result)
+	return result, nil
+}
+
+func (d *Dispatcher) rpcMasterSummary(ctx context.Context, req Request) (any, error) {
+	// The home-screen digest of the current business week. It is read-only:
+	// the model writes prose and no action runs from it.
+	if d.master == nil {
+		return nil, errors.New("master chat is unavailable")
+	}
+	return d.master.Summarize(ctx, time.Now())
+}
+
+func (d *Dispatcher) rpcMasterRuntimeGet(ctx context.Context, req Request) (any, error) {
+	return d.masterRuntimeView(), nil
+}
+
+func (d *Dispatcher) rpcMasterRuntimeSet(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		Harness *string `json:"harness"`
+		Model   *string `json:"model"`
+		Variant *string `json:"variant"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if p.Harness == nil && p.Model == nil && p.Variant == nil {
+		return nil, errors.New("harness, model, or variant is required")
+	}
+	if err := d.applyMasterRuntimeSet(p.Harness, p.Model, p.Variant); err != nil {
+		return nil, err
+	}
+	return d.masterRuntimeView(), nil
+}
+
+func (d *Dispatcher) rpcMasterReporterGet(ctx context.Context, req Request) (any, error) {
+	return ControlState{Enabled: d.MasterReporterEnabled()}, nil
+}
+
+func (d *Dispatcher) rpcMasterReporterSet(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if p.Enabled == nil {
+		return nil, errors.New("enabled is required")
+	}
+	if d.settings == nil {
+		return nil, errors.New("settings are unavailable")
+	}
+	d.settings.SetMasterReporter(*p.Enabled)
+	return ControlState{Enabled: d.settings.MasterReporter()}, nil
 }

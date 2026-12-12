@@ -128,3 +128,18 @@ func (s *Server) FollowReviews(ctx context.Context) {
 		}
 	}()
 }
+
+// registerReviewWatchHandlers routes the RPC methods owned by this file.
+func (d *Dispatcher) registerReviewWatchHandlers(m map[string]handler) {
+	addHandler(m, "review.watch", d.rpcReviewWatch)
+}
+
+func (d *Dispatcher) rpcReviewWatch(ctx context.Context, req Request) (any, error) {
+	var p struct {
+		ThreadID contracts.ThreadID `json:"threadId"`
+	}
+	if err := decode(req.Params, &p); err != nil {
+		return nil, err
+	}
+	return d.reviewWatchBeat(ctx, p.ThreadID)
+}
