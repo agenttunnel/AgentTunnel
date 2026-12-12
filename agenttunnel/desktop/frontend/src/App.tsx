@@ -32,7 +32,6 @@ import {
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
-import { ThreadWizard } from "./components/ThreadWizard";
 import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -80,7 +79,6 @@ import { FluidUIContext } from "./components/FluidFrame";
 import { createMarkdownWriteTracker } from "./lib/markdownWrites";
 // The viewer is only needed once a markdown file is opened, so it loads on demand.
 const MarkdownViewer = lazy(() => import("./components/MarkdownViewer"));
-import { QuestionCard } from "./components/QuestionCard";
 import { AgentDetail } from "./components/AgentDetail";
 import { AgentTree, type DetailTab } from "./components/AgentTree";
 import { TeamProgress } from "./components/TeamProgress";
@@ -93,8 +91,6 @@ import { parseRoute, useUrlRoute, type Route } from "./lib/route";
 import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
-import { NextStep } from "./components/NextStep";
-import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
 import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useHistory, type HistoryChange } from "./lib/history";
@@ -140,9 +136,6 @@ import { usePanes } from "./lib/usePanes";
 import { TERMINAL } from "./lib/graphEvents";
 import {
   groupTurns,
-  MessageActionsContext,
-  MessageImageContext,
-  TurnBlock,
   type MessageActions,
   type MessageImageConn,
 } from "./components/Transcript";
@@ -154,7 +147,7 @@ import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
 import { modeOf } from "./lib/pipeline";
 import type { ToolCall } from "./lib/toolCalls";
-import { Composer, nextImageId } from "./components/Composer";
+import { nextImageId } from "./components/Composer";
 import {
   MAX_TURN_IMAGES,
   composerStore,
@@ -172,7 +165,7 @@ import {
 import { useLatestCallback } from "./lib/store";
 import { useThreadSetupActions } from "./state/useThreadSetupActions";
 import { EMPTY_STACKS, goBackPlace, goForwardPlace, pushPlace, samePlace, type NavPlace, type NavStacks } from "./lib/navHistory";
-import { TurnLog, useReplyStreaming, type TurnState } from "./components/TurnActivity";
+import { useReplyStreaming, type TurnState } from "./components/TurnActivity";
 import { InheritedPanel } from "./components/InheritedPanel";
 import { InheritedPage } from "./components/InheritedPage";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
@@ -193,6 +186,7 @@ import { useAgentLog } from "./lib/useAgentLog";
 import { ModalSheet } from "./components/ModalSheet";
 import { ProjectTabs } from "./components/ProjectTabs";
 import { ThreadTabs } from "./components/ThreadTabs";
+import { ChatCenter } from "./components/ChatCenter";
 import {
   ASIDE_PINNED,
   loadAsideTabs,
@@ -4370,289 +4364,150 @@ export default function App() {
             />
           )
         ) : tab === "chat" || tab === "design" ? (
-          <>
-            <div
-              className={`stream${chatEmpty ? " is-empty" : ""}`}
-              ref={streamRef}
-              onScroll={(e) => {
-                pinnedRef.current = nearBottom(e.currentTarget);
-                setAtBottom(pinnedRef.current);
-                setAtTop(e.currentTarget.scrollTop > TOP_SHOW);
-              }}
-            >
-              {/* Zero-height sticky anchor: mounting the jump-to-top pill
-                  never shifts the transcript (it overlays, unlike a plain
-                  sticky sibling, which would push content down). */}
-              <div className="scroll-top-anchor">
-                {atTop && !setupMode && (
-                  <button
-                    type="button"
-                    className="scroll-top"
-                    onClick={scrollToTop}
-                    aria-label="Jump to top of thread"
-                    title="Jump to top of thread"
-                  >
-                    ↑
-                  </button>
-                )}
-              </div>
-              {activeSummary?.waiting && (
-                <div className="schedule-banner">
-                  <div className="schedule-banner-main">
-                    <div className="schedule-banner-title">
-                      <span className="pill wait">◷ Scheduled</span>
-                      <span className="schedule-waiting">
-                        waiting on{" "}
-                        {activeSummary.waiting.dependsOn
-                          .map((id) => threads.find((t) => t.id === id)?.title ?? id)
-                          .join(", ")}
-                      </span>
-                    </div>
-                    <div className="schedule-prompt" title={activeSummary.waiting.prompt}>
-                      {activeSummary.waiting.prompt}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="schedule-cancel"
-                    onClick={() => {
-                      unscheduleThread().catch((e) =>
-                        setError(e instanceof Error ? e.message : String(e)),
-                      );
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-              {activeSummary?.controlledBy && (
-                <button
-                  type="button"
-                  className="controlled-link"
-                  title="Open the thread that relaunched this one"
-                  onClick={() => {
-                    if (activeSummary.controlledBy) selectThread(activeSummary.controlledBy);
-                  }}
-                >
-                  ⌁ Controlled by{" "}
-                  {threads.find((t) => t.id === activeSummary.controlledBy)?.title ??
-                    activeSummary.controlledBy}
-                </button>
-              )}
-              {setupMode && thread && (
-                <div className="setup-view">
-                  <ThreadWizard
-                    key={activeId}
-                    settings={settings}
-                    thread={thread}
-                    toggle={toggle}
-                    addLead={addLead}
-                    addingLead={addingLead}
-                    setLeadRuntime={setLeadRuntime}
-                    setSolo={setSolo}
-                    setPlan={setPlan}
-                    setDesign={setDesign}
-                    setAutoApprovedModels={setAutoApprovedModels}
-                    harnessInfo={harnesses}
-                    updateRole={updateRole}
-                    persistRole={persistRole}
-                    refreshModels={refreshModels}
-                    addModel={addModel}
-                    modelOptions={modelOptions}
-                    harnessOptionsFor={harnessOptionsFor}
-                    toggleRoleEnabled={toggleRoleEnabled}
-                    setStatusPeriod={setStatusPeriod}
-                    summary={activeSummary}
-                    scheduleCandidates={scheduleCandidates}
-                    threadTitle={threadTitle}
-                    schedule={scheduleThread}
-                    unschedule={unscheduleThread}
-                    onStart={() => {
-                      pinnedRef.current = true;
-                      setSetupReadyId(activeId);
-                      // A PR interview opens by ingesting the PR, before any question.
-                      if (activeId && thread.interview) void sendGroup(activeId, INTERVIEW_OPENER);
-                    }}
-                    startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
-                    setInterview={setInterview}
-                    openReview={openReviewLinks}
-                    workflows={
-                      settings?.workflows
-                        ? {
-                            options: workflowOptions,
-                            pick: workflowPick,
-                            onPick: pickWorkflow,
-                            onDefine: () => showHome("workflows"),
-                          }
-                        : undefined
-                    }
-                  />
-                </div>
-              )}
-              {activeId && !thread && !error && <div className="empty-state">Loading thread…</div>}
-              {chatEmpty && thread && (
-                <EmptyChat
-                  part="intro"
-                  mode={thread.interview ? "interview" : runMode(thread)}
-                  summary={setupSummary(thread)}
-                  onChangeSetup={changeSetup}
-                  onStarter={pickStarter}
-                />
-              )}
-              <MessageActionsContext.Provider value={messageActions}>
-                <MessageImageContext.Provider value={messageImages}>
-                  {turnBlocks.map((turn, i) => (
-                    <TurnBlock
-                      key={turn[0].id}
-                      turn={turn}
-                      index={messageIndex}
-                      total={messageTotal}
-                      streaming={i === turnBlocks.length - 1 ? reply : null}
-                      onStreamGrow={followStream}
-                      changes={i === turnBlocks.length - 1 && running.length === 0 && !busy}
-                      outcome={i === turnBlocks.length - 1 ? turnOutcome : undefined}
-                      checkpointId={checkpointByAnchor.get(turn[0].id)}
-                      rewindLocked={checkpointByAnchor.has(turn[0].id) && rewindLocked}
-                      changesLocked={i === turnBlocks.length - 1 && !turnIdle}
-                      rewoundAt={i === turnBlocks.length - 1 ? rewoundAt : undefined}
-                      foldable={i < turnBlocks.length - 1}
-                    />
-                  ))}
-                </MessageImageContext.Provider>
-              </MessageActionsContext.Provider>
-              {(thread?.questions ?? []).map(
-                (q) =>
-                  q.status !== "pending" && (
-                    <QuestionCard
-                      key={q.questionId}
-                      question={q}
-                      askedBy={agentLabel(q.agentId)}
-                      onAnswer={(selected, text) => answerQuestion(q.questionId, selected, text)}
-                      onDismiss={() => dismissQuestion(q.questionId)}
-                    />
-                  ),
-              )}
-              {showNextStep && minimal.shows("nextStep") && (
-                <NextStep
-                  hasPR={!!(activeId && threadStates[activeId]?.pr)}
-                  onFiles={() => setTab("files")}
-                  onPR={() => {
-                    if (activeId && threadStates[activeId]?.pr) {
-                      openPanel("pr");
-                      return;
-                    }
-                    setInput("Open a pull request for these changes.");
-                    taRef.current?.focus();
-                  }}
-                />
-              )}
-              {running.length > 0 && logOpen && (
-                <TurnLog
-                  onLines={followStream}
-                  agents={thread?.agents ?? undefined}
-                  reply={reply}
-                  threadId={activeId}
-                />
-              )}
-              {/* Open questions sit last, next to the composer, so the working
-                  log can never push them out of view. */}
-              {(thread?.questions ?? []).map(
-                (q) =>
-                  q.status === "pending" && (
-                    <QuestionCard
-                      key={q.questionId}
-                      question={q}
-                      askedBy={agentLabel(q.agentId)}
-                      onAnswer={(selected, text) => answerQuestion(q.questionId, selected, text)}
-                      onDismiss={() => dismissQuestion(q.questionId)}
-                      onSettled={afterQuestion}
-                    />
-                  ),
-              )}
-              {shellThread === activeId && shellThread !== null && (
-                <div className="activity">
-                  <div className="act-head">
-                    <span className="act-led" />
-                    <span className="act-label">Running shell command</span>
-                    <button className="stop-btn" onClick={stopTurn} title="Stop this command">
-                      Stop
-                    </button>
-                  </div>
-                </div>
-              )}
-              {error && <div className="empty-state err-text">Something went wrong: {error}</div>}
-              {rewindingHere && (
-                <div className="empty-state hint" role="status">
-                  Rewinding…
-                </div>
-              )}
-              {rewindNote?.threadId === activeId && (
-                <div className="empty-state hint" role="status">
-                  {rewindNote.text}
-                </div>
-              )}
-              {!atBottom && !setupMode && (
-                <button
-                  type="button"
-                  className="scroll-bottom"
-                  onClick={scrollToBottom}
-                  aria-label="Scroll to latest message"
-                  title="Scroll to latest"
-                >
-                  ↓
-                </button>
-              )}
-            </div>
-
-            <Composer
-              activeId={activeId}
-              workflowOptions={settings?.workflows ? workflowOptions : []}
-              workflowPick={settings?.workflows ? workflowPick : ""}
-              onPickWorkflow={pickWorkflow}
-              draftKey={draftKey}
-              agentMode={running.length > 0 || busy}
-              stoppable={running.length > 0 || busy || shellThread === activeId}
-              onStop={stopTurnStable}
-              hidden={composerHidden}
-              centered={chatEmpty}
-              taRef={taRef}
-              pendingCaret={pendingCaret}
-              rpcRef={rpcRef}
-              connRef={connRef}
-              listening={listening}
-              onVoiceStop={voiceStop}
-              onVoiceCancel={voiceCancel}
-              btwList={btwList}
-              onCloseBtw={closeBtw}
-              projectName={selectedProject?.name ?? null}
-              projectPath={selectedProject?.path ?? null}
-              modelsOpen={modelsOpen}
-              onToggleModels={composerToggleModels}
-              soloHarness={composerHarness}
-              teamLabel={composerTeamLabel}
-              soloModel={composerModel}
-              harnessOptions={composerHarnessOptions}
-              onSwitchHarness={composerSwitchHarness}
-              onSend={composerSend}
-              onError={composerError}
-              slashCommands={composerSlashCommands}
-              onPickSlash={composerPickSlash}
-              userPrompts={composerUserPrompts}
-              tasks={thread?.tasks}
-              turn={turnState}
-              onToggleLog={toggleLogStable}
-              onJumpToQuestion={jumpToQuestion}
-            />
-            {chatEmpty && thread && (
-              <EmptyChat
-                part="rest"
-                mode={thread.interview ? "interview" : runMode(thread)}
-                summary={setupSummary(thread)}
-                onChangeSetup={changeSetup}
-                onStarter={pickStarter}
-              />
-            )}
-          </>
+          <ChatCenter
+            streamRef={streamRef}
+            onStreamScroll={(e) => {
+              pinnedRef.current = nearBottom(e.currentTarget);
+              setAtBottom(pinnedRef.current);
+              setAtTop(e.currentTarget.scrollTop > TOP_SHOW);
+            }}
+            atTop={atTop}
+            atBottom={atBottom}
+            scrollTop={scrollToTop}
+            scrollBottom={scrollToBottom}
+            streamClass=""
+            activeSummary={activeSummary}
+            threads={threads}
+            onUnschedule={unscheduleThread}
+            onError={setError}
+            selectThread={selectThread}
+            activeId={activeId}
+            thread={thread}
+            error={error}
+            setupMode={setupMode}
+            wizardKey={activeId}
+            wizard={{
+              settings,
+              thread,
+              toggle,
+              addLead,
+              addingLead,
+              setLeadRuntime,
+              setSolo,
+              setPlan,
+              setDesign,
+              setAutoApprovedModels,
+              harnessInfo: harnesses,
+              updateRole,
+              persistRole,
+              refreshModels,
+              addModel,
+              modelOptions,
+              harnessOptionsFor,
+              toggleRoleEnabled,
+              setStatusPeriod,
+              summary: activeSummary,
+              scheduleCandidates,
+              threadTitle,
+              schedule: scheduleThread,
+              unschedule: unscheduleThread,
+              onStart: () => {
+                pinnedRef.current = true;
+                setSetupReadyId(activeId);
+                // A PR interview opens by ingesting the PR, before any question.
+                if (activeId && thread?.interview) void sendGroup(activeId, INTERVIEW_OPENER);
+              },
+              startLabel: thread?.interview ? "Read the PR..." : `Start ${startVerb}...`,
+              setInterview,
+              openReview: openReviewLinks,
+              workflows: settings?.workflows
+                ? {
+                    options: workflowOptions,
+                    pick: workflowPick,
+                    onPick: pickWorkflow,
+                    onDefine: () => showHome("workflows"),
+                  }
+                : undefined,
+            }}
+            chatEmpty={chatEmpty}
+            runMode={runMode}
+            setupSummary={setupSummary}
+            changeSetup={changeSetup}
+            pickStarter={pickStarter}
+            turnBlocks={turnBlocks}
+            messageIndex={messageIndex}
+            messageTotal={messageTotal}
+            reply={reply}
+            followStream={followStream}
+            running={running}
+            busy={busy}
+            turnOutcome={turnOutcome}
+            checkpointByAnchor={checkpointByAnchor}
+            rewindLocked={rewindLocked}
+            turnIdle={turnIdle}
+            rewoundAt={rewoundAt}
+            messageActions={messageActions}
+            messageImages={messageImages}
+            agentLabel={agentLabel}
+            answerQuestion={answerQuestion}
+            dismissQuestion={dismissQuestion}
+            afterQuestion={afterQuestion}
+            showNextStep={showNextStep && minimal.shows("nextStep")}
+            hasWorktreePR={!!(activeId && threadStates[activeId]?.pr)}
+            onNextFiles={() => setTab("files")}
+            onNextPR={() => {
+              if (activeId && threadStates[activeId]?.pr) {
+                openPanel("pr");
+                return;
+              }
+              setInput("Open a pull request for these changes.");
+              taRef.current?.focus();
+            }}
+            logOpen={logOpen}
+            shellThread={shellThread}
+            stopTurn={stopTurn}
+            rewindingHere={rewindingHere}
+            rewindNote={rewindNote}
+            composer={{
+              activeId,
+              workflowOptions: settings?.workflows ? workflowOptions : [],
+              workflowPick: settings?.workflows ? workflowPick : "",
+              onPickWorkflow: pickWorkflow,
+              draftKey,
+              agentMode: running.length > 0 || busy,
+              stoppable: running.length > 0 || busy || shellThread === activeId,
+              onStop: stopTurnStable,
+              hidden: composerHidden,
+              centered: chatEmpty,
+              taRef,
+              pendingCaret,
+              rpcRef,
+              connRef,
+              listening,
+              onVoiceStop: voiceStop,
+              onVoiceCancel: voiceCancel,
+              btwList,
+              onCloseBtw: closeBtw,
+              projectName: selectedProject?.name ?? null,
+              projectPath: selectedProject?.path ?? null,
+              modelsOpen,
+              onToggleModels: composerToggleModels,
+              soloHarness: composerHarness,
+              teamLabel: composerTeamLabel,
+              soloModel: composerModel,
+              harnessOptions: composerHarnessOptions,
+              onSwitchHarness: composerSwitchHarness,
+              onSend: composerSend,
+              onError: composerError,
+              slashCommands: composerSlashCommands,
+              onPickSlash: composerPickSlash,
+              userPrompts: composerUserPrompts,
+              tasks: thread?.tasks,
+              turn: turnState,
+              onToggleLog: toggleLogStable,
+              onJumpToQuestion: jumpToQuestion,
+            }}
+          />
         ) : tab === "context" ? (
           activeId ? (
             <ContextView
