@@ -44,6 +44,12 @@ func tuiThreadCommands() []tuiThreadCommand {
 		{name: "peer", title: "Thread: toggle peer mailbox", run: tuiPeerMailbox},
 		{name: "solo", args: "[off|<harness> [model]]", title: "Thread: toggle solo mode", run: tuiSolo},
 		{name: "solo-runtime", title: "Thread: choose the solo harness and model", run: tuiSoloPick},
+		{name: "advance", args: "[note]", title: "Thread: advance to the next pipeline stage", run: tuiAdvance},
+		{name: "return", args: "<text>", title: "Thread: send text back to the earlier stage", run: tuiReturn},
+		{name: "leads", args: "[n]", title: "Thread: set the lead count", run: tuiLeads},
+		{name: "ralph", title: "Thread: toggle the ralph loop", run: tuiRalph},
+		{name: "statusperiod", args: "<seconds|off>", title: "Thread: set the status report period", run: tuiStatusPeriod},
+		{name: "automodels", args: "[off|<harness> <model…>]", title: "Thread: set auto-approved models", run: tuiAutoModels},
 		{name: "lead", title: "Thread: set lead runtime", run: tuiLead},
 		{name: "role", title: "Thread: set a role's runtime", run: tuiRole},
 		{name: "schedule", title: "Thread: schedule after other threads", run: tuiSchedule},
@@ -239,14 +245,40 @@ type tuiThreadState struct {
 	Archived    bool   `json:"archived"`
 	AutoMode    bool   `json:"autoMode"`
 	PeerMailbox bool   `json:"peerMailbox"`
+	Ralph       bool   `json:"ralph"`
 	Leads       int    `json:"leads"`
+	// StatusPeriodSeconds is how often a running turn posts a status report;
+	// zero means off.
+	StatusPeriodSeconds int `json:"statusPeriodSeconds"`
+	// AutoApprovedModels is the thread's own auto-mode allowlist, keyed by
+	// harness. Nil means it inherits the environment's approved models.
+	AutoApprovedModels map[string][]string `json:"autoApprovedModels,omitempty"`
 	// SoloRuntime is set while the thread runs one agent with no team.
 	SoloRuntime *contracts.LeadRuntime `json:"soloRuntime,omitempty"`
+	// DesignRuntime is the thread's designer; PlanRuntimes its plan panel;
+	// Interview marks a PR interview thread. Together they are its mode.
+	DesignRuntime *contracts.LeadRuntime  `json:"designRuntime,omitempty"`
+	PlanRuntimes  []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
+	Interview     bool                    `json:"interview,omitempty"`
 	// Turn is the turn spend accrues to: how many turns the thread has run.
 	Turn     int             `json:"turn"`
 	Messages []tuiMessageRow `json:"messages"`
 	Mailbox  []tuiMailboxRow `json:"mailbox"`
 	Tasks    []tuiTaskRow    `json:"tasks"`
+}
+
+// mode is the thread's pipeline stage, mirroring domain ThreadState.Mode.
+func (st tuiThreadState) mode() contracts.ThreadMode {
+	switch {
+	case st.DesignRuntime != nil:
+		return contracts.ModeDesign
+	case len(st.PlanRuntimes) > 0:
+		return contracts.ModePlan
+	case st.Interview:
+		return contracts.ModeReview
+	default:
+		return contracts.ModeImplement
+	}
 }
 
 type tuiMessageRow struct {
@@ -802,6 +834,229 @@ func tuiSoloPick(m *tuiModel, _ string) {
 	m.pickRuntimeOrClear("solo harness", "(off: orchestrator team)", func(m *tuiModel, rt contracts.LeadRuntime) {
 		m.startJob(tuiSoloSetJob(id, rt))
 	})
+}
+
+// pipelineReply is what pipeline.advance and pipeline.return answer: where
+// the text landed, whether that stage was just created, and whether a turn
+// already running there was steered instead.
+type pipelineReply struct {
+	ThreadID string `json:"threadId"`
+	Created  bool   `json:"created"`
+	Steered  bool   `json:"steered"`
+}
+
+// fold reports the reply on the thread: the next turn counts on the list, and
+// a stage that was just created opens.
+func (r pipelineReply) fold(threadID, verb string) func(m *tuiModel) {
+	return func(m *tuiModel) {
+		m.refresh = true
+		switch {
+		case r.Created:
+			m.openID = r.ThreadID
+			m.notify("advanced to the new " + shortThreadID(r.ThreadID))
+		case r.Steered:
+			m.notify("steered the " + verb + " thread " + shortThreadID(r.ThreadID))
+		default:
+			m.notify("sent to the " + verb + " thread " + shortThreadID(r.ThreadID))
+		}
+	}
+}
+
+// tuiAdvance is /advance: hand the open thread's output to the pipeline's next
+// stage. A design chooses where it hands off — a plan or an implement — since
+// both are a valid next stage for it; every later stage has exactly one.
+func tuiAdvance(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id, note := m.thread.ID, arg
+	m.startJob(tuiStateJob(id, func(m *tuiModel, st tuiThreadState) {
+		if st.mode() != contracts.ModeDesign {
+			m.startJob(tuiPipelineJob(id, "pipeline.advance", map[string]any{
+				"threadId": id, "note": note,
+			}, "next"))
+			return
+		}
+		m.openPicker("advance the design to", []tuiPickItem{
+			{"a plan thread (draft the implementation plan)", "plan"},
+			{"an implement thread (build it now)", "implement"},
+		}, func(m *tuiModel, mode string) {
+			m.startJob(tuiPipelineJob(id, "pipeline.advance", map[string]any{
+				"threadId": id, "note": note, "mode": mode,
+			}, "next"))
+		})
+	}))
+}
+
+// tuiReturn is /return: send text back to the pipeline's previous stage — a
+// review's findings to the build, a build's question to its plan.
+func tuiReturn(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	submit := func(m *tuiModel, text string) {
+		if text == "" {
+			m.notify("text is required")
+			return
+		}
+		m.startJob(tuiPipelineJob(id, "pipeline.return", map[string]any{
+			"threadId": id, "text": text,
+		}, "earlier"))
+	}
+	if arg != "" {
+		submit(m, arg)
+		return
+	}
+	m.openPrompt("send back to the earlier stage", "", submit)
+}
+
+// tuiPipelineJob runs one pipeline move and reports where the work landed.
+func tuiPipelineJob(threadID, method string, params map[string]any, verb string) tuiJob {
+	return func(ctx context.Context, c cliCaller) func(*tuiModel) {
+		var res pipelineReply
+		if err := c.Call(ctx, method, params, &res); err != nil {
+			return tuiNote(threadID, method+": "+err.Error())
+		}
+		return res.fold(threadID, verb)
+	}
+}
+
+// tuiLeads is /leads: how many orchestrators lead the thread's turns.
+func tuiLeads(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	submit := func(m *tuiModel, value string) {
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 1 {
+			m.notify("the lead count is a number from 1 up")
+			return
+		}
+		params := map[string]any{"threadId": id, "count": n}
+		m.startJob(tuiCallJob(id, "thread.setLeads", params, fmt.Sprintf("%d leads run the next turn", n)))
+	}
+	if arg != "" {
+		submit(m, arg)
+		return
+	}
+	m.startJob(tuiStateJob(id, func(m *tuiModel, st tuiThreadState) {
+		now := max(st.Leads, 1)
+		m.openPrompt(fmt.Sprintf("lead count (now %d)", now), strconv.Itoa(now), submit)
+	}))
+}
+
+// tuiRalph is /ralph: loop a solo thread's turns until the agent prints the
+// done marker.
+func tuiRalph(m *tuiModel, _ string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	m.startJob(tuiFlipJob(id, "thread.setRalph",
+		func(st tuiThreadState) bool { return st.Ralph },
+		func(on bool) string { return "ralph loop " + tuiOnOff(on) }))
+}
+
+// tuiStatusPeriod is /statusperiod: how often a running turn posts a status
+// report into the thread. "off" is a period of zero.
+func tuiStatusPeriod(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id := m.thread.ID
+	submit := func(m *tuiModel, value string) {
+		v := strings.ToLower(strings.TrimSpace(value))
+		seconds := 0
+		if v != "" && v != "off" && v != "none" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				m.notify("the period is a number of seconds, or off")
+				return
+			}
+			if n > contracts.MaxStatusPeriodSeconds {
+				m.notify(fmt.Sprintf("the period is at most %d seconds", contracts.MaxStatusPeriodSeconds))
+				return
+			}
+			seconds = n
+		}
+		ok := "status reports off"
+		if seconds > 0 {
+			ok = fmt.Sprintf("a status report every %ds", seconds)
+		}
+		params := map[string]any{"threadId": id, "seconds": seconds}
+		m.startJob(tuiCallJob(id, "thread.setStatusPeriod", params, ok))
+	}
+	if arg != "" {
+		submit(m, arg)
+		return
+	}
+	m.startJob(tuiStateJob(id, func(m *tuiModel, st tuiThreadState) {
+		now := "off"
+		if st.StatusPeriodSeconds > 0 {
+			now = strconv.Itoa(st.StatusPeriodSeconds)
+		}
+		m.openPrompt("status report period (seconds, or off)", now, submit)
+	}))
+}
+
+// tuiAutoModels is /automodels: shape the thread's own auto-mode allowlist.
+// "off" clears it — the thread then inherits the environment's approved
+// models — and "<harness> <model…>" replaces that harness's entry, keeping
+// the others. A bare call lists what is approved now.
+func tuiAutoModels(m *tuiModel, arg string) {
+	if m.screen != tuiScreenThread {
+		return
+	}
+	id, fields := m.thread.ID, strings.Fields(arg)
+	m.startJob(tuiStateJob(id, func(m *tuiModel, st tuiThreadState) {
+		switch {
+		case len(fields) == 1 && strings.EqualFold(fields[0], "off"):
+			m.startJob(tuiAutoModelsJob(id, map[string][]string{}, "auto-approved models cleared: the thread inherits the environment's"))
+		case len(fields) >= 2:
+			harness, models := fields[0], append([]string(nil), fields[1:]...)
+			next := map[string][]string{}
+			for h, ms := range st.AutoApprovedModels {
+				next[h] = append([]string(nil), ms...)
+			}
+			next[harness] = models
+			m.startJob(tuiAutoModelsJob(id, next, "auto-approved on "+harness+": "+strings.Join(models, ", ")))
+		case len(fields) == 0:
+			m.notify(tuiAutoModelsList(st.AutoApprovedModels))
+		default:
+			m.notify("usage: /automodels off | <harness> <model…>")
+		}
+	}))
+}
+
+// tuiAutoModelsJob replaces the thread's whole allowlist. The map is sent
+// whole, so it is seeded from the thread's current one before the change.
+func tuiAutoModelsJob(threadID string, models map[string][]string, ok string) tuiJob {
+	return tuiCallJob(threadID, "thread.setAutoApprovedModels", map[string]any{
+		"threadId": threadID, "models": models,
+	}, ok)
+}
+
+// tuiAutoModelsList words the allowlist for the thread log.
+func tuiAutoModelsList(models map[string][]string) string {
+	if len(models) == 0 {
+		return "no models auto-approved here: the thread inherits the environment's"
+	}
+	harnesses := make([]string, 0, len(models))
+	for h := range models {
+		harnesses = append(harnesses, h)
+	}
+	sort.Strings(harnesses)
+	lines := make([]string, 0, len(harnesses))
+	for _, h := range harnesses {
+		if len(models[h]) == 0 {
+			lines = append(lines, "  "+h+": (none)")
+			continue
+		}
+		lines = append(lines, "  "+h+": "+strings.Join(models[h], ", "))
+	}
+	return "auto-approved models:\n" + strings.Join(lines, "\n")
 }
 
 // tuiSoloSetJob sets the thread's solo runtime and says what it is now. An

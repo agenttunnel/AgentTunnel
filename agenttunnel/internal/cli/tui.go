@@ -771,12 +771,12 @@ func tuiEditText(ctx context.Context, m *tuiModel, req *tuiEditRequest, term tui
 // the desktop's lib/graphEvents.ts fold. Output is deliberately absent: a
 // streaming turn must not hammer a snapshot refetch.
 var tuiGraphEvents = map[contracts.EventType]bool{
-	contracts.EvtMessageSent:       true,
-	contracts.EvtSteeringInjected:  true,
-	contracts.EvtTaskDispatched:    true,
+	contracts.EvtMessageSent:        true,
+	contracts.EvtSteeringInjected:   true,
+	contracts.EvtTaskDispatched:     true,
 	contracts.EvtAgentStatusChanged: true,
-	contracts.EvtUsageRecorded:     true,
-	contracts.EvtMailboxPosted:     true,
+	contracts.EvtUsageRecorded:      true,
+	contracts.EvtMailboxPosted:      true,
 }
 
 // noteEvent counts the frames a background view waits on, whichever screen
