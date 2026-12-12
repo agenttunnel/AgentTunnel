@@ -320,6 +320,28 @@ func Remove(ctx context.Context, repo, path string, force bool) error {
 	return nil
 }
 
+// Discard removes a worktree cut moments ago, and its branch. Nothing was
+// committed to either, so unlike Remove it never leaves the branch behind. It
+// is for cleaning up after a multi-checkout create that failed part way.
+func Discard(ctx context.Context, repo string, ref contracts.WorktreeRef) {
+	_ = Remove(context.WithoutCancel(ctx), repo, ref.Path, true)
+	_, _ = git(context.WithoutCancel(ctx), repo, "branch", "-D", ref.Branch)
+}
+
+// Restore cuts ref's worktree again, at ref's path, from its branch, after the
+// directory was lost. The branch keeps its commits, so nothing is lost; a branch
+// that is gone cannot be restored.
+func Restore(ctx context.Context, repo string, ref contracts.WorktreeRef) error {
+	if !exists(ctx, repo, ref.Branch) {
+		return fmt.Errorf("branch %q no longer exists", ref.Branch)
+	}
+	if err := Prune(ctx, repo); err != nil {
+		return err
+	}
+	_, err := git(ctx, repo, "worktree", "add", ref.Path, ref.Branch)
+	return err
+}
+
 // Prune drops administrative records of worktrees whose directories are gone.
 func Prune(ctx context.Context, repo string) error {
 	_, err := gitWorktree(ctx, repo, "prune")

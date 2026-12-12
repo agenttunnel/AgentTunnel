@@ -712,14 +712,14 @@
 .rv-ask button {
   min-width: 64px;
 }
-.rv-batch {
+.rv-prs {
   display: flex;
   gap: 6px;
   overflow-x: auto;
   padding: 6px 18px;
   border-bottom: 1px solid var(--rv-rule);
 }
-.rv-batch button {
+.rv-prs button {
   flex: none;
   display: flex;
   align-items: baseline;
@@ -734,11 +734,11 @@
   font-size: 12px;
   cursor: pointer;
 }
-.rv-batch button.on {
+.rv-prs button.on {
   border-color: var(--rv-pen);
   background: var(--rv-card);
 }
-.rv-batch-title {
+.rv-prs-branch {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

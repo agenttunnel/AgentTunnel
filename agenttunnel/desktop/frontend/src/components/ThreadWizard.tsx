@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
-import { MAX_REVIEW_BATCH, parseReviewLinks } from "../lib/reviewBatch";
+import { MAX_REVIEW_REQUESTS, parseReviewLinks } from "../lib/reviewBatch";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
   firstHarness,
@@ -83,7 +83,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
   const reviewLinks = parseReviewLinks(reviewText);
-  const reviewTooMany = reviewLinks.length > MAX_REVIEW_BATCH;
+  const reviewTooMany = reviewLinks.length > MAX_REVIEW_REQUESTS;
+  // Once opened, the field lists every PR the review covers, first one first.
+  const openedLinks = thread?.reviewUrl ? [thread.reviewUrl, ...(thread.checkouts ?? []).map((c) => c.url)] : null;
   const reviewers = thread?.reviewAgents && thread.reviewAgents > 1 ? thread.reviewAgents : 1;
   // A linked review's requests are already opened; the button starts its read.
   const reviewPending = interviewOn && reviewLinks.length > 0 && !thread?.reviewUrl;
@@ -225,10 +227,10 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
               <span>Pull or merge request links</span>
               <textarea
                 ref={linkRef}
-                value={thread?.reviewUrl ?? reviewText}
+                value={openedLinks ? openedLinks.join("\n") : reviewText}
                 disabled={opening || !!thread?.reviewUrl}
-                rows={Math.min(Math.max(reviewLinks.length, 1), 4)}
-                placeholder={"https://github.com/owner/repo/pull/123\nOne link per line, up to 8"}
+                rows={Math.min(Math.max(openedLinks?.length ?? reviewLinks.length, 1), 4)}
+                placeholder={`https://github.com/owner/repo/pull/123\nOne link per line, up to ${MAX_REVIEW_REQUESTS}`}
                 spellCheck={false}
                 onChange={(e) => {
                   setReviewText(e.target.value);
@@ -243,7 +245,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
               />
               {reviewTooMany ? (
                 <span className="hint err-text" role="alert">
-                  A batch reviews at most {MAX_REVIEW_BATCH} requests. Remove {reviewLinks.length - MAX_REVIEW_BATCH}.
+                  A review covers at most {MAX_REVIEW_REQUESTS} requests. Remove {reviewLinks.length - MAX_REVIEW_REQUESTS}.
                 </span>
               ) : openError ? (
                 <span className="hint err-text" role="alert">
@@ -252,7 +254,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
               ) : (
                 <span className="hint">
                   {reviewLinks.length > 1
-                    ? "Each request gets its own review and worktree, fetched from origin. The first one opens here."
+                    ? "The requests are reviewed together in this one thread, each in a worktree of its own, fetched from origin. Findings name their PR, and fixes can cover several."
                     : "The branch is fetched from origin into a worktree of its own. Leave it empty to review the branch this project is on."}{" "}
                   Press ⌘ Enter to start.
                 </span>

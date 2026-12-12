@@ -35,7 +35,7 @@ func TestIngestionPromptFitsOneArgument(t *testing.T) {
 	results := reviewerNotesFixture(15_000)
 	rules := strings.Repeat("keep functions small. ", 200)
 
-	prompt := BuildInterviewPrompt(branch, true, "", "Ingest the pull request.", nil, false, rules, reviewNotes(results))
+	prompt := BuildInterviewPrompt(one(branch), true, "", "Ingest the pull request.", nil, false, rules, reviewNotes(results))
 
 	if len(prompt) > promptArgLimit {
 		t.Fatalf("ingestion prompt is %d bytes, want at most %d", len(prompt), promptArgLimit)
@@ -62,7 +62,7 @@ func TestOversizedReviewerNotesArriveWhole(t *testing.T) {
 	}
 	results := reviewerNotesFixture(60_000)
 
-	prompt := BuildInterviewPrompt(branch, true, "", "Ingest the pull request.", nil, false, "", reviewNotes(results))
+	prompt := BuildInterviewPrompt(one(branch), true, "", "Ingest the pull request.", nil, false, "", reviewNotes(results))
 
 	for _, r := range results {
 		if !strings.Contains(prompt, strings.TrimSpace(r.Notes)) {
@@ -75,7 +75,7 @@ func TestOversizedReviewerNotesArriveWhole(t *testing.T) {
 func TestInterviewPromptKeepsASmallDiff(t *testing.T) {
 	branch := gitdiff.BranchView{Branch: "feature", Base: "main", Stat: "1 file", Diff: "+one line\n"}
 
-	prompt := BuildInterviewPrompt(branch, true, "", "Ingest the pull request.", nil, false, "", "")
+	prompt := BuildInterviewPrompt(one(branch), true, "", "Ingest the pull request.", nil, false, "", "")
 
 	if !strings.Contains(prompt, "+one line\n```") {
 		t.Fatal("a small diff was changed")
@@ -83,4 +83,9 @@ func TestInterviewPromptKeepsASmallDiff(t *testing.T) {
 	if strings.Contains(prompt, "The diff was clipped") {
 		t.Fatal("a small diff was marked as clipped")
 	}
+}
+
+// one is a single request holding view, for the prompts of a one-request review.
+func one(view gitdiff.BranchView) []pullRequest {
+	return []pullRequest{{Number: 7, URL: "https://github.com/o/r/pull/7", Dir: "/wt/7", View: view}}
 }

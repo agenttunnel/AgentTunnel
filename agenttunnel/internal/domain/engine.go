@@ -197,6 +197,7 @@ func (e *Engine) process(ctx context.Context, cmd contracts.Command) error {
 		// event carries the explicit owner the provisional state already has.
 		state.Owner = cmd.Owner.Normalized()
 		state.Worktree = cmd.Worktree
+		state.Checkouts = cmd.Checkouts
 		state.Description = cmd.Description
 		state.Issue = cmd.Issue
 		now := e.clock()
@@ -273,7 +274,7 @@ func (e *Engine) materialize(ctx context.Context, id contracts.ThreadID, state *
 	payloads := []contracts.EventPayload{
 		contracts.ThreadCreated{
 			Title: state.Title, ProjectID: state.ProjectID, General: state.General, ParentThreadID: state.ParentThreadID, PipelineFrom: state.PipelineFrom,
-			Worktree:    state.Worktree,
+			Worktree: state.Worktree, Checkouts: state.Checkouts,
 			Description: state.Description, Issue: state.Issue,
 			Owner: state.Owner,
 		},

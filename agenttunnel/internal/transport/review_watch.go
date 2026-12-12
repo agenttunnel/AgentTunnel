@@ -7,6 +7,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
+	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
 // A review's checkout changes outside the agent too: a commit in a terminal, an
@@ -80,7 +81,20 @@ func (d *Dispatcher) reviewFingerprint(ctx context.Context, id contracts.ThreadI
 	if err != nil {
 		return "", err
 	}
-	return gitdiff.CheckoutFingerprint(ctx, d.threadWorkdir(ctx, id), st.ReviewBase())
+	fp, err := gitdiff.CheckoutFingerprint(ctx, d.threadWorkdir(ctx, id), st.ReviewBase())
+	if err != nil {
+		return "", err
+	}
+	// Each extra checkout moves the fingerprint too. A checkout whose directory
+	// is gone is fingerprinted as gone, so the review does not stop watching.
+	for _, c := range st.Checkouts {
+		part, err := gitdiff.CheckoutFingerprint(ctx, worktree.Resolve(&c.Worktree, ""), c.Worktree.Base)
+		if err != nil {
+			part = "gone"
+		}
+		fp += "|" + part
+	}
+	return fp, nil
 }
 
 // reviewWatchBeat is the review.watch RPC: a client shows this review, so keep

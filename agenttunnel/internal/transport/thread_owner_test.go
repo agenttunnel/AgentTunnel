@@ -181,7 +181,7 @@ func TestSubthreadOwnerIsOrchestrator(t *testing.T) {
 	events, unsub := eng.SubscribeAll()
 	defer unsub()
 
-	child, err := disp.startSubthread(context.Background(), parent, "write the release notes", "")
+	child, err := disp.startSubthread(context.Background(), parent, "write the release notes", "", nil)
 	if err != nil {
 		t.Fatalf("startSubthread: %v", err)
 	}

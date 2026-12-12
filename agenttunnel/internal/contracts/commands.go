@@ -137,7 +137,7 @@ type Command struct {
 	Interview       *bool                      `json:"interview,omitempty"`
 	Ralph           *bool                      `json:"ralph,omitempty"`
 	ReviewURL       string                     `json:"reviewUrl,omitempty"`
-	ReviewBatch     string                     `json:"reviewBatch,omitempty"`
+	Checkouts       []Checkout                 `json:"checkouts,omitempty"`
 	ReviewAgents    *int                       `json:"reviewAgents,omitempty"`
 	RoleRuntime     *RoleRuntimeSet            `json:"roleRuntime,omitempty"`
 	ParentThreadID  ThreadID                   `json:"parentThreadId,omitempty"`

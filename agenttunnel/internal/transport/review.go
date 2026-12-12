@@ -40,7 +40,7 @@ func (d *Dispatcher) reviewThread(ctx context.Context, id contracts.ThreadID) (*
 // reviewOpen points a review thread at a pull or merge request link: it fetches
 // the request's head from origin, checks it out in a worktree of its own, and
 // records the link. The project's own checkout is never switched. A thread
-// opens one request, before its first message.
+// opens its requests before its first message.
 func (d *Dispatcher) reviewOpen(ctx context.Context, id contracts.ThreadID, link string) (any, error) {
 	st, repo, err := d.reviewPrecheck(ctx, id)
 	if err != nil {
@@ -50,21 +50,23 @@ func (d *Dispatcher) reviewOpen(ctx context.Context, id contracts.ThreadID, link
 	if err != nil {
 		return nil, err
 	}
-	ref, err := d.attachReview(ctx, id, repo, head, link, "")
+	ref, err := reviewCheckout(ctx, repo, id, head)
 	if err != nil {
 		return nil, err
 	}
-	d.nameReview(ctx, st, head)
+	cut := contracts.Checkout{URL: strings.TrimSpace(link), Worktree: ref}
+	if err := d.attachReview(ctx, id, repo, []contracts.Checkout{cut}); err != nil {
+		return nil, err
+	}
+	d.nameReview(ctx, st, reviewTitle(head))
 	return map[string]any{"worktree": ref}, nil
 }
 
-// reviewOpenMany opens several requests at once: one review thread each, every
-// one linked to the others by a batch id, the first thread's id. The thread the
-// call names takes the first link and the others become new threads cut from
-// their own request heads. Every head is fetched before anything is created, so
-// one bad link fails the whole call. A non-empty prompt starts the first turn
-// on the new threads only; the caller starts the first thread itself.
-func (d *Dispatcher) reviewOpenMany(ctx context.Context, id contracts.ThreadID, links []string, prompt string) (any, error) {
+// reviewOpenMany opens several requests on one review thread, which reads them
+// together. The first link becomes the thread's own worktree and the rest its
+// checkouts. Every head is fetched, and every checkout cut, before the thread
+// changes, so one bad link leaves nothing behind.
+func (d *Dispatcher) reviewOpenMany(ctx context.Context, id contracts.ThreadID, links []string) (any, error) {
 	st, repo, err := d.reviewPrecheck(ctx, id)
 	if err != nil {
 		return nil, err
@@ -79,51 +81,20 @@ func (d *Dispatcher) reviewOpenMany(ctx context.Context, id contracts.ThreadID, 
 			return nil, err
 		}
 	}
-	if len(links) == 1 {
-		if _, err := d.attachReview(ctx, id, repo, heads[0], links[0], ""); err != nil {
-			return nil, err
+	cuts := make([]contracts.Checkout, 0, len(links))
+	for i, link := range links {
+		ref, err := reviewCheckout(ctx, repo, id, heads[i])
+		if err != nil {
+			discardCheckouts(ctx, repo, cuts)
+			return nil, fmt.Errorf("open %s: %w", link, err)
 		}
-		d.nameReview(ctx, st, heads[0])
-		return map[string]any{"threadIds": []contracts.ThreadID{id}}, nil
+		cuts = append(cuts, contracts.Checkout{URL: link, Title: reviewTitle(heads[i]), Worktree: ref})
 	}
-
-	// From here the batch is created on a context the client cannot cancel: a
-	// dropped socket must not leave some threads created and others not.
-	bg := context.WithoutCancel(ctx)
-	batch := string(id)
-	ids := []contracts.ThreadID{id}
-	for range links[1:] {
-		ids = append(ids, d.newThreadID())
-	}
-	if _, err := d.attachReview(bg, id, repo, heads[0], links[0], batch); err != nil {
+	if err := d.attachReview(ctx, id, repo, cuts); err != nil {
 		return nil, err
 	}
-	d.nameReview(bg, st, heads[0])
-	// Creation stops at the first sibling that fails. The ones already made stay
-	// open and are started below, and the error names the link that failed.
-	created := ids[:1]
-	var createErr error
-	for i := 1; i < len(links); i++ {
-		if err := d.openSiblingReview(bg, st, repo, ids[i], heads[i], links[i], batch); err != nil {
-			createErr = fmt.Errorf("open %s: %w", links[i], err)
-			break
-		}
-		created = append(created, ids[i])
-	}
-	if strings.TrimSpace(prompt) != "" {
-		for _, child := range created[1:] {
-			turn := contracts.Command{ID: d.nextID(), Type: contracts.CmdTurnStart, ThreadID: child, Text: prompt}
-			if _, err := d.startDetachedTurn(bg, child, prompt, turn); err != nil {
-				// A sibling that cannot start is recorded, not an error: the
-				// review is open and its owner can start it by hand.
-				d.auditLog("review.batch.start.failed", map[string]any{"threadId": string(child), "error": err.Error()})
-			}
-		}
-	}
-	if createErr != nil {
-		return nil, createErr
-	}
-	return map[string]any{"threadIds": ids}, nil
+	d.nameReview(ctx, st, reviewTitles(heads))
+	return map[string]any{"threadId": id}, nil
 }
 
 // reviewPrecheck loads the review thread a link opens on and checks that it is
@@ -144,7 +115,7 @@ func (d *Dispatcher) reviewPrecheck(ctx context.Context, id contracts.ThreadID) 
 	return st, repo, nil
 }
 
-// reviewLinks trims and checks the links of a batch: one to MaxReviewBatch,
+// reviewLinks trims and checks the links of a review: one to MaxReviewBatch,
 // none empty, none repeated. Two links that resolve to the same request count
 // as repeated even when they are spelled differently, since the trailing slash
 // and the host's case are not part of a request's identity.
@@ -167,55 +138,31 @@ func reviewLinks(links []string) ([]string, error) {
 		out = append(out, link)
 	}
 	if len(out) == 0 || len(out) > contracts.MaxReviewBatch {
-		return nil, fmt.Errorf("%w: a review batch takes 1 to %d requests", domain.ErrInvalidCommand, contracts.MaxReviewBatch)
+		return nil, fmt.Errorf("%w: a review takes 1 to %d requests", domain.ErrInvalidCommand, contracts.MaxReviewBatch)
 	}
 	return out, nil
 }
 
-// attachReview gives the existing review thread id a checkout of head and
-// records the link (and batch, when it is one of several). The worktree is
-// removed again if it cannot be attached.
-func (d *Dispatcher) attachReview(ctx context.Context, id contracts.ThreadID, repo string, head scm.RequestHead, link, batch string) (contracts.WorktreeRef, error) {
-	ref, err := reviewCheckout(ctx, repo, id, head)
-	if err != nil {
-		return ref, err
-	}
-	if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeAttach, ThreadID: id, Worktree: &ref}); err != nil {
-		_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
-		return ref, err
-	}
-	on := true
-	if err := d.dispatchWorktree(ctx, contracts.Command{
-		Type: contracts.CmdInterviewSet, ThreadID: id, Interview: &on,
-		ReviewURL: strings.TrimSpace(link), ReviewBatch: batch,
-	}); err != nil {
-		return ref, err
-	}
-	return ref, nil
-}
-
-// openSiblingReview creates a review thread for one more request of a batch. It
-// takes the first thread's solo runtime and reviewer count, and its own checkout.
-func (d *Dispatcher) openSiblingReview(ctx context.Context, st *domain.ThreadState, repo string, child contracts.ThreadID, head scm.RequestHead, link, batch string) error {
-	ref, err := reviewCheckout(ctx, repo, child, head)
-	if err != nil {
+// attachReview gives review thread id its checkouts: cuts[0] becomes its own
+// worktree and the rest are recorded beside it, with the first link. Every cut
+// is removed again if the worktree cannot be attached.
+func (d *Dispatcher) attachReview(ctx context.Context, id contracts.ThreadID, repo string, cuts []contracts.Checkout) error {
+	own := cuts[0].Worktree
+	if err := d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeAttach, ThreadID: id, Worktree: &own}); err != nil {
+		discardCheckouts(ctx, repo, cuts)
 		return err
 	}
-	cmds := []contracts.Command{
-		{ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child, Title: reviewTitle(head), ProjectID: st.ProjectID, Worktree: &ref, Owner: contracts.ThreadOwnerUser},
-		{ID: d.nextID(), Type: contracts.CmdSoloRuntimeSet, ThreadID: child, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: *st.SoloRuntime}},
-	}
 	on := true
-	agents := st.ReviewAgents
-	cmds = append(cmds, contracts.Command{
-		ID: d.nextID(), Type: contracts.CmdInterviewSet, ThreadID: child, Interview: &on,
-		ReviewURL: strings.TrimSpace(link), ReviewBatch: batch, ReviewAgents: &agents,
+	err := d.dispatchWorktree(ctx, contracts.Command{
+		Type: contracts.CmdInterviewSet, ThreadID: id, Interview: &on,
+		ReviewURL: cuts[0].URL, Checkouts: cuts[1:],
 	})
-	for _, cmd := range cmds {
-		if err := d.engine.Dispatch(ctx, cmd); err != nil {
-			_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
-			return err
-		}
+	if err != nil {
+		// The thread records none of the cuts, so take back the worktree and
+		// remove every checkout from disk.
+		_ = d.dispatchWorktree(ctx, contracts.Command{Type: contracts.CmdWorktreeDetach, ThreadID: id})
+		discardCheckouts(ctx, repo, cuts)
+		return err
 	}
 	return nil
 }
@@ -227,6 +174,13 @@ func reviewCheckout(ctx context.Context, repo string, id contracts.ThreadID, hea
 	return worktree.CreateFrom(ctx, repo, name, string(id), head.Commit, head.Base)
 }
 
+// discardCheckouts removes checkouts cut for a review or fix that did not land.
+func discardCheckouts(ctx context.Context, repo string, cuts []contracts.Checkout) {
+	for _, c := range cuts {
+		worktree.Discard(ctx, repo, c.Worktree)
+	}
+}
+
 // reviewTitle names a review after its request: "Review #N: title", or
 // "Review #N" when the request has none.
 func reviewTitle(head scm.RequestHead) string {
@@ -236,27 +190,54 @@ func reviewTitle(head scm.RequestHead) string {
 	return fmt.Sprintf("Review #%d: %s", head.Number, head.Title)
 }
 
+// reviewTitles names a review of several requests after their numbers: "Review
+// #7, #8". A single request is named as reviewTitle names it.
+func reviewTitles(heads []scm.RequestHead) string {
+	if len(heads) == 1 {
+		return reviewTitle(heads[0])
+	}
+	nums := make([]string, len(heads))
+	for i, h := range heads {
+		nums[i] = fmt.Sprintf("#%d", h.Number)
+	}
+	return "Review " + strings.Join(nums, ", ")
+}
+
 // nameReview titles a review thread that still carries its placeholder name.
-func (d *Dispatcher) nameReview(ctx context.Context, st *domain.ThreadState, head scm.RequestHead) {
+func (d *Dispatcher) nameReview(ctx context.Context, st *domain.ThreadState, title string) {
 	if strings.TrimSpace(st.Title) == "" || st.Title == contracts.DefaultThreadTitle {
 		_ = d.dispatchWorktree(ctx, contracts.Command{
-			Type: contracts.CmdThreadRename, ThreadID: st.ID, Title: reviewTitle(head),
+			Type: contracts.CmdThreadRename, ThreadID: st.ID, Title: title,
 		})
 	}
 }
 
-// reviewBranch is what the review view shows: the branch the thread reviews
-// against its base, with the link it was opened on.
-func (d *Dispatcher) reviewBranch(ctx context.Context, id contracts.ThreadID) (any, error) {
+// reviewBranch is what the review view shows for one of its requests: index 0
+// is the thread's own, index i the i-th checkout after it. The branch is the
+// request's diff against the base it lands on, with the link it was opened on.
+func (d *Dispatcher) reviewBranch(ctx context.Context, id contracts.ThreadID, index int) (any, error) {
 	st, err := d.reviewThread(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	view, diff, err := gitdiff.BranchDiff(ctx, d.threadWorkdir(ctx, id), st.ReviewBase())
+	dir, base, url := d.threadWorkdir(ctx, id), st.ReviewBase(), st.ReviewURL
+	if index < 0 || index > len(st.Checkouts) {
+		return nil, fmt.Errorf("%w: review %q has %d requests, index %d is out of range", domain.ErrInvalidCommand, id, len(st.Checkouts)+1, index)
+	}
+	if index > 0 {
+		c := st.Checkouts[index-1]
+		if !dirExists(c.Worktree.Path) {
+			if err := d.restoreCheckouts(ctx, st); err != nil {
+				return nil, err
+			}
+		}
+		dir, base, url = worktree.Resolve(&c.Worktree, ""), c.Worktree.Base, c.URL
+	}
+	view, diff, err := gitdiff.BranchDiff(ctx, dir, base)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"branch": view.Branch, "base": view.Base, "url": st.ReviewURL, "clipped": view.Clipped, "diff": diff}, nil
+	return map[string]any{"branch": view.Branch, "base": view.Base, "url": url, "clipped": view.Clipped, "diff": diff}, nil
 }
 
 // reviewFixParams hands a group of a review's findings to one fix. Kind says
@@ -272,10 +253,12 @@ type reviewFixParams struct {
 
 // reviewFix hands issues found in a review to one piece of work and records
 // which findings went where, so the review and the fix link to each other. As
-// a subthread it shares the review's checkout and reports back into the
-// review's transcript. As a thread it gets a worktree of its own, cut from the
-// reviewed branch, so its fix is a branch of its own on top of the pull
-// request. As a build it goes back to the pipeline stage that made the branch.
+// a subthread it gets its own worktree and reports back into the review's
+// transcript. As a thread it gets a worktree of its own, cut from the reviewed
+// branch, so its fix is a branch of its own on top of the pull request. As a
+// build it goes back to the pipeline stage that made the branch. A fix of a
+// review of several requests gets a checkout for each request its findings
+// name, so a change that spans two requests is made in both.
 func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, error) {
 	id := p.ThreadID
 	st, err := d.reviewThread(ctx, id)
@@ -307,6 +290,8 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 			ReviewFix: &contracts.ReviewFixLinked{ThreadID: child, Kind: kind, Findings: findings},
 		})
 	}
+	requests := st.ReviewRequests()
+	picks := involvedRequests(requests, findings)
 
 	switch kind {
 	case contracts.ReviewFixBuild:
@@ -325,7 +310,7 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 		if st.Worktree == nil {
 			return nil, fmt.Errorf("%w: this review reads the project checkout directly; start the fix in a new thread, which gets its own worktree", domain.ErrInvalidCommand)
 		}
-		child, err := d.startSubthread(ctx, id, task, "")
+		child, err := d.startSubthread(ctx, id, task, "", picks)
 		if err != nil {
 			return nil, err
 		}
@@ -339,21 +324,21 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 	if err != nil {
 		return nil, err
 	}
-	start, base := "HEAD", ""
-	if st.Worktree != nil {
-		start, base = st.Worktree.Branch, st.Worktree.Base
-	}
 	title := p.Title
 	child := d.newThreadID()
-	ref, err := worktree.CreateFrom(ctx, repo, worktreeText(title, task), string(child), start, base)
+	cuts, err := cutRequests(ctx, repo, worktreeText(title, task), string(child), picks)
 	if err != nil {
 		return nil, err
 	}
+	if len(requests) > 1 {
+		task += checkoutsSection(cuts)
+	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
-		Title: title, ProjectID: st.ProjectID, Worktree: &ref, Owner: contracts.ThreadOwnerUser,
+		Title: title, ProjectID: st.ProjectID, Worktree: &cuts[0].Worktree, Checkouts: cuts[1:],
+		Owner: contracts.ThreadOwnerUser,
 	}); err != nil {
-		_ = worktree.Remove(context.WithoutCancel(ctx), repo, ref.Path, false)
+		discardCheckouts(ctx, repo, cuts)
 		return nil, err
 	}
 	// Linked before the first turn, so a thread whose turn fails to start is
@@ -366,6 +351,64 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 		return nil, fmt.Errorf("thread %s was created but its first turn did not start: %w", child, err)
 	}
 	return map[string]any{"threadId": child}, nil
+}
+
+// involvedRequests picks the requests a fix covers: the ones its findings name
+// by PR number. A fix that names none, or names only requests the review does
+// not have, covers them all.
+func involvedRequests(all []contracts.Checkout, findings []contracts.ReviewFinding) []contracts.Checkout {
+	named := make(map[int]bool, len(findings))
+	for _, f := range findings {
+		if f.PR != 0 {
+			named[f.PR] = true
+		}
+	}
+	var out []contracts.Checkout
+	for _, c := range all {
+		if named[scm.RequestNumber(c.URL)] {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return all
+	}
+	return out
+}
+
+// cutRequests cuts one checkout for each request in reqs, each on a fresh branch
+// from that request's review branch, landing on its base. The first is the
+// worktree of the thread that owns them. With no request, the first is cut from
+// the project's HEAD, as a fix of a review of the project's own branch is.
+func cutRequests(ctx context.Context, repo, text, id string, reqs []contracts.Checkout) ([]contracts.Checkout, error) {
+	if len(reqs) == 0 {
+		ref, err := worktree.CreateFrom(ctx, repo, text, id, "HEAD", "")
+		if err != nil {
+			return nil, err
+		}
+		return []contracts.Checkout{{Worktree: ref}}, nil
+	}
+	cuts := make([]contracts.Checkout, 0, len(reqs))
+	for _, req := range reqs {
+		ref, err := worktree.CreateFrom(ctx, repo, text, id, req.Worktree.Branch, req.Worktree.Base)
+		if err != nil {
+			discardCheckouts(ctx, repo, cuts)
+			return nil, err
+		}
+		cuts = append(cuts, contracts.Checkout{URL: req.URL, Title: req.Title, Worktree: ref})
+	}
+	return cuts, nil
+}
+
+// checkoutsSection tells a fix's agent which checkout each pull request lives in,
+// so each change is made, and committed, where its request is. The daemon adds
+// it to the task of a fix that spans a multi-request review.
+func checkoutsSection(cuts []contracts.Checkout) string {
+	var b strings.Builder
+	b.WriteString("\n\n## Checkouts\nThis work covers several pull requests, each in its own checkout. Make each change in the checkout of the request it belongs to, and commit it there.\n")
+	for _, c := range cuts {
+		fmt.Fprintf(&b, "- PR #%d %s: directory %s, branch %s\n", scm.RequestNumber(c.URL), c.URL, c.Worktree.Path, c.Worktree.Branch)
+	}
+	return b.String()
 }
 
 // firstLine is the title a custom fix is listed under: the given title, else
