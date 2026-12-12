@@ -7,8 +7,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { inDesktopShell } from "./rpc";
+import type { Rpc } from "./rpc";
 import { getPref, setPref } from "./prefs";
 import { isWorking } from "./threadStatus";
+import { applyNotificationAction } from "./notificationActions";
 
 /** The thread.list fields the signal reads. */
 export type AttentionThread = {
@@ -107,7 +109,11 @@ function notify(ev: AttentionEvent, openThread: (id: string) => void) {
   const body = ev.thread.title || "Untitled thread";
   if (inDesktopShell()) {
     try {
-      void Promise.resolve(Events.Emit("at:notify", { title, body, threadId: ev.thread.id })).catch(() => undefined);
+      // kind picks the notification's category, so the shell can offer the
+      // reply field for a question and Mark seen for a finished turn.
+      void Promise.resolve(
+        Events.Emit("at:notify", { title, body, threadId: ev.thread.id, kind: ev.kind }),
+      ).catch(() => undefined);
     } catch {
       /* not running under the desktop shell */
     }
@@ -133,16 +139,19 @@ function notify(ev: AttentionEvent, openThread: (id: string) => void) {
  * tab title and dock badge on the count of threads waiting for the user,
  * and the tab icon and dock badge on whether any agent is running. The
  * thread the user is looking at never counts. `openThread` shows a thread
- * when its notification is clicked.
+ * when its notification is clicked; `rpc` applies a notification's action
+ * buttons (answer, skip, mark seen) without opening the app.
  */
 export function useAttention({
   threads,
   activeId,
   openThread,
+  rpc,
 }: {
   threads: AttentionThread[];
   activeId: string | null;
   openThread: (id: string) => void;
+  rpc: Rpc | null;
 }) {
   const looking = useLooking();
   const openRef = useRef(openThread);
@@ -215,6 +224,32 @@ export function useAttention({
       const id = event.data?.threadId;
       if (id) openRef.current(id);
     });
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, []);
+
+  // An action button on a native notification (Answer, Skip, Mark seen) is
+  // applied where the user is; only a click on the body opens the thread.
+  // The rpc is read through a ref so the subscription is made once.
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+  useEffect(() => {
+    if (!inDesktopShell()) return;
+    const off = Events.On(
+      "at:notification-action",
+      (event: { data?: { threadId?: string; action?: string; text?: string } }) => {
+        const act = event.data;
+        if (!act?.threadId || !act.action) return;
+        const rpc = rpcRef.current;
+        if (!rpc) return;
+        applyNotificationAction(rpc, {
+          threadId: act.threadId,
+          action: act.action,
+          text: act.text,
+        }).catch(() => undefined);
+      },
+    );
     return () => {
       if (typeof off === "function") off();
     };

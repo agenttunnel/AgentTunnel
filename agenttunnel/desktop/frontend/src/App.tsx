@@ -3675,7 +3675,8 @@ export default function App() {
     else selectThread(t.id);
   };
   // Turns that finish or ask while the user is away: title count, dock badge,
-  // notifications (lib/attention.ts). A click on a notification opens the thread.
+  // notifications (lib/attention.ts). A click on a notification opens the
+  // thread; its action buttons answer, skip, or mark seen without opening it.
   useAttention({
     threads,
     activeId,
@@ -3683,6 +3684,7 @@ export default function App() {
       const t = threads.find((x) => x.id === id);
       if (t) goToThread(t);
     },
+    rpc: rpcRef.current,
   });
   // Escape closes the topmost of these confirmations and sheets.
   useEscapeClose(() => setDeleteTarget(null), !!deleteTarget);
