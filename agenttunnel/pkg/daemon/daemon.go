@@ -28,6 +28,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/transport"
 	"github.com/agenttunnel/agenttunnel-go/internal/update"
 	"github.com/agenttunnel/agenttunnel-go/internal/usage"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
 // Options configure a daemon.
@@ -71,6 +72,7 @@ type Daemon struct {
 
 	endpoint      *atomic.Value
 	stopScheduler func()
+	stopWorkflows func()
 }
 
 // New assembles a daemon and starts its engine.
@@ -158,6 +160,11 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	graph := knowledge.Open(filepath.Join(opts.StateDir, "knowledge", "graph.jsonl"), func(err error) {
 		actions.Log("knowledge.persist", map[string]any{"error": err.Error()})
 	})
+	// Saved workflows and their runs are the experimental workflow builder's files.
+	workflows, err := workflow.Open(filepath.Join(opts.StateDir, "workflows"))
+	if err != nil {
+		return nil, fmt.Errorf("workflows: %w", err)
+	}
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
@@ -272,6 +279,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
 		Knowledge:      graph,
+		Workflows:      workflows,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,
@@ -306,6 +314,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	disp.SetSettingsNotifier(func(v transport.SettingsView) {
 		srv.NotifyAll("settings.changed", v)
 	})
+	// A workflow run changed: clients re-read that run, so the event carries only its id.
+	disp.SetWorkflowNotifier(func(runID string) {
+		srv.NotifyAll("workflow.changed", map[string]any{"runId": runID})
+	})
+	// The workflow runner starts once clients can hear about its runs. It
+	// recovers any run a previous daemon left in flight.
+	stopWorkflows := disp.StartWorkflows(ctx)
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
 	srv.FollowThreadChanges(ctx)
@@ -335,7 +350,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Relay:    relay,
 		Remote:   bridge,
 		Token:    opts.Token,
-		endpoint: &endpoint, stopScheduler: stopScheduler,
+		endpoint: &endpoint, stopScheduler: stopScheduler, stopWorkflows: stopWorkflows,
 	}, nil
 }
 
@@ -366,6 +381,9 @@ func followRelayTransitions(ctx context.Context, relay *relayclient.Client, disp
 func (d *Daemon) Close() {
 	if d.stopScheduler != nil {
 		d.stopScheduler()
+	}
+	if d.stopWorkflows != nil {
+		d.stopWorkflows()
 	}
 	if d.Remote != nil {
 		d.Remote.Close()

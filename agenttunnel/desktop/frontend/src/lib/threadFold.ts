@@ -8,7 +8,7 @@
 // version folds; one at or below it is a duplicate; anything further ahead
 // means frames were dropped, and the caller refetches.
 
-import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "../App";
+import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "./appTypes";
 import type { AgentQuestion } from "./questions";
 import { addUsage, zeroUsage, type TokenUsage } from "./usage";
 

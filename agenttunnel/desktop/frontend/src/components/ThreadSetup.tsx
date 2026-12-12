@@ -6,7 +6,7 @@ import type {
   SettingsView,
   ThreadState,
   ThreadSummary,
-} from "../App";
+} from "../lib/appTypes";
 import { LEADS_HINT, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";

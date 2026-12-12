@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { inDesktopShell } from "./rpc";
 import { getPref, setPref } from "./prefs";
+import { isWorking } from "./threadStatus";
 
 /** The thread.list fields the signal reads. */
 export type AttentionThread = {
@@ -64,6 +65,10 @@ export function attentionTitle(count: number, threadTitle: string | null): strin
   const base = threadTitle ? `${threadTitle} — AgentTunnel` : "AgentTunnel";
   return count > 0 ? `(${count}) ${base}` : base;
 }
+
+/** The app icon in the tab while agents run: the brand mark with a green dot. */
+export const WORKING_ICON = "/brand-mark-working.svg";
+const IDLE_ICON = "/brand-mark.svg";
 
 const BROWSER_NOTIFY_KEY = "at.browserNotify";
 
@@ -125,7 +130,8 @@ function notify(ev: AttentionEvent, openThread: (id: string) => void) {
 /**
  * useAttention watches the thread list for turns that finish or questions
  * asked while the user is not looking, notifies once per event, and keeps the
- * tab title and dock badge on the count of threads waiting for the user. The
+ * tab title and dock badge on the count of threads waiting for the user,
+ * and the tab icon and dock badge on whether any agent is running. The
  * thread the user is looking at never counts. `openThread` shows a thread
  * when its notification is clicked.
  */
@@ -184,14 +190,23 @@ export function useAttention({
     document.title = attentionTitle(count, activeTitle);
   }, [count, activeTitle]);
 
+  // Recomputed per refresh; the effects below fire only when the boolean flips.
+  const working = useMemo(() => isWorking(threads), [threads]);
+
+  // The web UI shows activity in the tab icon; the desktop shell, in the dock badge.
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (link) link.href = working ? WORKING_ICON : IDLE_ICON;
+  }, [working]);
+
   useEffect(() => {
     if (!inDesktopShell()) return;
     try {
-      void Promise.resolve(Events.Emit("at:badge", { count })).catch(() => undefined);
+      void Promise.resolve(Events.Emit("at:badge", { count, working })).catch(() => undefined);
     } catch {
       /* not running under the desktop shell */
     }
-  }, [count]);
+  }, [count, working]);
 
   // A native notification click arrives from the shell with its thread.
   useEffect(() => {

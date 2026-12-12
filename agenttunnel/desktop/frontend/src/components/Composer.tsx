@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -44,6 +45,7 @@ import { MentionMenu } from "./MentionMenu";
 import { SlashMenu } from "./SlashMenu";
 import { BtwPanel, type BtwEntry } from "./BtwPanel";
 import { TaskDock } from "./TaskDock";
+import { PasteTray, type PasteEntry } from "./PasteTray";
 import type { TaskItem } from "../lib/tasks";
 import type { TurnState } from "./TurnActivity";
 
@@ -52,6 +54,10 @@ import type { TurnState } from "./TurnActivity";
 let pasteSeq = 0;
 const MOD_KEY = HOLD_MOD_LABEL === "Command" ? "⌘" : "Ctrl+";
 let imageSeq = 0;
+/** A local id for a draft image, so an image restored elsewhere never collides. */
+export function nextImageId(): number {
+  return ++imageSeq;
+}
 
 export type ComposerProps = {
   activeId: string | null;
@@ -63,6 +69,8 @@ export type ComposerProps = {
   stoppable: boolean;
   onStop: () => void;
   hidden: boolean;
+  /** The thread is empty: the box sits mid-pane for the first message. */
+  centered?: boolean;
   taRef: RefObject<HTMLTextAreaElement>;
   /** A caret position to restore after the next text change. */
   pendingCaret: MutableRefObject<number | null>;
@@ -82,8 +90,15 @@ export type ComposerProps = {
   /** Shown in place of a harness on a thread with turns that runs more than
    * one agent ("team", "plan" or "design"); empty otherwise. */
   teamLabel: string;
+  /** The solo agent's model; empty when the harness default runs. */
+  soloModel: string;
   /** Memoized by App, like the callbacks below. */
   harnessOptions: DropdownOption[];
+  /** Saved workflows the message can run as; empty while the experiment is off. */
+  workflowOptions: DropdownOption[];
+  /** The workflow the next message runs as, or "". */
+  workflowPick: string;
+  onPickWorkflow: (id: string) => void;
   onSwitchHarness: (harness: string) => void;
   // The callbacks below must be stable: the composer is memoized so streamed
   // thread updates do not re-render it.
@@ -112,6 +127,7 @@ export const Composer = memo(function Composer({
   stoppable,
   onStop,
   hidden,
+  centered,
   taRef,
   pendingCaret,
   rpcRef,
@@ -127,6 +143,10 @@ export const Composer = memo(function Composer({
   onToggleModels,
   soloHarness,
   teamLabel,
+  workflowOptions,
+  workflowPick,
+  onPickWorkflow,
+  soloModel,
   harnessOptions,
   onSwitchHarness,
   onSend: send,
@@ -156,6 +176,10 @@ export const Composer = memo(function Composer({
   // Mirrors send(): a leading "!" (after trimming) runs a shell command.
   const commandMode = input.trimStart().startsWith("!");
   const queued = !!queuedMap[draftKey];
+  const [trayOpen, setTrayOpen] = useState(false);
+  const draftPastes = pastes[draftKey] ?? {};
+  const pasteIds = Object.keys(draftPastes).map(Number);
+  const pasteCount = pasteIds.length;
   // While a turn runs, Enter steers it and Mod+Enter holds the draft for the
   // next turn. Two keys, no mode: what Enter does never changes silently.
   const canQueue = agentMode && !commandMode;
@@ -166,6 +190,27 @@ export const Composer = memo(function Composer({
     },
     [activeId, draftKey],
   );
+
+  // Closed when the draft changes or its pastes go (sent or cleared).
+  useEffect(() => setTrayOpen(false), [draftKey]);
+  useEffect(() => {
+    if (pasteCount === 0) setTrayOpen(false);
+  }, [pasteCount]);
+  const closeTray = useCallback(() => setTrayOpen(false), []);
+  const pasteEntries: PasteEntry[] = pasteIds.map((id) => ({
+    id,
+    text: draftPastes[id],
+    inMessage: pasteTokens(input).some((t) => t.id === id),
+  }));
+  const insertPaste = (id: number) => {
+    const el = taRef.current;
+    const at = el?.selectionStart ?? input.length;
+    const token = `[Pasted text #${id} +${draftPastes[id].split("\n").length} lines]`;
+    setInput(input.slice(0, at) + token + input.slice(at));
+    pendingCaret.current = at + token.length;
+    setTrayOpen(false);
+    el?.focus();
+  };
 
   const slashQ = slashQuery(input);
   const slashMatches: SlashCommand[] =
@@ -185,14 +230,11 @@ export const Composer = memo(function Composer({
     }
   }, [input]);
 
+  // The pasted text stays in the draft's paste collection even when its token
+  // leaves the message, so the tray can still show and re-insert it.
   const replacePasteToken = (t: { start: number; end: number; id: number }, text: string) => {
     setInput(input.slice(0, t.start) + text + input.slice(t.end));
     pendingCaret.current = t.start + text.length;
-    setPastes((prev) => {
-      const rest = { ...prev[draftKey] };
-      delete rest[t.id];
-      return { ...prev, [draftKey]: rest };
-    });
   };
   const onComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
     // An image on the clipboard becomes a draft chip: uploaded over HTTP as an
@@ -475,7 +517,7 @@ export const Composer = memo(function Composer({
 
   return (
     <div
-      className={`composer${commandMode ? " command-mode" : agentMode ? " agent-mode" : ""}`}
+      className={`composer${commandMode ? " command-mode" : agentMode ? " agent-mode" : ""}${centered ? " centered" : ""}`}
       onDragOver={onComposerDragOver}
       onDrop={onComposerDrop}
       hidden={hidden}
@@ -496,6 +538,9 @@ export const Composer = memo(function Composer({
           onPick={pickMention}
           onActive={setMentionActive}
         />
+      )}
+      {trayOpen && pasteCount > 0 && (
+        <PasteTray entries={pasteEntries} onInsert={insertPaste} onClose={closeTray} />
       )}
       {draftAttachments.length > 0 && (
         <div className="attach-row">
@@ -668,6 +713,16 @@ export const Composer = memo(function Composer({
           </svg>
           Model config
         </button>
+        {workflowOptions.length > 0 && (
+          <div className="composer-harness" title="Run the message as a saved workflow's task">
+            <Dropdown
+              value={workflowPick}
+              placeholder="Run as workflow"
+              options={[{ value: "", label: "No workflow" }, ...workflowOptions]}
+              onChange={onPickWorkflow}
+            />
+          </div>
+        )}
         {(soloHarness || teamLabel) && (
           <div
             className="composer-harness"
@@ -680,22 +735,40 @@ export const Composer = memo(function Composer({
             <Dropdown value={soloHarness} placeholder={teamLabel} options={harnessOptions} onChange={onSwitchHarness} />
           </div>
         )}
+        {soloHarness && soloModel && (
+          <span className="composer-model" title={`Model: ${soloModel}`}>
+            {soloModel}
+          </span>
+        )}
         {imageCount >= MAX_TURN_IMAGES - 2 && (
           <span className={`composer-limit${imageCount >= MAX_TURN_IMAGES ? " full" : ""}`}>
             {imageCount}/{MAX_TURN_IMAGES} images
           </span>
         )}
-        <span className="composer-hint" aria-hidden="true">
-          <kbd>Enter</kbd> {agentMode ? "steer" : "send"}
-          {canQueue && (
-            <>
-              {" "}
-              · <kbd>{MOD_KEY}Enter</kbd> queue
-            </>
-          )}{" "}
-          · <kbd>Shift</kbd>
-          <kbd>Enter</kbd> newline
-        </span>
+        <div className="composer-foot-end">
+          {pasteCount > 0 && (
+            <button
+              type="button"
+              className={`paste-tray-btn${trayOpen ? " open" : ""}`}
+              onClick={() => setTrayOpen((open) => !open)}
+              aria-expanded={trayOpen}
+              title="All pasted text in this message, including text removed from it"
+            >
+              Pasted text · {pasteCount}
+            </button>
+          )}
+          <span className="composer-hint" aria-hidden="true">
+            <kbd>Enter</kbd> {agentMode ? "steer" : "send"}
+            {canQueue && (
+              <>
+                {" "}
+                · <kbd>{MOD_KEY}Enter</kbd> queue
+              </>
+            )}{" "}
+            · <kbd>Shift</kbd>
+            <kbd>Enter</kbd> newline
+          </span>
+        </div>
       </div>
     </div>
   );

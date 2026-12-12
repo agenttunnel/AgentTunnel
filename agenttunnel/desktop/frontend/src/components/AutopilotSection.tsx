@@ -3,7 +3,7 @@
 // draft, so typing a rule re-renders nothing else.
 
 import { useState } from "react";
-import type { AutopilotModelView, AutopilotView, SettingsView } from "../App";
+import type { AutopilotModelView, AutopilotView, SettingsView } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
