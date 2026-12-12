@@ -31,7 +31,7 @@ export const MINIMAL_MODULES: { id: MinimalModule; group: string; label: string;
   { id: "status", group: "Chat header", label: "Team status", note: "The running and done counts above the chat." },
   { id: "headerActions", group: "Chat header", label: "Project board and peer chat", note: "The project board button and the peer chat switch." },
   { id: "nextStep", group: "Chat", label: "Next-step suggestions", note: "Review and pull request prompts after a turn." },
-  { id: "titleTools", group: "Window", label: "Title bar tools", note: "Undo and redo, update notices, the palette button." },
+  { id: "titleTools", group: "Window", label: "Title bar tools", note: "Update notices, the palette button." },
   { id: "sidebarFooter", group: "Window", label: "Sidebar footer", note: "Usage limits and remote access." },
 ];
 

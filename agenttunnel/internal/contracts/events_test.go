@@ -52,7 +52,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		DesignRuntimeSet{Runtime: LeadRuntime{Harness: HarnessClaude, Model: "m"}},
 		ReviewFindingPublished{Key: "a.go:1:x", URL: "https://github.com/o/r/pull/7#discussion_r1"},
 		InterviewSet{Enabled: true},
-		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Batch: "t1", Agents: 3},
+		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Checkouts: []Checkout{{URL: "https://github.com/o/r/pull/8", Worktree: WorktreeRef{Path: "/wt/8", Branch: "b8", Base: "main"}}}, Agents: 3},
 	}
 
 	for _, payload := range payloads {

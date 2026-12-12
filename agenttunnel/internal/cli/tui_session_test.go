@@ -634,3 +634,357 @@ func TestTUINotifyTextCannotBreakOutOfItsSequence(t *testing.T) {
 		t.Fatalf("notify text kept a control byte or a separator: %q", got)
 	}
 }
+
+// tuiEventOf wraps a thread event type as a frame Event for noteEvent tests.
+func tuiEventOf(t *testing.T, typ contracts.EventType, thread string) Event {
+	t.Helper()
+	params, err := json.Marshal(followedEvent{ThreadID: thread, Type: string(typ)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Event{Method: "thread.event", Params: params}
+}
+
+// The seq a scope view refetches on counts the graph-relevant frames — the
+// desktop's graphEvents fold — and nothing else: a busy thread's output
+// stream must not hammer a snapshot read.
+func TestTUIEventSeqCountsGraphEventsOnly(t *testing.T) {
+	m := newTuiModel(tuiTestClock())
+	m.noteEvent(tuiEventOf(t, contracts.EvtMailboxPosted, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtAgentOutput, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtAgentOutput, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtMessageSent, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtTaskDispatched, "th_2"))
+	m.noteEvent(Event{Method: "review.changed", Params: json.RawMessage(`{"threadId":"th_1"}`)})
+	if m.threadEventSeq["th_1"] != 2 || m.threadEventSeq["th_2"] != 1 {
+		t.Fatalf("threadEventSeq = %v, want th_1: 2 and th_2: 1", m.threadEventSeq)
+	}
+}
+
+// /design and /plan set the thread's design runtime and plan panel the way
+// /solo sets the solo one, with the same "off" and "<harness> [model]" args.
+func TestTUISlashDesign(t *testing.T) {
+	s := tuiServer("th_1", "idle")
+	s.results["thread.setDesign"] = map[string]any{"ok": true}
+	s.results["thread.setPlan"] = map[string]any{"ok": true}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	var rt struct {
+		ThreadID string `json:"threadId"`
+		Harness  string `json:"harness"`
+		Model    string `json:"model"`
+	}
+	typeLine(run.keys, "/design claude opus")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setDesign").params, &rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.ThreadID != "th_1" || rt.Harness != "claude" || rt.Model != "opus" {
+		t.Fatalf("thread.setDesign params = %+v", rt)
+	}
+	run.term.waitNextDraw(t, containsLine("design mode on: claude/opus"))
+
+	typeLine(run.keys, "/design off")
+	designCalls := tuiCallCount(s, "thread.setDesign")
+	waitMoreCalls(t, s, "thread.setDesign", designCalls)
+	rt = struct {
+		ThreadID string `json:"threadId"`
+		Harness  string `json:"harness"`
+		Model    string `json:"model"`
+	}{}
+	if err := json.Unmarshal(s.waitCall(t, "thread.setDesign").params, &rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.Harness != "" {
+		t.Fatalf("design off params = %+v, want an empty harness", rt)
+	}
+
+	var plan struct {
+		ThreadID string                  `json:"threadId"`
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	typeLine(run.keys, "/plan claude opus")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setPlan").params, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Harness != "claude" || plan.Runtimes[0].Model != "opus" || plan.ThreadID != "th_1" {
+		t.Fatalf("thread.setPlan params = %+v", plan)
+	}
+	run.term.waitNextDraw(t, containsLine("plan mode on: claude/opus drafts the next plan"))
+
+	typeLine(run.keys, "/plan off")
+	planCallBase := tuiCallCount(s, "thread.setPlan")
+	waitMoreCalls(t, s, "thread.setPlan", planCallBase)
+	var cleared struct {
+		Runtimes []contracts.LeadRuntime `json:"runtimes"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "thread.setPlan").params, &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.Runtimes) != 0 {
+		t.Fatalf("plan off runtimes = %+v, want an empty panel", cleared.Runtimes)
+	}
+}
+
+// The Design tab shows the focused design thread's text as cards — one per
+// mermaid fence, with the prose dimmed — and ctrl+g hands the whole text to
+// $EDITOR, saving what comes back through design.save. The daemon's refusal
+// to save mid-turn lands on the status row.
+func TestTUIDesignView(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewDesign)
+	if !ok {
+		t.Fatal("the design view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	design := "Some intro prose.\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nClosing words.\n"
+	s.results["thread.get"] = map[string]any{
+		"designRuntime": map[string]any{"harness": "claude"},
+		"shared":        map[string]any{"design": design},
+	}
+	s.results["design.save"] = map[string]any{"ok": true}
+	term := newTuiLoudTerm(100, 30)
+	run := startTuiSession(t, s, "th_1", term, nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	run.keys <- tuiKey{Kind: keyTab}
+	frame := run.term.waitNextDraw(t, containsLine("Design · the tui job"))
+	for _, want := range []string{"◆ flowchart LR", "A-->B", "Some intro prose."} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("design frame missing %q:\n%s", want, frame)
+		}
+	}
+
+	// Ctrl+G opens the whole text in the editor; the loud term's editor
+	// appends a line, which is saved back through design.save.
+	getCalls := tuiCallCount(s, "thread.get")
+	run.keys <- tuiKey{Kind: keyEditor}
+	waitMoreCalls(t, s, "design.save", 0)
+	var saved struct {
+		ThreadID string `json:"threadId"`
+		Design   string `json:"design"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "design.save").params, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.ThreadID != "th_1" || !strings.Contains(saved.Design, "added in the editor") || !strings.Contains(saved.Design, "A-->B") {
+		t.Fatalf("design.save = %+v", saved)
+	}
+	// The save forces the view to read the thread again.
+	waitMoreCalls(t, s, "thread.get", getCalls)
+	run.term.waitNextDraw(t, containsLine("saved design"))
+
+	// The hint names g: plain g opens the editor too, not just ctrl+g.
+	run.keys <- tuiKey{Kind: keyRune, Rune: 'g'}
+	waitMoreCalls(t, s, "design.save", 1)
+	if err := json.Unmarshal(s.waitCall(t, "design.save").params, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(saved.Design, "added in the editor") {
+		t.Fatalf("plain g did not open the editor: %+v", saved)
+	}
+}
+
+// The daemon refuses a design.save while the designer's turn runs; the
+// refusal shows on the status row instead of a silent drop.
+func TestTUIDesignSaveRefusalShowsOnTheStatusRow(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewDesign)
+	if !ok {
+		t.Fatal("the design view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	s.results["thread.get"] = map[string]any{
+		"designRuntime": map[string]any{"harness": "claude"},
+		"shared":        map[string]any{"design": "```mermaid\nflowchart TD\nA\n```"},
+	}
+	// design.save is left unanswered, so the daemon refuses it.
+	term := newTuiLoudTerm(100, 30)
+	run := startTuiSession(t, s, "th_1", term, nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+	run.keys <- tuiKey{Kind: keyTab}
+	run.term.waitNextDraw(t, containsLine("Design · the tui job"))
+	run.keys <- tuiKey{Kind: keyEditor}
+	run.term.waitNextDraw(t, containsLine("✗ unsupported design.save"))
+}
+
+// A review.changed push forces the review view to read the watched thread
+// again: the desktop's watch beat, only event-driven.
+func TestTUIReviewChangedForce(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewReview)
+	if !ok {
+		t.Fatal("the review view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	s.results["review.diff"] = map[string]any{"files": []any{}, "empty": true}
+	s.results["thread.get"] = map[string]any{"exists": true, "reviewThreads": []any{}}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	run.keys <- tuiKey{Kind: keyTab}
+	run.term.waitNextDraw(t, containsLine("Review · the tui job"))
+	before := tuiCallCount(s, "review.diff")
+	if before == 0 {
+		t.Fatal("the review view did not read the diff")
+	}
+	s.pushNotification(t, "review.changed", map[string]string{"threadId": "th_1"})
+	waitMoreCalls(t, s, "review.diff", before)
+}
+
+// /advance hands the thread to the next pipeline stage. A design asks where
+// it hands off; a plan with a note goes straight to the stage's reply.
+func TestTUISlashAdvance(t *testing.T) {
+	// A design thread picks its next stage.
+	s := tuiServer("th_1", "idle")
+	s.results["thread.get"] = map[string]any{"designRuntime": map[string]any{"harness": "claude"}}
+	s.results["pipeline.advance"] = map[string]any{"threadId": "th_2", "created": true, "steered": false}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	typeLine(run.keys, "/advance")
+	run.term.waitNextDraw(t, containsLine("a plan thread"))
+	run.keys <- tuiKey{Kind: keyDown}
+	run.keys <- tuiKey{Kind: keyEnter}
+	type pipelineAdvanceParams struct {
+		ThreadID string `json:"threadId"`
+		Note     string `json:"note"`
+		Mode     string `json:"mode"`
+	}
+	var params pipelineAdvanceParams
+	if err := json.Unmarshal(s.waitCall(t, "pipeline.advance").params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.ThreadID != "th_1" || params.Mode != "implement" || params.Note != "" {
+		t.Fatalf("pipeline.advance params = %+v, want th_1 to mode implement", params)
+	}
+	run.term.waitNextDraw(t, containsLine("advanced to the new th_2"))
+
+	// A non-design thread carries its note straight over, with no mode.
+	s2 := tuiServer("th_1", "idle")
+	s2.results["thread.get"] = map[string]any{"planRuntimes": []any{map[string]any{"harness": "claude"}}}
+	s2.results["pipeline.advance"] = map[string]any{"threadId": "th_2", "created": false, "steered": false}
+	run2 := startTuiSession(t, s2, "th_1", newFakeTuiTerm(100, 30), nil)
+	run2.term.waitNextDraw(t, containsLine("backlog line"))
+	typeLine(run2.keys, "/advance ship it")
+	params = pipelineAdvanceParams{}
+	if err := json.Unmarshal(s2.waitCall(t, "pipeline.advance").params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.ThreadID != "th_1" || params.Note != "ship it" || params.Mode != "" {
+		t.Fatalf("pipeline.advance params = %+v, want th_1 with note only", params)
+	}
+	run2.term.waitNextDraw(t, containsLine("sent to the next thread th_2"))
+}
+
+// /return sends text back to the pipeline's previous stage; an empty text is
+// refused here rather than by the daemon.
+func TestTUISlashReturn(t *testing.T) {
+	s := tuiServer("th_1", "idle")
+	s.results["pipeline.return"] = map[string]any{"threadId": "th_0", "created": false, "steered": false}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	typeLine(run.keys, "/return fix the flaky test")
+	var params struct {
+		ThreadID string `json:"threadId"`
+		Text     string `json:"text"`
+	}
+	if err := json.Unmarshal(s.waitCall(t, "pipeline.return").params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.ThreadID != "th_1" || params.Text != "fix the flaky test" {
+		t.Fatalf("pipeline.return params = %+v", params)
+	}
+	run.term.waitNextDraw(t, containsLine("sent to the earlier thread th_0"))
+}
+
+// The knob riders one /command each: ralph flips, leads and the status period
+// take a number, and /automodels merges into the whole allowlist on the wire.
+func TestTUISlashKnobs(t *testing.T) {
+	s := tuiServer("th_1", "idle")
+	s.results["thread.get"] = map[string]any{
+		"ralph":              false,
+		"autoApprovedModels": map[string]any{"codex": []string{"gpt-5"}},
+	}
+	s.results["thread.setRalph"] = map[string]any{"ok": true}
+	s.results["thread.setLeads"] = map[string]any{"ok": true}
+	s.results["thread.setStatusPeriod"] = map[string]any{"ok": true}
+	s.results["thread.setAutoApprovedModels"] = map[string]any{"ok": true}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	var flag struct {
+		ThreadID string `json:"threadId"`
+		Enabled  bool   `json:"enabled"`
+	}
+	typeLine(run.keys, "/ralph")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setRalph").params, &flag); err != nil {
+		t.Fatal(err)
+	}
+	if flag.ThreadID != "th_1" || !flag.Enabled {
+		t.Fatalf("thread.setRalph params = %+v, want enabled on th_1", flag)
+	}
+	run.term.waitNextDraw(t, containsLine("ralph loop on"))
+
+	var leads struct {
+		ThreadID string `json:"threadId"`
+		Count    int    `json:"count"`
+	}
+	typeLine(run.keys, "/leads 3")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setLeads").params, &leads); err != nil {
+		t.Fatal(err)
+	}
+	if leads.ThreadID != "th_1" || leads.Count != 3 {
+		t.Fatalf("thread.setLeads params = %+v", leads)
+	}
+
+	var period struct {
+		ThreadID string `json:"threadId"`
+		Seconds  int    `json:"seconds"`
+	}
+	typeLine(run.keys, "/statusperiod 120")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setStatusPeriod").params, &period); err != nil {
+		t.Fatal(err)
+	}
+	if period.ThreadID != "th_1" || period.Seconds != 120 {
+		t.Fatalf("thread.setStatusPeriod params = %+v", period)
+	}
+	periodCalls := tuiCallCount(s, "thread.setStatusPeriod")
+	typeLine(run.keys, "/statusperiod off")
+	waitMoreCalls(t, s, "thread.setStatusPeriod", periodCalls)
+	call := s.waitCall(t, "thread.setStatusPeriod")
+	if err := json.Unmarshal(call.params, &period); err != nil {
+		t.Fatal(err)
+	}
+	if period.Seconds != 0 {
+		t.Fatalf("statusperiod off sent %+v, want seconds 0", period)
+	}
+
+	var models struct {
+		ThreadID string              `json:"threadId"`
+		Models   map[string][]string `json:"models"`
+	}
+	typeLine(run.keys, "/automodels claude opus sonnet")
+	if err := json.Unmarshal(s.waitCall(t, "thread.setAutoApprovedModels").params, &models); err != nil {
+		t.Fatal(err)
+	}
+	if len(models.Models) != 2 || strings.Join(models.Models["claude"], ",") != "opus,sonnet" || strings.Join(models.Models["codex"], ",") != "gpt-5" {
+		t.Fatalf("thread.setAutoApprovedModels merged map = %+v, want claude added and codex kept", models.Models)
+	}
+	run.term.waitNextDraw(t, containsLine("auto-approved on claude: opus, sonnet"))
+
+	autoCalls := tuiCallCount(s, "thread.setAutoApprovedModels")
+	typeLine(run.keys, "/automodels off")
+	waitMoreCalls(t, s, "thread.setAutoApprovedModels", autoCalls)
+	call = s.waitCall(t, "thread.setAutoApprovedModels")
+	var cleared struct {
+		Models map[string][]string `json:"models"`
+	}
+	if err := json.Unmarshal(call.params, &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Models == nil || len(cleared.Models) != 0 {
+		t.Fatalf("automodels off sent %v, want an explicitly empty map", cleared.Models)
+	}
+}

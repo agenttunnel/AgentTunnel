@@ -2141,8 +2141,8 @@ body.is-resizing * {
   background: var(--panel-2);
   border-color: var(--border);
 }
-/* The composer's harness switch reads like its neighbouring buttons, and opens
-   upward: it sits at the bottom of the window. */
+/* The composer's workflow dropdown reads like its neighbouring buttons, and
+   opens upward: it sits at the bottom of the window. */
 .composer-harness .dd-trigger {
   background: transparent;
   border-color: transparent;
@@ -2150,16 +2150,6 @@ body.is-resizing * {
   font: 11px/1 var(--mono);
   padding: 4px 7px;
   gap: 5px;
-}
-/* The model the solo agent runs on, shown beside its harness. */
-.composer-model {
-  color: var(--faint);
-  font: 11px/1 var(--mono);
-  padding: 4px 7px 4px 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .composer-harness .dd-pop {
   top: auto;

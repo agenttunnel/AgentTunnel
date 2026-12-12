@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
-import type { HistoryChange } from "../lib/history";
 import { Rpc, discover, rediscover, inDesktopShell, openExternal } from "../lib/rpc";
 import { applyRemotePrefs } from "../lib/prefs";
 import { loadTheme, paintTheme, onRemoteTheme } from "../lib/themes";
@@ -531,11 +530,6 @@ export default function Overlay() {
 
   /** onThread runs a command against the open thread, else the one last
    * highlighted in the list. */
-  /** Tells the main window about a reversible change, so its undo covers this one. */
-  const reportChange = (change: HistoryChange) => {
-    Promise.resolve(Events.Emit("at:overlay-change", change)).catch(() => undefined);
-  };
-
   const onThread = (fn: (rpc: Rpc, id: string, title: string) => Promise<void>) => {
     const id = openIdRef.current ?? lastThreadRef.current;
     if (!id) {
@@ -549,17 +543,9 @@ export default function Overlay() {
   const toggleFlag = (field: "autoMode" | "peerMailbox" | "ralph") =>
     onThread(async (rpc, id) => {
       const d = await rpc.call<{ autoMode?: boolean; peerMailbox?: boolean; ralph?: boolean }>("thread.get", { threadId: id });
-      const before = !!d[field];
-      const enabled = !before;
+      const enabled = !d[field];
       const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
       await rpc.call(method, { threadId: id, enabled });
-      const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
-      reportChange({
-        label: `${name} ${enabled ? "on" : "off"}`,
-        threadId: id,
-        undo: { method, params: { threadId: id, enabled: before } },
-        redo: { method, params: { threadId: id, enabled } },
-      });
       const title = { autoMode: "Auto mode", peerMailbox: "Peer messages", ralph: "Ralph loop" }[field];
       setNotice(`${title} ${enabled ? "on" : "off"}.`);
     });
@@ -599,28 +585,14 @@ export default function Overlay() {
     },
     start: (mode, prompt) => openLaunch(preferredProject(threads, projects) ?? null, mode, prompt),
     rename: (title) =>
-      onThread(async (rpc, id, before) => {
+      onThread(async (rpc, id) => {
         await rpc.call("thread.rename", { threadId: id, title });
-        if (before !== title) {
-          reportChange({
-            label: "rename",
-            threadId: id,
-            undo: { method: "thread.rename", params: { threadId: id, title: before } },
-            redo: { method: "thread.rename", params: { threadId: id, title } },
-          });
-        }
         await loadList();
         setNotice(`Renamed to “${title}”.`);
       }),
     archive: () =>
       onThread(async (rpc, id, title) => {
         await rpc.call("thread.setArchived", { threadId: id, enabled: true });
-        reportChange({
-          label: "archive",
-          threadId: id,
-          undo: { method: "thread.setArchived", params: { threadId: id, enabled: false } },
-          redo: { method: "thread.setArchived", params: { threadId: id, enabled: true } },
-        });
         if (openIdRef.current === id) back();
         await loadList();
         setNotice(`Archived “${title}”.`);

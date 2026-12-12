@@ -14,3 +14,13 @@ type WorktreeRef struct {
 	// directory but never owns it, so it is never removed with the borrower.
 	Inherited bool `json:"inherited,omitempty"`
 }
+
+// Checkout is an extra checkout a thread works in beside its own worktree. A
+// multi-request review carries one per request after the first, which is the
+// thread's own worktree. URL is the request the checkout holds and Title its
+// name; the thread owns the worktree and removes it with the thread.
+type Checkout struct {
+	URL      string      `json:"url"`
+	Title    string      `json:"title,omitempty"`
+	Worktree WorktreeRef `json:"worktree"`
+}

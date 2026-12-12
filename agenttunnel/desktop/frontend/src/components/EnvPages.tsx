@@ -66,6 +66,19 @@ export const ENV_PAGES: { page: HomePage; label: string; title: string; icon: Re
     ),
   },
   {
+    page: "pulls",
+    label: "Pull requests",
+    title: "Every project's pull and merge requests",
+    icon: (
+      <>
+        <circle cx="6" cy="6" r="2.5" />
+        <circle cx="6" cy="18" r="2.5" />
+        <circle cx="18" cy="18" r="2.5" />
+        <path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3m2.5-2.5L12 6l2.5 2.5" />
+      </>
+    ),
+  },
+  {
     page: "deliverables",
     label: "Deliverables",
     title: "Each thread's turn output as markdown, with a link back to the thread",

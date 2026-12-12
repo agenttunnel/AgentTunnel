@@ -10,7 +10,8 @@ import { WORKTREE_SCAN_KEY } from "./appConstants";
 export const ASIDE_PINNED: AsideTabId[] = ["agents", "usage"];
 
 export function loadThreadView(): ThreadView {
-  if (getPref("at.threadView") === "board") return "board";
+  const saved = getPref("at.threadView");
+  if (saved === "board" || saved === "prs") return saved;
   return "list";
 }
 

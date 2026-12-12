@@ -9,7 +9,7 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { Events, Window } from "@wailsio/runtime";
+import { Window } from "@wailsio/runtime";
 import {
   discover,
   emitLauncherBind,
@@ -31,8 +31,8 @@ import {
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
-import { ThreadWizard } from "./components/ThreadWizard";
+import { ThreadSetup, firstHarness, runMode, setupSummary } from "./components/ThreadSetup";
+import { ThreadWizard, loadLastSolo } from "./components/ThreadWizard";
 import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -73,6 +73,7 @@ import { useWaitingRunCount } from "./components/WorkflowRunView";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
+import { PullRequestsPage } from "./components/PullRequestsPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -97,8 +98,7 @@ import { SidebarFooter } from "./components/SidebarFooter";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
-import { Breadcrumb, HistoryButtons, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
-import { useHistory, type HistoryChange } from "./lib/history";
+import { Breadcrumb, PaletteButton, StatusPopover, type Crumb } from "./components/NavChrome";
 import { useDocReader } from "./state/useDocReader";
 import { useBoardIssues } from "./state/useBoardIssues";
 import { useWorktrees } from "./state/useWorktrees";
@@ -109,6 +109,7 @@ import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import { soloHue } from "./lib/soloIdentity";
+import { requestNumber } from "./lib/reviewBatch";
 import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
@@ -1073,57 +1074,6 @@ export default function App() {
   // latest closure.
   scheduleBoardReloadRef.current = scheduleBoardReload;
 
-  /** Undo and redo for reversible changes. A step refreshes what it touched. */
-  const history = useHistory({
-    onError: (message) => setError(message),
-    onApplied: () => {
-      reloadThreads().catch(() => undefined);
-      if (activeIdRef.current) refresh(activeIdRef.current).catch(() => undefined);
-      // A harness switch can be undone from anywhere, so the sheet's list may be stale.
-      loadHarnesses().catch(() => undefined);
-    },
-  });
-  /** RPC for a history step. Reads the live connection, so a step after a
-   * reconnect talks to the new one. */
-  const callDaemon = (method: string, params: unknown): Promise<void> => {
-    const rpc = rpcRef.current;
-    if (!rpc) return Promise.reject(new Error("Not connected to the daemon"));
-    return rpc.call(method, params).then(() => undefined);
-  };
-  /** Adds a change made in the Overlay palette, a separate window, to this history. */
-  const recordChange = useLatestCallback((change: HistoryChange) => {
-    history.record({
-      label: change.label,
-      threadIds: [change.threadId],
-      undo: () => callDaemon(change.undo.method, change.undo.params),
-      redo: () => callDaemon(change.redo.method, change.redo.params),
-    });
-  });
-  useEffect(() => Events.On("at:history-change", (event: { data?: HistoryChange }) => {
-    if (event.data) recordChange(event.data);
-  }), [recordChange]);
-  /** Records a change to one thread's setting: undo restores `before`, redo
-   * reapplies `after`, both through the same RPC. */
-  const recordSetting = (label: string, method: string, threadId: string, before: object, after: object) =>
-    history.record({
-      label,
-      threadIds: [threadId],
-      undo: () => callDaemon(method, { threadId, ...before }),
-      redo: () => callDaemon(method, { threadId, ...after }),
-    });
-
-  /** The last value this window wrote for each thread setting. A quick repeat click
-   * reads it before the rendered thread catches up, so undo returns to the value
-   * the daemon actually had. The rendered value is the fallback. */
-  const settled = useRef(new Map<string, unknown>());
-  const settledValue = <T,>(threadId: string, field: string, shown: T): T => {
-    const key = `${threadId}\u0000${field}`;
-    return settled.current.has(key) ? (settled.current.get(key) as T) : shown;
-  };
-  const settle = (threadId: string, field: string, value: unknown) => {
-    settled.current.set(`${threadId}\u0000${field}`, value);
-  };
-
   const beginRename = (t: ThreadSummary) => {
     setRenameTarget(t);
   };
@@ -1138,9 +1088,6 @@ export default function App() {
       return;
     }
     const renamed = renameTarget;
-    const from = renamed.title;
-    const renameTo = (name: string) => () => callDaemon("thread.rename", { threadId: renamed.id, title: name });
-    history.record({ label: "rename", threadIds: [renamed.id], undo: renameTo(from), redo: renameTo(title) });
     setRenameTarget(null);
     await reloadThreads();
     if (activeId === renamed.id) refresh(activeId).catch(() => undefined);
@@ -1152,35 +1099,16 @@ export default function App() {
   const cancelRename = useCallback(() => setRenameTarget(null), []);
 
   /** Archives or restores several threads in one go. A failure stops the batch
-   * and reports the first error; threads already changed stay changed and
-   * stay in the history, so undo reverts exactly what changed. */
+   * and reports the first error; threads already changed stay changed. */
   const setThreadsArchived = async (ids: string[], archived: boolean) => {
     const rpc = rpcRef.current;
     if (!rpc || ids.length === 0) return;
-    const wasArchived = new Map(ids.map((id) => [id, !!threads.find((t) => t.id === id)?.archived]));
-    const changed: string[] = [];
     try {
       for (const threadId of ids) {
         await rpc.call("thread.setArchived", { threadId, enabled: archived });
-        changed.push(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    }
-    if (changed.length > 0) {
-      const n = changed.length === 1 ? "thread" : `${changed.length} threads`;
-      history.record({
-        label: `${archived ? "archive" : "restore"} ${n}`,
-        threadIds: changed,
-        undo: async () => {
-          for (const threadId of changed) {
-            await callDaemon("thread.setArchived", { threadId, enabled: wasArchived.get(threadId) ?? false });
-          }
-        },
-        redo: async () => {
-          for (const threadId of changed) await callDaemon("thread.setArchived", { threadId, enabled: archived });
-        },
-      });
     }
     await reloadThreads();
   };
@@ -1194,7 +1122,6 @@ export default function App() {
       for (const threadId of ids) {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1216,7 +1143,6 @@ export default function App() {
       return;
     }
     const deleted = deleteTarget;
-    history.forget(deleted.id);
     setDeleteTarget(null);
     await reloadThreads();
     // Deleting the open thread closes back to the thread list.
@@ -1252,7 +1178,6 @@ export default function App() {
       try {
         await rpc.call("thread.delete", { threadId });
         deleted.push(threadId);
-        history.forget(threadId);
       } catch (e) {
         failures++;
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
@@ -1295,7 +1220,8 @@ export default function App() {
     };
   }, [infoTarget]);
 
-  const refreshModels = useCallback(async (harness: string) => {
+  /** Re-runs a harness's model discovery; resolves to why it failed, if it did. */
+  const discoverModels = useCallback(async (harness: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !harness) return;
     try {
@@ -1307,11 +1233,22 @@ export default function App() {
         ...prev,
         models: { ...(prev.models ?? {}), [res.harness]: res.models ?? [] },
       }));
-      setModelsNotice(res.error ? `Could not discover ${res.harness} models: ${res.error}` : null);
+      const failed = res.error ? `Could not discover ${res.harness} models: ${res.error}` : null;
+      setModelsNotice(failed);
+      return failed;
     } catch (e) {
-      setModelsNotice(e instanceof Error ? e.message : String(e));
+      const failed = e instanceof Error ? e.message : String(e);
+      setModelsNotice(failed);
+      return failed;
     }
   }, []);
+
+  const refreshModels = useCallback(
+    async (harness: string) => {
+      await discoverModels(harness);
+    },
+    [discoverModels],
+  );
 
   const addModel = useCallback(async (harness: string, model: string) => {
     const rpc = rpcRef.current;
@@ -1977,15 +1914,12 @@ export default function App() {
   // Description saves still in flight, by thread: a start waits for them so the
   // first prompt is built from the saved text.
   const describePending = useRef(new Map<string, Promise<unknown>>());
-  // The last description the daemon holds for each draft, so a save can record what it replaced.
-  const draftDescriptions = useRef(new Map<string, string>());
   const openDraftEditor = useCallback(
     async (id: string) => {
       const rpc = rpcRef.current;
       if (!rpc) return;
       try {
         const st = await rpc.call<{ description?: string }>("thread.get", { threadId: id });
-        draftDescriptions.current.set(id, st.description ?? "");
         setDraftEdit({ id, description: st.description ?? "" });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e), null);
@@ -2028,18 +1962,6 @@ export default function App() {
     if (!rpc) return;
     const saved = rpc
       .call("thread.describe", { threadId: id, description })
-      .then(() => {
-        const prev = draftDescriptions.current.get(id) ?? "";
-        draftDescriptions.current.set(id, description);
-        if (prev !== description) {
-          history.record({
-            label: "description",
-            threadIds: [id],
-            undo: () => callDaemon("thread.describe", { threadId: id, description: prev }),
-            redo: () => callDaemon("thread.describe", { threadId: id, description }),
-          });
-        }
-      })
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
     describePending.current.set(id, saved);
     saved.finally(() => {
@@ -2049,20 +1971,9 @@ export default function App() {
   const renameDraft = (id: string, title: string) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const from = threads.find((t) => t.id === id)?.title;
     rpc
       .call("thread.rename", { threadId: id, title })
-      .then(() => {
-        if (from && from !== title) {
-          history.record({
-            label: "rename",
-            threadIds: [id],
-            undo: () => callDaemon("thread.rename", { threadId: id, title: from }),
-            redo: () => callDaemon("thread.rename", { threadId: id, title }),
-          });
-        }
-        return reloadBoardThreads();
-      })
+      .then(() => reloadBoardThreads())
       .catch((e) => setError(e instanceof Error ? e.message : String(e), null));
   };
   const newDraft = async () => {
@@ -2249,18 +2160,45 @@ export default function App() {
     rpcRef.current?.call<ThreadSummary[]>("thread.list").then(setThreads).catch(() => undefined);
   });
 
-  /** Points a review thread at one or more pull or merge request links: the
-   * daemon fetches each head into a worktree of its own. A batch starts its
-   * sibling reviews on the opener; this thread's own opener is sent by the
-   * wizard. Throws the daemon's reason on failure. */
+  /** Points a review thread at one or more pull or merge request links, all on
+   * this thread: the first is the reviewed PR and the rest are checkouts beside
+   * it. The daemon fetches each head into a worktree of its own. The wizard
+   * sends the opener once these are open. Throws the daemon's reason on failure. */
   const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
-    else await rpc.call("review.openMany", { threadId: activeId, urls, prompt: INTERVIEW_OPENER });
+    else await rpc.call("review.openMany", { threadId: activeId, urls });
     refresh(activeId).catch(() => undefined);
     refreshThreadList();
   };
+
+  /** Opens a pull or merge request in a new review thread of its project: the
+   * daemon checks its head out in a worktree, and the thread's setup is left
+   * for the user to start. Throws the daemon's reason on failure. */
+  const reviewRequest = useLatestCallback(async (pid: string, url: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected");
+    const last = loadLastSolo();
+    const runtime =
+      last && harnessOptionsFor("").some((o) => o.value === last.harness)
+        ? last
+        : { harness: firstHarness("", settings, harnessOptionsFor) };
+    if (!runtime.harness) throw new Error("No provider CLI is available to review with.");
+    const { threadId } = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
+    try {
+      await rpc.call("thread.setSolo", { threadId, ...runtime });
+      await rpc.call("thread.setInterview", { threadId, enabled: true });
+      await rpc.call("review.open", { threadId, url });
+    } catch (e) {
+      // A link that cannot be opened leaves no half-made thread behind.
+      await rpc.call("thread.delete", { threadId, removeWorktree: true }).catch(() => undefined);
+      throw e;
+    }
+    setThreads(await rpc.call<ThreadSummary[]>("thread.list"));
+    if (pid === projectId) selectThread(threadId);
+    else openWorktreeThread(pid, threadId);
+  });
 
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
@@ -2480,19 +2418,7 @@ export default function App() {
     if (!rpc || !activeId) return;
     const threadId = activeId;
     const method = { autoMode: "thread.setAutoMode", peerMailbox: "thread.setPeerMailbox", ralph: "thread.setRalph" }[field];
-    // Callers flip the current value, so the previous one is its negation.
-    const before = settledValue(threadId, field, !value);
     await rpc.call(method, { threadId, enabled: value });
-    settle(threadId, field, value);
-    const name = { autoMode: "auto mode", peerMailbox: "peer messages", ralph: "ralph loop" }[field];
-    if (before !== value) {
-      history.record({
-        label: `${name} ${value ? "on" : "off"}`,
-        threadIds: [threadId],
-        undo: () => callDaemon(method, { threadId, enabled: before }),
-        redo: () => callDaemon(method, { threadId, enabled: value }),
-      });
-    }
     refresh(activeId).catch(() => undefined);
   };
 
@@ -2501,13 +2427,8 @@ export default function App() {
   const setAutoApprovedModels = async (models: Record<string, string[]>) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.autoApprovedModels ?? {}) : null;
-    const before = settledValue<Record<string, string[]> | null>(threadId, "autoApprovedModels", shown);
     try {
-      await rpc.call("thread.setAutoApprovedModels", { threadId, models });
-      settle(threadId, "autoApprovedModels", models);
-      if (before) recordSetting("auto-approved models", "thread.setAutoApprovedModels", threadId, { models: before }, { models });
+      await rpc.call("thread.setAutoApprovedModels", { threadId: activeId, models });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2518,13 +2439,8 @@ export default function App() {
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? (thread.statusPeriodSeconds ?? 0) : null;
-    const before = settledValue<number | null>(threadId, "statusPeriod", shown);
     try {
-      await rpc.call("thread.setStatusPeriod", { threadId, seconds });
-      settle(threadId, "statusPeriod", seconds);
-      if (before !== null) recordSetting("status period", "thread.setStatusPeriod", threadId, { seconds: before }, { seconds });
+      await rpc.call("thread.setStatusPeriod", { threadId: activeId, seconds });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2537,44 +2453,25 @@ export default function App() {
   const scheduleThread = useCallback(async (dependsOn: string[], prompt: string) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    await rpc.call("thread.schedule", { threadId, dependsOn, prompt });
-    history.record({
-      label: "schedule",
-      threadIds: [threadId],
-      undo: () => callDaemon("thread.unschedule", { threadId }),
-      redo: () => callDaemon("thread.schedule", { threadId, dependsOn, prompt }),
-    });
+    await rpc.call("thread.schedule", { threadId: activeId, dependsOn, prompt });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, history.record]);
+  }, [activeId, refresh]);
 
   /** Cancels the active thread's schedule, back to a plain thread. */
   const unscheduleThread = useCallback(async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const waiting = threads.find((t) => t.id === threadId)?.waiting;
-    await rpc.call("thread.unschedule", { threadId });
-    if (waiting) {
-      history.record({
-        label: "cancel schedule",
-        threadIds: [threadId],
-        undo: () => callDaemon("thread.schedule", { threadId, dependsOn: waiting.dependsOn, prompt: waiting.prompt }),
-        redo: () => callDaemon("thread.unschedule", { threadId }),
-      });
-    }
+    await rpc.call("thread.unschedule", { threadId: activeId });
     refresh(activeId).catch(() => undefined);
-  }, [activeId, refresh, threads, history.record]);
+  }, [activeId, refresh]);
 
   /** Grows the lead team by one from the next turn on. */
   const addLead = async (count: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || addingLead) return;
     setAddingLead(true);
-    const before = thread?.id === activeId ? Math.max(thread.leads ?? 1, 1) : null;
     try {
       await rpc.call("thread.setLeads", { threadId: activeId, count });
-      if (before !== null) recordSetting("lead count", "thread.setLeads", activeId, { count: before }, { count });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2592,12 +2489,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.leadRuntimes?.[index]) : null;
     try {
       await rpc.call("thread.setLeadRuntime", { threadId: activeId, index, ...runtime(rt) });
-      if (before) {
-        recordSetting("lead runtime", "thread.setLeadRuntime", activeId, { index, ...before }, { index, ...runtime(rt) });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2614,10 +2507,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.soloRuntime) : null;
     try {
       await rpc.call("thread.setSolo", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "solo mode" : "solo mode off", "thread.setSolo", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2635,10 +2526,8 @@ export default function App() {
       model: r?.model ?? "",
       variant: r?.variant ?? "",
     });
-    const before = thread?.id === activeId ? runtime(thread.designRuntime) : null;
     try {
       await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
-      if (before) recordSetting(rt ? "design mode" : "design mode off", "thread.setDesign", activeId, before, runtime(rt));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2651,21 +2540,9 @@ export default function App() {
   const setInterview = async (enabled: boolean, agents?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    const threadId = activeId;
-    const shown = thread?.id === threadId ? !!thread.interview : null;
-    const before = settledValue<boolean | null>(threadId, "interview", shown);
     try {
-      const args = { threadId, enabled, ...(agents === undefined ? {} : { agents }) };
+      const args = { threadId: activeId, enabled, ...(agents === undefined ? {} : { agents }) };
       await rpc.call("thread.setInterview", args);
-      settle(threadId, "interview", enabled);
-      if (before !== null && before !== enabled) {
-        history.record({
-          label: enabled ? "interview on" : "interview off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setInterview", { threadId, enabled: before }),
-          redo: () => callDaemon("thread.setInterview", args),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2682,19 +2559,8 @@ export default function App() {
       threadId,
       runtimes: (list ?? []).map((rt) => ({ harness: rt.harness ?? "", model: rt.model ?? "", variant: rt.variant ?? "" })),
     });
-    const shown = thread?.id === threadId ? (thread.planRuntimes ?? []) : null;
-    const before = settledValue<LeadRuntimeView[] | null>(threadId, "planRuntimes", shown);
     try {
       await rpc.call("thread.setPlan", planParams(rts));
-      settle(threadId, "planRuntimes", rts ?? []);
-      if (before !== null) {
-        history.record({
-          label: rts ? "plan mode" : "plan mode off",
-          threadIds: [threadId],
-          undo: () => callDaemon("thread.setPlan", planParams(before)),
-          redo: () => callDaemon("thread.setPlan", planParams(rts)),
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2769,6 +2635,9 @@ export default function App() {
   const addComment = async () => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId || !draft || !draft.body.trim()) return;
+    // The diff is the thread's own checkout, the review's first request. Naming
+    // it keeps the comment on that PR when the review covers several.
+    const pr = thread?.checkouts?.length && thread.reviewUrl ? requestNumber(thread.reviewUrl) : 0;
     await rpc.call("review.comment", {
       threadId: activeId,
       file: draft.file,
@@ -2776,6 +2645,7 @@ export default function App() {
       endLine: draft.endLine,
       side: draft.side,
       body: draft.body,
+      pr,
     });
     setDraft(null);
     refresh(activeId).catch(() => undefined);
@@ -3071,22 +2941,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeId, panes.split]);
-  // Cmd/Ctrl+Z steps back through reversible changes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) forward.
-  // Text fields keep their own undo, so the keystroke is ignored while typing.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
-      const key = e.key.toLowerCase();
-      // Ctrl+Y is redo off macOS, as in VS Code.
-      const redo = key === "y" ? e.ctrlKey && !e.metaKey && !e.shiftKey : key === "z" && e.shiftKey;
-      if ((key !== "z" && !redo) || isTyping(e.target)) return;
-      e.preventDefault();
-      if (redo) history.redo();
-      else history.undo();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [history.undo, history.redo]);
   // Dictated text lands after whatever is already typed.
   // Functional update: one onresult can carry several final phrases, and each
   // must build on the previous one rather than the render-time draft.
@@ -3127,32 +2981,37 @@ export default function App() {
           ? "plan"
           : "team"
       : "";
-  const composerModel = (thread?.id === activeId && thread?.soloRuntime?.model) || "";
-  const composerHarnessOptions = useMemo(
-    () => harnessOptionsFor(composerHarness),
-    [harnessOptionsFor, composerHarness],
-  );
-  // The model belongs to the old harness, so a switch starts on the default.
-  // A thread with turns forks onto the new harness: thread.switchHarness copies
-  // its turns, logs and worktree files into a new thread, which is selected.
-  // The source stays as it was. One with no turns just changes harness.
-  const composerSwitchHarness = useLatestCallback(async (harness: string) => {
-    if (harness === composerHarness) return;
+  const composerSolo = composerHarness ? thread?.soloRuntime : undefined;
+  const composerForks = thread?.id === activeId && !!thread?.messages?.length;
+  // A thread with no turns just changes runtime, and so does another model or
+  // reasoning level on the same harness. A thread with turns moving to another
+  // harness forks: thread.switchHarness copies its turns, logs and worktree
+  // files into a new thread, which is selected. The source stays as it was.
+  const composerPickModel = useLatestCallback(async (harness: string, model: string, variant: string) => {
     const rpc = rpcRef.current;
     const id = activeIdRef.current;
     if (!rpc || !id) return;
-    if (!thread?.messages?.length) {
-      void setSolo({ harness });
+    const same = harness === composerHarness;
+    if (same && model === (composerSolo?.model ?? "") && variant === (composerSolo?.variant ?? "")) return;
+    if (same || !composerForks) {
+      void setSolo({ harness, model, variant });
       return;
     }
     try {
-      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", { threadId: id, harness });
+      const { threadId } = await rpc.call<{ threadId: string }>("thread.switchHarness", {
+        threadId: id,
+        harness,
+        model,
+        variant,
+      });
       if (projectId) lastThreadByProject.current[projectId] = threadId;
       setActiveId(threadId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e), id);
     }
   });
+  const composerRefreshModels = useLatestCallback((harness: string) => discoverModels(harness));
+  const composerAddModel = useLatestCallback((harness: string, model: string) => addModel(harness, model));
   const composerSend = useLatestCallback(() => {
     send();
   });
@@ -3240,45 +3099,26 @@ export default function App() {
     );
   }, []);
 
-  /** Saves a role's runtime. `prev` is the row before the edit, so the change
-   * can be undone. */
-  const persistRole = useCallback(async (row: RoleConfigView, prev?: RoleConfigView) => {
+  /** Saves a role's runtime. */
+  const persistRole = useCallback(async (row: RoleConfigView) => {
     const rpc = rpcRef.current;
     if (!rpc) return;
-    const save = async (r: RoleConfigView) => {
-      const s = await rpc.call<SettingsView>("settings.set", {
-        role: { id: r.id, harness: r.harness, model: r.model, variant: r.variant },
-      });
-      setSettings(s);
-      flashSaved();
-    };
-    await save(row);
-    if (prev) {
-      history.record({ label: "role runtime", undo: () => save(prev), redo: () => save(row) });
-    }
-  }, [history.record]);
+    const s = await rpc.call<SettingsView>("settings.set", {
+      role: { id: row.id, harness: row.harness, model: row.model, variant: row.variant },
+    });
+    setSettings(s);
+    flashSaved();
+  }, []);
 
-  /** Writes a settings patch and records it. `undo` holds the same fields as they
-   * were before the write, so the entry reverses exactly this change. A write that
-   * changes nothing is not recorded. */
-  const saveSettings = useCallback(
-    async (label: string, patch: object, undo: object): Promise<SettingsView> => {
-      const apply = async (p: object): Promise<SettingsView> => {
-        const rpc = rpcRef.current;
-        if (!rpc) throw new Error("Not connected to the daemon");
-        const s = await rpc.call<SettingsView>("settings.set", p);
-        setSettings(s);
-        flashSaved();
-        return s;
-      };
-      const s = await apply(patch);
-      if (JSON.stringify(undo) !== JSON.stringify(patch)) {
-        history.record({ label, undo: () => apply(undo).then(() => undefined), redo: () => apply(patch).then(() => undefined) });
-      }
-      return s;
-    },
-    [history.record],
-  );
+  /** Writes a settings patch. */
+  const saveSettings = useCallback(async (patch: object): Promise<SettingsView> => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected to the daemon");
+    const s = await rpc.call<SettingsView>("settings.set", patch);
+    setSettings(s);
+    flashSaved();
+    return s;
+  }, []);
 
   // Required roles cannot be disabled; the daemon refuses them too.
   const toggleRoleEnabled = async (row: RoleConfigView, enabled: boolean) => {
@@ -3286,19 +3126,11 @@ export default function App() {
     if (!rpc || row.required) return;
     updateRole(row.id, { enabled });
     try {
-      const setEnabled = async (value: boolean) => {
-        const s = await rpc.call<SettingsView>("settings.set", {
-          roleEnabled: { id: row.id, enabled: value },
-        });
-        setSettings(s);
-        flashSaved();
-      };
-      await setEnabled(enabled);
-      history.record({
-        label: `role ${enabled ? "on" : "off"}`,
-        undo: () => setEnabled(!enabled),
-        redo: () => setEnabled(enabled),
+      const s = await rpc.call<SettingsView>("settings.set", {
+        roleEnabled: { id: row.id, enabled },
       });
+      setSettings(s);
+      flashSaved();
     } catch {
       // Reload so the switch shows what the daemon actually holds.
       loadSettings().catch(() => undefined);
@@ -3342,16 +3174,6 @@ export default function App() {
           Agent<b>Tunnel</b>
         </span>
       </div>
-      {minimal.shows("titleTools") && (
-      <HistoryButtons
-        canUndo={history.canUndo}
-        canRedo={history.canRedo}
-        undoLabel={history.undoLabel}
-        redoLabel={history.redoLabel}
-        onUndo={history.undo}
-        onRedo={history.redo}
-      />
-      )}
       <Breadcrumb crumbs={crumbs} status={crumbStatus} />
       {minimal.shows("titleTools") && (
         <>
@@ -4028,7 +3850,7 @@ export default function App() {
               </p>
             </div>
           </div>
-          <InheritedPage rpc={rpcRef.current} record={history.record} />
+          <InheritedPage rpc={rpcRef.current} />
         </div>
         {overlays}
       </div>
@@ -4052,6 +3874,26 @@ export default function App() {
             </div>
           </div>
           <DeliverablesPage rpc={rpcRef.current} threads={threads} onOpenThread={openWorktreeThread} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  if (!projectId && homePage === "pulls") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body prs-screen">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Pull requests</h2>
+              <p className="screen-sub">Pull and merge requests from every project's origin</p>
+            </div>
+          </div>
+          <PullRequestsPage rpc={rpcRef.current} projects={projects} onReview={reviewRequest} />
         </div>
         {overlays}
       </div>
@@ -4220,7 +4062,7 @@ export default function App() {
         {linkBanner}
         {titlebar}
         {projectTabs}
-        <div className="screen-body">
+        <div className={`screen-body${threadView === "prs" ? " prs-screen" : ""}`}>
           <div className="screen-head">
             <button className="back" onClick={showProjects}>
               ← Projects
@@ -4230,8 +4072,8 @@ export default function App() {
               {selectedProject?.path && <p className="screen-sub">{selectedProject.path}</p>}
             </div>
             <div className="screen-actions">
-              <ThreadSearch />
-              <div className="view-toggle" role="group" aria-label="Thread layout">
+              {threadView !== "prs" && <ThreadSearch />}
+              <div className="view-toggle" role="group" aria-label="Project view">
                 <button
                   className={threadView === "list" ? "primary" : undefined}
                   aria-pressed={threadView === "list"}
@@ -4246,50 +4088,69 @@ export default function App() {
                 >
                   Board
                 </button>
+                <button
+                  className={threadView === "prs" ? "primary" : undefined}
+                  aria-pressed={threadView === "prs"}
+                  onClick={() => setThreadView("prs")}
+                >
+                  Pull requests
+                </button>
               </div>
               {threadView === "board" && <button onClick={newDraft}>New draft</button>}
               {threadView === "board" && <button onClick={newThread}>New thread</button>}
-              <button
-                className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
-                onClick={() => setCleanupConfirm(true)}
-                disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
-                title="Clean up all threads in this project"
-                aria-label="Clean up all threads"
-              >
-                <svg
-                  className="cleanup-icon"
-                  viewBox="0 0 16 16"
-                  width="14"
-                  height="14"
-                  aria-hidden="true"
-                  focusable="false"
+              {threadView !== "prs" && (
+                <button
+                  className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
+                  onClick={() => setCleanupConfirm(true)}
+                  disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
+                  title="Clean up all threads in this project"
+                  aria-label="Clean up all threads"
                 >
-                  <path
-                    d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
-                    fill="currentColor"
-                  />
-                </svg>
-                <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
-              </button>
+                  <svg
+                    className="cleanup-icon"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path
+                      d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
+                </button>
+              )}
             </div>
           </div>
-          <ProjectThreads
-            threads={threads}
-            projectId={projectId}
-            view={threadView}
-            states={threadStates}
-            issues={boardIssueList}
-            issuesLoading={issuesLoading}
-            onNew={newThreadStable}
-            onSelect={selectThreadStable}
-            onMenu={openThreadMenuStable}
-            onOpen={openBoardThread}
-            onStartDraft={startDraftStable}
-            onDropIssue={dropIssueStable}
-            onRefreshIssues={loadIssues}
-            onArchive={archiveThreadsStable}
-            onDelete={deleteThreadsStable}
-          />
+          {threadView === "prs" ? (
+            <PullRequestsPage
+              key={projectId}
+              rpc={rpcRef.current}
+              projects={projects}
+              projectId={projectId}
+              onReview={reviewRequest}
+            />
+          ) : (
+            <ProjectThreads
+              threads={threads}
+              projectId={projectId}
+              view={threadView}
+              states={threadStates}
+              issues={boardIssueList}
+              issuesLoading={issuesLoading}
+              onNew={newThreadStable}
+              onSelect={selectThreadStable}
+              onMenu={openThreadMenuStable}
+              onOpen={openBoardThread}
+              onStartDraft={startDraftStable}
+              onDropIssue={dropIssueStable}
+              onRefreshIssues={loadIssues}
+              onArchive={archiveThreadsStable}
+              onDelete={deleteThreadsStable}
+            />
+          )}
           {threadOverlays}
           {overlays}
         </div>
@@ -4971,9 +4832,14 @@ export default function App() {
               onToggleModels={composerToggleModels}
               soloHarness={composerHarness}
               teamLabel={composerTeamLabel}
-              soloModel={composerModel}
-              harnessOptions={composerHarnessOptions}
-              onSwitchHarness={composerSwitchHarness}
+              soloModel={composerSolo?.model ?? ""}
+              soloVariant={composerSolo?.variant ?? ""}
+              harnesses={enabledHarnesses}
+              models={harnesses.models}
+              forks={composerForks}
+              onPickModel={composerPickModel}
+              onRefreshModels={composerRefreshModels}
+              onAddModel={composerAddModel}
               onSend={composerSend}
               onError={composerError}
               slashCommands={composerSlashCommands}
@@ -5001,7 +4867,6 @@ export default function App() {
               rpcRef={rpcRef}
               activeId={activeId}
               busy={busy}
-              record={history.record}
               shared={thread?.shared}
               sharedOrder={thread?.sharedOrder}
               sharedAuthors={thread?.sharedAuthors}
@@ -5352,7 +5217,7 @@ export default function App() {
               )}
             </>
           ) : asideActive === "inherited" ? (
-            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} record={history.record} />
+            <InheritedPanel rpcRef={rpcRef} activeId={activeId} onError={setError} />
           ) : asideActive === "stats" ? (
             <div className="section stats-section">
               <HarnessStatsView

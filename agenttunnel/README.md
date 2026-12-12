@@ -338,8 +338,9 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   request link into a worktree, `review.branch` diffs the branch against its
   base, `review.fix` hands an issue to a subthread or a new thread cut from the
   reviewed branch), and `review.publish` posts one finding as a comment on the
-  request, inline when the forge accepts the line. `review.openMany` opens up to 8 requests as one review
-  thread each, linked by `reviewBatch`; `thread.setInterview` takes `agents`
+  request, inline when the forge accepts the line. `review.openMany` opens up to 8 requests on one review
+  thread, which reads them together: the first is its worktree, the rest its
+  `checkouts`, and `review.branch` takes an `index` to diff each. `thread.setInterview` takes `agents`
   (1–4) for reviewers that read the change in parallel before the solo reviewer
   merges their notes. **Questions**: `question.answer`, `question.dismiss`.
 - **Pipeline**: `pipeline.advance`, `pipeline.return`, `plan.save`.
@@ -407,6 +408,7 @@ live here.
 
 ## Next
 
-- A SQLite-backed event store in place of the JSONL log, for larger histories and
-  indexed queries.
+- A SQLite-backed event store in place of the JSONL log, for indexed queries
+  across threads — fold-point snapshots already keep a large thread's replay
+  bounded by one fold window.
 - A checkpoints and rewind UI (the RPCs and storage exist; no client uses them yet).
