@@ -31,8 +31,8 @@ import {
 } from "./lib/usage";
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { ThreadSetup, runMode, setupSummary } from "./components/ThreadSetup";
-import { ThreadWizard } from "./components/ThreadWizard";
+import { ThreadSetup, firstHarness, runMode, setupSummary } from "./components/ThreadSetup";
+import { ThreadWizard, loadLastSolo } from "./components/ThreadWizard";
 import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -73,6 +73,7 @@ import { useWaitingRunCount } from "./components/WorkflowRunView";
 import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
+import { PullRequestsPage } from "./components/PullRequestsPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -2172,6 +2173,33 @@ export default function App() {
     refreshThreadList();
   };
 
+  /** Opens a pull or merge request in a new review thread of its project: the
+   * daemon checks its head out in a worktree, and the thread's setup is left
+   * for the user to start. Throws the daemon's reason on failure. */
+  const reviewRequest = useLatestCallback(async (pid: string, url: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc) throw new Error("Not connected");
+    const last = loadLastSolo();
+    const runtime =
+      last && harnessOptionsFor("").some((o) => o.value === last.harness)
+        ? last
+        : { harness: firstHarness("", settings, harnessOptionsFor) };
+    if (!runtime.harness) throw new Error("No provider CLI is available to review with.");
+    const { threadId } = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
+    try {
+      await rpc.call("thread.setSolo", { threadId, ...runtime });
+      await rpc.call("thread.setInterview", { threadId, enabled: true });
+      await rpc.call("review.open", { threadId, url });
+    } catch (e) {
+      // A link that cannot be opened leaves no half-made thread behind.
+      await rpc.call("thread.delete", { threadId, removeWorktree: true }).catch(() => undefined);
+      throw e;
+    }
+    setThreads(await rpc.call<ThreadSummary[]>("thread.list"));
+    if (pid === projectId) selectThread(threadId);
+    else openWorktreeThread(pid, threadId);
+  });
+
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
   const selectThreadStable = useLatestCallback((id: string) => selectThread(id));
@@ -3852,6 +3880,26 @@ export default function App() {
     );
   }
 
+  if (!projectId && homePage === "pulls") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        {projectTabs}
+        <div className="screen-body prs-screen">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Pull requests</h2>
+              <p className="screen-sub">Pull and merge requests from every project's origin</p>
+            </div>
+          </div>
+          <PullRequestsPage rpc={rpcRef.current} projects={projects} onReview={reviewRequest} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
   // Stats are their own page, not part of the projects grid.
   if (!projectId && homePage === "stats") {
     return (
@@ -4014,7 +4062,7 @@ export default function App() {
         {linkBanner}
         {titlebar}
         {projectTabs}
-        <div className="screen-body">
+        <div className={`screen-body${threadView === "prs" ? " prs-screen" : ""}`}>
           <div className="screen-head">
             <button className="back" onClick={showProjects}>
               ← Projects
@@ -4024,8 +4072,8 @@ export default function App() {
               {selectedProject?.path && <p className="screen-sub">{selectedProject.path}</p>}
             </div>
             <div className="screen-actions">
-              <ThreadSearch />
-              <div className="view-toggle" role="group" aria-label="Thread layout">
+              {threadView !== "prs" && <ThreadSearch />}
+              <div className="view-toggle" role="group" aria-label="Project view">
                 <button
                   className={threadView === "list" ? "primary" : undefined}
                   aria-pressed={threadView === "list"}
@@ -4040,50 +4088,69 @@ export default function App() {
                 >
                   Board
                 </button>
+                <button
+                  className={threadView === "prs" ? "primary" : undefined}
+                  aria-pressed={threadView === "prs"}
+                  onClick={() => setThreadView("prs")}
+                >
+                  Pull requests
+                </button>
               </div>
               {threadView === "board" && <button onClick={newDraft}>New draft</button>}
               {threadView === "board" && <button onClick={newThread}>New thread</button>}
-              <button
-                className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
-                onClick={() => setCleanupConfirm(true)}
-                disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
-                title="Clean up all threads in this project"
-                aria-label="Clean up all threads"
-              >
-                <svg
-                  className="cleanup-icon"
-                  viewBox="0 0 16 16"
-                  width="14"
-                  height="14"
-                  aria-hidden="true"
-                  focusable="false"
+              {threadView !== "prs" && (
+                <button
+                  className={`cleanup-threads-btn${cleaningThreads ? " is-cleaning" : ""}`}
+                  onClick={() => setCleanupConfirm(true)}
+                  disabled={cleaningThreads || !threads.some((t) => placeOf(t) === projectId)}
+                  title="Clean up all threads in this project"
+                  aria-label="Clean up all threads"
                 >
-                  <path
-                    d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
-                    fill="currentColor"
-                  />
-                </svg>
-                <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
-              </button>
+                  <svg
+                    className="cleanup-icon"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path
+                      d="M6.2 2.2 7.5 1l1.3 1.2-.4 1.1h3.1a.7.7 0 0 1 0 1.4h-.5l-.8 7.2a1.8 1.8 0 0 1-1.8 1.6H7.6a1.8 1.8 0 0 1-1.8-1.6L5 4.7h-.5a.7.7 0 0 1 0-1.4h3.1l-.4-1.1Zm.2 2.5.7 6.8c0 .2.2.4.5.4h.8c.3 0 .5-.2.5-.4l.7-6.8H6.4Zm-3.6.2.5 4.4a.7.7 0 1 1-1.4.2L1.4 5a.7.7 0 1 1 1.4-.1Zm10.8 0a.7.7 0 1 1 1.4.1l-.5 4.5a.7.7 0 1 1-1.4-.2l.5-4.4Z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  <span>{cleaningThreads ? "Cleaning…" : "Clean up"}</span>
+                </button>
+              )}
             </div>
           </div>
-          <ProjectThreads
-            threads={threads}
-            projectId={projectId}
-            view={threadView}
-            states={threadStates}
-            issues={boardIssueList}
-            issuesLoading={issuesLoading}
-            onNew={newThreadStable}
-            onSelect={selectThreadStable}
-            onMenu={openThreadMenuStable}
-            onOpen={openBoardThread}
-            onStartDraft={startDraftStable}
-            onDropIssue={dropIssueStable}
-            onRefreshIssues={loadIssues}
-            onArchive={archiveThreadsStable}
-            onDelete={deleteThreadsStable}
-          />
+          {threadView === "prs" ? (
+            <PullRequestsPage
+              key={projectId}
+              rpc={rpcRef.current}
+              projects={projects}
+              projectId={projectId}
+              onReview={reviewRequest}
+            />
+          ) : (
+            <ProjectThreads
+              threads={threads}
+              projectId={projectId}
+              view={threadView}
+              states={threadStates}
+              issues={boardIssueList}
+              issuesLoading={issuesLoading}
+              onNew={newThreadStable}
+              onSelect={selectThreadStable}
+              onMenu={openThreadMenuStable}
+              onOpen={openBoardThread}
+              onStartDraft={startDraftStable}
+              onDropIssue={dropIssueStable}
+              onRefreshIssues={loadIssues}
+              onArchive={archiveThreadsStable}
+              onDelete={deleteThreadsStable}
+            />
+          )}
           {threadOverlays}
           {overlays}
         </div>

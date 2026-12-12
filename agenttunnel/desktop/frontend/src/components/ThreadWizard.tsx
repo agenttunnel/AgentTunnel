@@ -42,7 +42,7 @@ export type ThreadWizardProps = ThreadSetupProps & {
 /** The mode the user last started a thread with: "team", or the solo runtime. */
 const LAST_MODE_KEY = "at.lastThreadMode";
 
-function loadLastSolo(): LeadRuntimeView | null {
+export function loadLastSolo(): LeadRuntimeView | null {
   try {
     const v = JSON.parse(getPref(LAST_MODE_KEY) ?? "null") as LeadRuntimeView | "team" | null;
     return v && typeof v === "object" && typeof v.harness === "string" && v.harness ? v : null;
