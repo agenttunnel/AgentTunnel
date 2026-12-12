@@ -16,6 +16,9 @@ type tuiFakeCaller struct {
 	mu      sync.Mutex
 	replies map[string]string
 	calls   []tuiFakeCall
+	// errs scripts a daemon-side refusal for a method, error injection for
+	// the paths that must read one.
+	errs map[string]error
 }
 
 type tuiFakeCall struct {
@@ -27,8 +30,12 @@ func (f *tuiFakeCaller) Call(_ context.Context, method string, params, out any) 
 	raw, _ := json.Marshal(params)
 	f.mu.Lock()
 	f.calls = append(f.calls, tuiFakeCall{method: method, params: string(raw)})
+	err := f.errs[method]
 	reply, ok := f.replies[method]
 	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return fmt.Errorf("no reply scripted for %s", method)
 	}
