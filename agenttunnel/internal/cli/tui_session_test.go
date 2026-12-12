@@ -634,3 +634,53 @@ func TestTUINotifyTextCannotBreakOutOfItsSequence(t *testing.T) {
 		t.Fatalf("notify text kept a control byte or a separator: %q", got)
 	}
 }
+
+// tuiEventOf wraps a thread event type as a frame Event for noteEvent tests.
+func tuiEventOf(t *testing.T, typ contracts.EventType, thread string) Event {
+	t.Helper()
+	params, err := json.Marshal(followedEvent{ThreadID: thread, Type: string(typ)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Event{Method: "thread.event", Params: params}
+}
+
+// The seq a scope view refetches on counts the graph-relevant frames — the
+// desktop's graphEvents fold — and nothing else: a busy thread's output
+// stream must not hammer a snapshot read.
+func TestTUIEventSeqCountsGraphEventsOnly(t *testing.T) {
+	m := newTuiModel(tuiTestClock())
+	m.noteEvent(tuiEventOf(t, contracts.EvtMailboxPosted, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtAgentOutput, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtAgentOutput, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtMessageSent, "th_1"))
+	m.noteEvent(tuiEventOf(t, contracts.EvtTaskDispatched, "th_2"))
+	m.noteEvent(Event{Method: "review.changed", Params: json.RawMessage(`{"threadId":"th_1"}`)})
+	if m.threadEventSeq["th_1"] != 2 || m.threadEventSeq["th_2"] != 1 {
+		t.Fatalf("threadEventSeq = %v, want th_1: 2 and th_2: 1", m.threadEventSeq)
+	}
+}
+
+// A review.changed push forces the review view to read the watched thread
+// again: the desktop's watch beat, only event-driven.
+func TestTUIReviewChangedForce(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewReview)
+	if !ok {
+		t.Fatal("the review view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	s := tuiServer("th_1", "idle")
+	s.results["review.diff"] = map[string]any{"files": []any{}, "empty": true}
+	s.results["thread.get"] = map[string]any{"exists": true, "reviewThreads": []any{}}
+	run := startTuiSession(t, s, "th_1", newFakeTuiTerm(100, 30), nil)
+	run.term.waitNextDraw(t, containsLine("backlog line"))
+
+	run.keys <- tuiKey{Kind: keyTab}
+	run.term.waitNextDraw(t, containsLine("Review · the tui job"))
+	before := tuiCallCount(s, "review.diff")
+	if before == 0 {
+		t.Fatal("the review view did not read the diff")
+	}
+	s.pushNotification(t, "review.changed", map[string]string{"threadId": "th_1"})
+	waitMoreCalls(t, s, "review.diff", before)
+}
