@@ -87,6 +87,9 @@ const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review
 export const NODE_W = 168;
 export const NODE_H = 64;
 
+/** The canvas zoom floor; fitView never zooms out past it. */
+export const ZOOM_MIN = 0.3;
+
 /** newNode makes a node of kind at (x, y) with a fresh id and a key that no
  * existing node of w uses. */
 export function newNode(w: Workflow, kind: NodeKind, x: number, y: number): WfNode {
@@ -239,6 +242,26 @@ export function arrowHead(b: { x: number; y: number }): string {
   const x = b.x;
   const y = b.y + NODE_H / 2;
   return `${x},${y} ${x - 9},${y - 5} ${x - 9},${y + 5}`;
+}
+
+/** fitView is the canvas pan and zoom that frames every node inside a width × height
+ * box: centred, with a margin, scaled down to fit but never up past 1:1. An empty
+ * or unsized box keeps the origin view. */
+export function fitView(
+  nodes: { x: number; y: number }[],
+  width: number,
+  height: number,
+): { x: number; y: number; k: number } {
+  const origin = { x: 40, y: 40, k: 1 };
+  if (nodes.length === 0 || width <= 0 || height <= 0) return origin;
+  const margin = 24;
+  const left = Math.min(...nodes.map((n) => n.x));
+  const top = Math.min(...nodes.map((n) => n.y));
+  const w = Math.max(...nodes.map((n) => n.x + NODE_W)) - left;
+  const h = Math.max(...nodes.map((n) => n.y + NODE_H)) - top;
+  const k = Math.min(1, (width - 2 * margin) / w, (height - 2 * margin) / h);
+  const scale = Math.max(ZOOM_MIN, k);
+  return { k: scale, x: (width - w * scale) / 2 - left * scale, y: (height - h * scale) / 2 - top * scale };
 }
 
 /** statusTint is the colour a node or run row takes for its status. Colours are

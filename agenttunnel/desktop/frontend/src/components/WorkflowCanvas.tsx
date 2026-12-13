@@ -1,13 +1,15 @@
-import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   NODE_H,
   NODE_W,
+  ZOOM_MIN,
   arrowHead,
   connect,
   connectionError,
   contextNode,
   DRAG_TYPE,
   edgePath,
+  fitView,
   newNode,
   parseDragged,
   statusTint,
@@ -37,7 +39,6 @@ type Drag =
   | { type: "node"; id: string; sx: number; sy: number; nx: number; ny: number; moved: boolean }
   | { type: "wire"; from: string; revise: boolean; x: number; y: number };
 
-const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 2.5;
 
 /**
@@ -79,6 +80,20 @@ export function WorkflowCanvas({
   const [liveNode, setLiveNode] = useState<{ id: string; x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const byId = new Map(workflow.nodes.map((n) => [n.id, n]));
+
+  // A run frames its graph in the box it sits in: on open and whenever that box
+  // resizes. Keyed on the layout, not the nodes, so a status update does not
+  // reset a pan or zoom the person has made.
+  const layout = workflow.nodes.map((n) => `${n.id}:${n.x}:${n.y}`).join("|");
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (!readOnly || !svg) return;
+    const frame = () => setView(fitView(workflow.nodes, svg.clientWidth, svg.clientHeight));
+    frame();
+    const ro = new ResizeObserver(frame);
+    ro.observe(svg);
+    return () => ro.disconnect();
+  }, [readOnly, layout]);
   // Keys a compare has chosen, so the winning candidate's node can be marked.
   const winners = useMemo(
     () => new Set(Object.values(runStatus ?? {}).map((s) => s.winner).filter((w): w is string => !!w)),
