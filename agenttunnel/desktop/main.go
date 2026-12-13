@@ -556,6 +556,7 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	if mode == overlayResident {
 		go quitOnEOF(os.Stdin, app.Quit)
 		go listenForPresses(conn, launcher)
+		installResidentReopen(app, conn)
 	}
 	return app
 }

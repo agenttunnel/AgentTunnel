@@ -6,7 +6,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"os/exec"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -104,6 +108,79 @@ func listenForPresses(conn shellConn, o *overlay) {
 func quitOnEOF(r io.Reader, quit func()) {
 	_, _ = io.Copy(io.Discard, r)
 	quit()
+}
+
+// mainWindowGate tracks the main-window process the resident launcher started,
+// so repeated reopens start one window, not one per click.
+type mainWindowGate struct {
+	mu  sync.Mutex
+	cmd *exec.Cmd
+}
+
+// open starts a main-window process through spawn unless one it started is
+// still running. The process ends when its window closes (an attached shell
+// quits with its window), which clears the gate.
+func (g *mainWindowGate) open(spawn func() (*exec.Cmd, error)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cmd != nil {
+		return
+	}
+	cmd, err := spawn()
+	if err != nil {
+		log.Printf("agenttunnel-desktop: launcher: open the app: %v", err)
+		return
+	}
+	g.cmd = cmd
+	go func() {
+		_ = cmd.Wait()
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.cmd == cmd {
+			g.cmd = nil
+		}
+	}()
+}
+
+// desktopWindow is the resident launcher's gate on the main window.
+var desktopWindow mainWindowGate
+
+// spawnDesktop starts this binary with no arguments: an attached app with a
+// main window, which finds the daemon atd runs and attaches to it.
+func spawnDesktop() (*exec.Cmd, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bin)
+	return cmd, cmd.Start()
+}
+
+// focusDaemon asks the daemon to focus its open windows. Every desktop shell
+// answers app.open, and a main window shows and raises itself.
+func focusDaemon(conn shellConn) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, conn.wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + conn.token}},
+	})
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	_, _ = rpcCall(ctx, ws, "app.open", map[string]string{})
+}
+
+// installResidentReopen answers a reopen (Dock, Finder, Spotlight) that reaches
+// the resident launcher. It has no main window, so Wails' default would show
+// its hidden launcher panel instead of the app. The reopen focuses any open
+// window and starts the app when none is open.
+func installResidentReopen(app *application.App, conn shellConn) {
+	app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+		e.Cancel()
+		go focusDaemon(conn)
+		desktopWindow.open(spawnDesktop)
+	})
 }
 
 // overlay is the launcher panel and its wiring.
