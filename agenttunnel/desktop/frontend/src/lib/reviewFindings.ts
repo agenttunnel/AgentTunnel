@@ -3,12 +3,16 @@
 // of the transcript so each can be handed to a thread. Nothing else about a
 // review is parsed: the prose around the fence is shown as written.
 
+import { requestLabel, requestNumber } from "./reviewBatch";
+
 export type Severity = "high" | "medium" | "low" | "nit";
 
 export type Finding = {
   /** Same issue, same key: a later pass that repeats a finding replaces it. */
   key: string;
   severity: Severity;
+  /** The PR or MR number the finding is about; 0 when it names none (the first request). */
+  pr: number;
   file: string;
   /** Line in the branch's version of the file; 0 when it is about the whole file. */
   line: number;
@@ -24,6 +28,13 @@ const OPEN_FENCE = /```findings[\s\S]*$/;
 
 function severityOf(v: unknown): Severity {
   return v === "high" || v === "medium" || v === "low" || v === "nit" ? v : "low";
+}
+
+/** A PR number as the agent writes it: a positive integer, or its digits as a string. */
+function prOf(v: unknown): number {
+  if (typeof v === "number") return Number.isInteger(v) && v > 0 ? v : 0;
+  if (typeof v === "string" && /^\d+$/.test(v.trim())) return Math.max(0, Number(v));
+  return 0;
 }
 
 /** The findings in the given agent messages, oldest first, worst first. A
@@ -46,10 +57,13 @@ export function parseFindings(texts: readonly string[]): Finding[] {
         if (!title) continue;
         const file = typeof r.file === "string" ? r.file.trim() : "";
         const line = typeof r.line === "number" && Number.isFinite(r.line) && r.line > 0 ? Math.floor(r.line) : 0;
-        const key = `${file}:${line}:${title.toLowerCase()}`;
+        const pr = prOf(r.pr);
+        // The PR prefix only when there is one, so keys from single reviews stay as they were.
+        const key = `${pr ? `#${pr} ` : ""}${file}:${line}:${title.toLowerCase()}`;
         byKey.set(key, {
           key,
           severity: severityOf(r.severity),
+          pr,
           file,
           line,
           title,
@@ -66,22 +80,42 @@ export function stripFindings(text: string): string {
   return text.replace(CLOSED_FENCE, "").replace(OPEN_FENCE, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export type ReviewOf = { url: string; branch: string; base: string; title?: string };
+/** One request a review covers: a PR or MR link, or a plain branch with no link. */
+export type ReviewRequest = { url: string; branch: string; base: string };
+/** What a fix is briefed with: every request the review covers, the first PR first. */
+export type ReviewOf = { requests: readonly ReviewRequest[]; title?: string };
+
+/** The index of the request a finding is about: the one whose PR number it names,
+ * else the first. A finding that names a PR the review does not cover also falls to the first. */
+export function requestIndexOf(requests: readonly ReviewRequest[], pr: number): number {
+  const i = pr > 0 ? requests.findIndex((r) => requestNumber(r.url) === pr) : -1;
+  return i < 0 ? 0 : i;
+}
+
+/** What a review covers, in words: its links, or the branch for one with none. */
+export function reviewSubject(requests: readonly ReviewRequest[]): string {
+  return requests.map((r) => r.url || `branch ${r.branch}`).join(", ");
+}
 
 /** The brief a fix thread starts from, for one finding or a group handed to
  * the same thread. Self-contained: the thread has not read the review, so it
- * names the review it came from. */
+ * names the review it came from. With several requests each finding names its PR. */
 export function fixTask(findings: readonly Finding[], review: ReviewOf): string {
-  const subject = review.url || `branch ${review.branch}`;
+  const { requests } = review;
+  const multi = requests.length > 1;
+  const first = requests[0];
   const one = findings.length === 1;
+  const label = (r: ReviewRequest) => (r.url ? requestLabel(r.url) : `branch ${r.branch}`);
   const lines = [
-    one
-      ? `Resolve this issue found while reviewing ${subject} (branch ${review.branch}, compared with ${review.base}).`
-      : `Resolve these ${findings.length} issues found while reviewing ${subject} (branch ${review.branch}, compared with ${review.base}).`,
-    review.title ? `They come from the review thread "${review.title}".` : "",
+    multi
+      ? `${one ? "Resolve this issue" : `Resolve these ${findings.length} issues`} found while reviewing ${requests.length} requests together:`
+      : `${one ? "Resolve this issue" : `Resolve these ${findings.length} issues`} found while reviewing ${reviewSubject(requests)} (branch ${first.branch}, compared with ${first.base}).`,
   ];
+  if (multi) for (const r of requests) lines.push(`- ${label(r)}${r.url ? `: ${r.url}` : ""} (branch ${r.branch}, compared with ${r.base})`);
+  if (review.title) lines.push(`They come from the review thread "${review.title}".`);
   findings.forEach((f, i) => {
-    const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "the change as a whole";
+    const location = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "the change as a whole";
+    const where = multi ? `${label(requests[requestIndexOf(requests, f.pr)])}, ${location}` : location;
     lines.push("", `${one ? "" : `${i + 1}. `}[${f.severity}] ${f.title}`, `Where: ${where}`);
     if (f.detail) lines.push("", f.detail);
   });

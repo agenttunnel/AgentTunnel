@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -31,12 +32,23 @@ type tuiUsageModel struct {
 	Usage     contracts.TokenUsage `json:"usage"`
 }
 
+// tuiUsageTeam mirrors domain.TeamStat: one harness/model team's pace.
+type tuiUsageTeam struct {
+	Members       []string `json:"members"`
+	Tasks         int      `json:"tasks"`
+	Resolved      int      `json:"resolved"`
+	MedianSeconds float64  `json:"medianSeconds"`
+	P90Seconds    float64  `json:"p90Seconds"`
+	MedianTokens  float64  `json:"medianTokens"`
+}
+
 type tuiUsageState struct {
 	tuiBase
 	ledger    contracts.ThreadUsage
 	limits    []contracts.HarnessLimits
 	harness   []tuiUsageHarness
 	models    []tuiUsageModel
+	teams     []tuiUsageTeam
 	fetchedAt time.Time
 	// refresh is set by r: the next fetch asks the providers for live limits
 	// instead of their cache. It clears when a refreshing fetch lands.
@@ -73,9 +85,14 @@ func (st *tuiUsageState) fetchJob() tuiJob {
 		if err := c.Call(ctx, "stats.models", nil, &models); err != nil {
 			return tuiViewErrJob(base, err)
 		}
+		var teams []tuiUsageTeam
+		if err := c.Call(ctx, "stats.teams", nil, &teams); err != nil {
+			// An older daemon has no team rollup; the view stays up.
+			teams = nil
+		}
 		return func(m *tuiModel) {
 			st := tuiUsageOf(m)
-			st.ledger, st.limits, st.harness, st.models = ledger, limits, harness, models
+			st.ledger, st.limits, st.harness, st.models, st.teams = ledger, limits, harness, models, teams
 			st.fetchedAt = time.Now()
 			if refresh {
 				st.refresh = false
@@ -139,6 +156,16 @@ func (st *tuiUsageState) lines(width int) []tuiRow {
 		out = append(out, tuiText("  "+label, tuiInk{fg: tuiColText}).
 			join(tuiText(fmt.Sprintf("  %d subagents  ", mdl.Subagents), tuiInk{fg: tuiColDim}),
 				tuiText(tuiUsageLine(mdl.Usage), tuiInk{fg: tuiColText})))
+	}
+
+	if len(st.teams) > 0 {
+		heading("Teams")
+		for _, team := range st.teams {
+			label := fmt.Sprintf("%s  %d/%d resolved", strings.Join(team.Members, " + "), team.Resolved, team.Tasks)
+			pace := fmt.Sprintf("median %.0fs · p90 %.0fs · %.1fk tok", team.MedianSeconds, team.P90Seconds, team.MedianTokens/1000)
+			out = append(out, tuiText("  "+label, tuiInk{fg: tuiColText}).
+				join(tuiText("  "+pace, tuiInk{fg: tuiColDim})))
+		}
 	}
 
 	if len(st.ledger.ByAgent) > 0 {

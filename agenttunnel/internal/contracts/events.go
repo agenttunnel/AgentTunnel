@@ -17,6 +17,7 @@ const (
 	EvtThreadDeleted           EventType = "thread.deleted"
 	EvtWorktreeAttached        EventType = "thread.worktree-attached"
 	EvtWorktreeDetached        EventType = "thread.worktree-detached"
+	EvtCheckoutDetached        EventType = "thread.checkout-detached"
 	EvtWorktreeReplaced        EventType = "thread.worktree-replaced"
 	EvtMessageSent             EventType = "thread.message-sent"
 	EvtSteeringInjected        EventType = "thread.steering-injected"
@@ -56,12 +57,14 @@ const (
 	EvtReviewThreadReply       EventType = "review.thread-replied"
 	EvtReviewThreadStatus      EventType = "review.thread-status-changed"
 	EvtReviewFixLinked         EventType = "review.fix-linked"
+	EvtReviewFindingPublished  EventType = "review.finding-published"
 	EvtAgentOutput             EventType = "agent.output"
 	EvtQuestionAsked           EventType = "thread.question-asked"
 	EvtQuestionClosed          EventType = "thread.question-closed"
 	EvtPRTracked               EventType = "thread.pr-tracked"
 	EvtCheckpointCaptured      EventType = "thread.checkpoint-captured"
 	EvtThreadRewound           EventType = "thread.rewound"
+	EvtWorkflowRunSet          EventType = "thread.workflow-set"
 )
 
 // EventPayload is implemented by every concrete event payload. The unexported
@@ -136,6 +139,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[WorktreeAttached](data)
 	case EvtWorktreeDetached:
 		return decodePayload[WorktreeDetached](data)
+	case EvtCheckoutDetached:
+		return decodePayload[CheckoutDetached](data)
 	case EvtWorktreeReplaced:
 		return decodePayload[WorktreeReplaced](data)
 	case EvtMessageSent:
@@ -184,6 +189,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ThreadScheduleCancelled](data)
 	case EvtThreadControlled:
 		return decodePayload[ThreadControlled](data)
+	case EvtWorkflowRunSet:
+		return decodePayload[WorkflowRunSet](data)
 	case EvtTaskAdded:
 		return decodePayload[TaskAdded](data)
 	case EvtTaskStatusChanged:
@@ -214,6 +221,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ReviewThreadStatusChanged](data)
 	case EvtReviewFixLinked:
 		return decodePayload[ReviewFixLinked](data)
+	case EvtReviewFindingPublished:
+		return decodePayload[ReviewFindingPublished](data)
 	case EvtQuestionAsked:
 		return decodePayload[QuestionAsked](data)
 	case EvtQuestionClosed:
@@ -250,12 +259,18 @@ type ThreadCreated struct {
 	// PipelineFrom is the thread whose output this one carries on: the plan a
 	// build implements, or the build a review reads. Empty outside a pipeline.
 	PipelineFrom ThreadID `json:"pipelineFrom,omitempty"`
+	// WorkflowFrom is the thread showing the workflow run that opened this one
+	// as a stage, so the stage can lead back to it.
+	WorkflowFrom ThreadID `json:"workflowFrom,omitempty"`
 	// Owner records who started the thread: user or orchestrator. Empty on
 	// logs recorded before owners existed, which read as the user.
 	Owner ThreadOwner `json:"owner,omitempty"`
 	// Worktree is set when the thread was created with its worktree already
 	// cut, or inherits a parent's.
 	Worktree *WorktreeRef `json:"worktree,omitempty"`
+	// Checkouts are the extra worktrees the thread was created with, beside
+	// Worktree: a fix that spans several requests of one review.
+	Checkouts []Checkout `json:"checkouts,omitempty"`
 	// Draft threads hold a title and description and run nothing until a turn
 	// starts. They get their worktree on that first turn, like any thread.
 	Draft       bool      `json:"draft,omitempty"`
@@ -304,6 +319,15 @@ func (WorktreeAttached) eventType() EventType { return EvtWorktreeAttached }
 type WorktreeDetached struct{}
 
 func (WorktreeDetached) eventType() EventType { return EvtWorktreeDetached }
+
+// CheckoutDetached drops one of a review's extra checkouts, by its path, when its
+// directory was removed. The thread stops restoring it; its own worktree is
+// untouched.
+type CheckoutDetached struct {
+	Path string `json:"path"`
+}
+
+func (CheckoutDetached) eventType() EventType { return EvtCheckoutDetached }
 
 // WorktreeReplaced swaps a thread's worktree for a fresh one in a single event,
 // so the thread never holds no ref between the old and the new. It is written
@@ -500,8 +524,10 @@ func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
 type InterviewSet struct {
 	Enabled bool   `json:"enabled"`
 	URL     string `json:"url,omitempty"`
-	Batch   string `json:"batch,omitempty"`
-	Agents  int    `json:"agents,omitempty"`
+	// Checkouts are the review's requests after the first, each in its own
+	// checkout. Empty for a review of one request.
+	Checkouts []Checkout `json:"checkouts,omitempty"`
+	Agents    int        `json:"agents,omitempty"`
 }
 
 func (InterviewSet) eventType() EventType { return EvtInterviewSet }
@@ -581,6 +607,15 @@ type ThreadControlled struct {
 }
 
 func (ThreadControlled) eventType() EventType { return EvtThreadControlled }
+
+// WorkflowRunSet records the workflow run a thread shows: the one started from
+// its composer, or the one it was opened for. The run itself lives in the
+// workflow store; a later run on the same thread replaces the id.
+type WorkflowRunSet struct {
+	RunID string `json:"runId"`
+}
+
+func (WorkflowRunSet) eventType() EventType { return EvtWorkflowRunSet }
 
 // TaskStatus is where a task on a thread's agreed list stands. Statuses are
 // set by the leads as they judge progress; they are not derived from agent runs.
@@ -701,13 +736,16 @@ func (MailboxPosted) eventType() EventType { return EvtMailboxPosted }
 // ReviewCommentAdded is a human review comment anchored to a diff range. Pending
 // comments are handed to the agents on the next turn. EndLine is zero for
 // comments recorded before ranges existed; the projector reads it as Line. Side
-// is "old" for removed lines and empty or "new" otherwise.
+// is "old" for removed lines and empty or "new" otherwise. PR is the number of
+// the request the diff was on, set in a review of several requests; zero reads
+// as the review's only request.
 type ReviewCommentAdded struct {
 	ID        string    `json:"id"`
 	File      string    `json:"file"`
 	Line      int       `json:"line"`
 	EndLine   int       `json:"endLine,omitempty"`
 	Side      string    `json:"side,omitempty"`
+	PR        int       `json:"pr,omitempty"`
 	Body      string    `json:"body"`
 	AuthorID  AgentID   `json:"authorId"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -865,6 +903,9 @@ func (k ReviewFixKind) Valid() bool {
 type ReviewFinding struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
+	// PR is the number of the request the finding is in, when the review reads
+	// several requests together. Zero for a single-request review.
+	PR int `json:"pr,omitempty"`
 }
 
 // ReviewFixLinked records, on a review thread, that a group of its findings
@@ -879,6 +920,20 @@ type ReviewFixLinked struct {
 }
 
 func (ReviewFixLinked) eventType() EventType { return EvtReviewFixLinked }
+
+// MaxReviewPublished bounds how many of a review's findings can be posted to
+// its request, since thread.get ships them all.
+const MaxReviewPublished = 200
+
+// ReviewFindingPublished records that a review finding was posted as a comment
+// on the request under review. Key is the review view's identity for the
+// finding, and URL the comment on the forge.
+type ReviewFindingPublished struct {
+	Key string `json:"key"`
+	URL string `json:"url"`
+}
+
+func (ReviewFindingPublished) eventType() EventType { return EvtReviewFindingPublished }
 
 // PullRequestRef identifies a pull request a thread opened. URL is the key:
 // a thread tracks every request it has opened, and each one is recorded once.

@@ -148,32 +148,8 @@ func (t masterThread) line() string {
 // block, and each project keeps its newest masterThreadsPerProject rows.
 func (m *Master) threads(ctx context.Context) map[string][]masterThread {
 	out := map[string][]masterThread{}
-	if m.engine == nil {
-		return out
-	}
-	ids, err := m.engine.Threads(ctx)
-	if err != nil {
-		return out
-	}
-	var all []masterThread
-	for _, id := range ids {
-		st, err := m.engine.State(ctx, id)
-		if err != nil || st == nil || !st.Exists || st.ProjectID == "" {
-			continue
-		}
-		harness, model := masterThreadRuntime(st)
-		all = append(all, masterThread{
-			ID: id, ProjectID: st.ProjectID, Title: st.Title, Status: masterThreadStatus(st),
-			Harness: harness, Model: model, UpdatedAt: st.UpdatedAt, state: st,
-		})
-	}
-	sort.SliceStable(all, func(i, j int) bool {
-		ri, rj := all[i].Status == "running", all[j].Status == "running"
-		if ri != rj {
-			return ri
-		}
-		return newerThread(all[i], all[j])
-	})
+	all := m.liveThreads(ctx)
+	sortThreads(all)
 	for i := range all {
 		if i < masterDetailThreads {
 			all[i].detail = masterThreadDetail(all[i].state)
@@ -189,6 +165,42 @@ func (m *Master) threads(ctx context.Context) map[string][]masterThread {
 		out[pid] = list
 	}
 	return out
+}
+
+// liveThreads reads every thread that has a project, with its state kept on the
+// row for detail rendering.
+func (m *Master) liveThreads(ctx context.Context) []masterThread {
+	if m.engine == nil {
+		return nil
+	}
+	ids, err := m.engine.Threads(ctx)
+	if err != nil {
+		return nil
+	}
+	var all []masterThread
+	for _, id := range ids {
+		st, err := m.engine.State(ctx, id)
+		if err != nil || st == nil || !st.Exists || st.ProjectID == "" {
+			continue
+		}
+		harness, model := masterThreadRuntime(st)
+		all = append(all, masterThread{
+			ID: id, ProjectID: st.ProjectID, Title: st.Title, Status: masterThreadStatus(st),
+			Harness: harness, Model: model, UpdatedAt: st.UpdatedAt, state: st,
+		})
+	}
+	return all
+}
+
+// sortThreads puts running threads first, then the most recently updated.
+func sortThreads(all []masterThread) {
+	sort.SliceStable(all, func(i, j int) bool {
+		ri, rj := all[i].Status == "running", all[j].Status == "running"
+		if ri != rj {
+			return ri
+		}
+		return newerThread(all[i], all[j])
+	})
 }
 
 func newerThread(a, b masterThread) bool {

@@ -191,6 +191,17 @@ const components: Components = {
   },
 };
 
+/** For text written by people outside this machine: an image would be fetched
+ * from wherever its author pointed it, so it is offered as a link instead. */
+const untrustedComponents: Components = {
+  ...components,
+  img({ src, alt }: ComponentProps<"img"> & ExtraProps) {
+    const href = typeof src === "string" ? src : "";
+    const label = alt || "image";
+    return isExternalHref(href) ? <a href={href}>[{label}]</a> : <span className="md-link-inert">[{label}]</span>;
+  },
+};
+
 /** scrollToHeading moves the nearest rendered document to the heading a `#fragment`
  * names. Headings match by GitHub-style slug; an unknown fragment does nothing. */
 function scrollToHeading(from: Element, fragment: string) {
@@ -246,17 +257,23 @@ const rehypePlugins: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
  * Tables are wrapped in a scroll container: a wide table scrolls instead of
  * crushing its columns. ```mermaid fences render as diagrams (see MermaidDiagram).
  * Memoized so a re-render of a message list only touches messages whose text changed.
+ *
+ * `untrusted` is for forge text: HTML comments and tags are dropped instead of
+ * shown, images are not fetched and ```fluid fences stay code.
  */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return (
+export const Markdown = memo(function Markdown({ text, untrusted }: { text: string; untrusted?: boolean }) {
+  const body = (
     <div className="md">
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
-        components={components}
+        components={untrusted ? untrustedComponents : components}
+        skipHtml={untrusted}
       >
         {text}
       </ReactMarkdown>
     </div>
   );
+  // Forge text never runs as a fluid page, whatever the setting says.
+  return untrusted ? <FluidUIContext.Provider value={false}>{body}</FluidUIContext.Provider> : body;
 });

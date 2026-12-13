@@ -10,6 +10,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -28,6 +29,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/transport"
 	"github.com/agenttunnel/agenttunnel-go/internal/update"
 	"github.com/agenttunnel/agenttunnel-go/internal/usage"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
 // Options configure a daemon.
@@ -69,8 +71,10 @@ type Daemon struct {
 	Remote   *remote.Bridge
 	Token    string
 
-	endpoint      *atomic.Value
-	stopScheduler func()
+	endpoint       *atomic.Value
+	stopScheduler  func()
+	stopWorkflows  func()
+	autopilotServe *autopilot.Server
 }
 
 // New assembles a daemon and starts its engine.
@@ -158,6 +162,11 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	graph := knowledge.Open(filepath.Join(opts.StateDir, "knowledge", "graph.jsonl"), func(err error) {
 		actions.Log("knowledge.persist", map[string]any{"error": err.Error()})
 	})
+	// Saved workflows and their runs are the experimental workflow builder's files.
+	workflows, err := workflow.Open(filepath.Join(opts.StateDir, "workflows"))
+	if err != nil {
+		return nil, fmt.Errorf("workflows: %w", err)
+	}
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
@@ -252,6 +261,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("whatsapp bridge: %w", err)
 	}
 
+	// The decision model runs under the daemon when Autopilot asks for it. Its
+	// state changes reach every client through the settings broadcast.
+	autopilotServe := autopilot.NewServer(ctx, func() {
+		if disp != nil {
+			disp.BroadcastSettings()
+		}
+	})
 	disp = transport.NewDispatcher(transport.DispatcherDeps{
 		Engine:         eng,
 		Runner:         runner,
@@ -272,6 +288,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
 		Knowledge:      graph,
+		AutopilotServe: autopilotServe,
+		Workflows:      workflows,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,
@@ -290,6 +308,9 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("cancel stale agents: %w", err)
 	}
 	stopScheduler := disp.StartScheduler(ctx)
+	// Serving follows the saved setup: a daemon restarts the decision model it
+	// was serving.
+	autopilotServe.Apply(store.Autopilot())
 	// Questions left open by a previous run have no caller to answer them.
 	if err := disp.CloseStaleQuestions(ctx); err != nil {
 		return nil, fmt.Errorf("close stale questions: %w", err)
@@ -306,6 +327,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	disp.SetSettingsNotifier(func(v transport.SettingsView) {
 		srv.NotifyAll("settings.changed", v)
 	})
+	// A workflow run changed: clients re-read that run, so the event carries only its id.
+	disp.SetWorkflowNotifier(func(runID string) {
+		srv.NotifyAll("workflow.changed", map[string]any{"runId": runID})
+	})
+	// The workflow runner starts once clients can hear about its runs. It
+	// recovers any run a previous daemon left in flight.
+	stopWorkflows := disp.StartWorkflows(ctx)
 	// Every durable event on any thread nudges clients to re-read the thread
 	// list, so no client has to poll it.
 	srv.FollowThreadChanges(ctx)
@@ -335,7 +363,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Relay:    relay,
 		Remote:   bridge,
 		Token:    opts.Token,
-		endpoint: &endpoint, stopScheduler: stopScheduler,
+		endpoint: &endpoint, stopScheduler: stopScheduler, stopWorkflows: stopWorkflows,
+		autopilotServe: autopilotServe,
 	}, nil
 }
 
@@ -366,6 +395,12 @@ func followRelayTransitions(ctx context.Context, relay *relayclient.Client, disp
 func (d *Daemon) Close() {
 	if d.stopScheduler != nil {
 		d.stopScheduler()
+	}
+	if d.stopWorkflows != nil {
+		d.stopWorkflows()
+	}
+	if d.autopilotServe != nil {
+		d.autopilotServe.Stop()
 	}
 	if d.Remote != nil {
 		d.Remote.Close()
