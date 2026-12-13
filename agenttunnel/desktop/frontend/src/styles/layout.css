@@ -88,6 +88,49 @@
   outline: none;
 }
 
+/* The thread's header and its pipeline share one bar, and the pipeline wraps
+ * under the tabs only when both no longer fit side by side. */
+.thread-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border-bottom: 1px solid var(--border-soft);
+}
+.thread-bar[hidden],
+.app.compact .thread-bar:not(:has(.pipeline)) {
+  display: none;
+}
+.thread-bar > .chat-head {
+  flex: 100 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px var(--sp-3);
+  border-bottom: 0;
+}
+.thread-bar > .pipeline {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px var(--sp-3);
+  border-bottom: 0;
+  background: transparent;
+}
+.thread-bar > .pipeline:has(.pl-form) {
+  flex-basis: 100%;
+}
+/* Stage names are enough here: the thread titles are in the tooltips and the sidebar. */
+.thread-bar .pl-title {
+  display: none;
+}
+.thread-bar .toggle,
+.chat-head .toggles > button {
+  height: 28px;
+  padding-block: 0;
+}
+.sidebar > .col-head {
+  min-height: 40px;
+  padding-block: 5px;
+}
+
 /* The thread's tab strip (view tabs plus open detail panels) scrolls when it
  * runs out of room, while the header's toggles keep their size. */
 .chat-head .tabs {
@@ -132,7 +175,7 @@
 @media (max-width: 767px) {
   .app.sb-drawer:not(.compact) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .app.sb-drawer:not(.compact) > .split {
     display: none;
@@ -143,8 +186,11 @@
 
   /* Titlebar: brand, connection dot, the gear. Counts and badges drop first;
    * the brand keeps its mark and loses the wordmark if space runs out. */
+  /* The project strip drops to its own line under the title. */
   .titlebar {
-    height: 44px;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 44px;
     padding-left: var(--sp-3);
     padding-right: var(--sp-2);
     padding-top: env(safe-area-inset-top);
@@ -169,7 +215,9 @@
   /* Project tabs scroll sideways; the home tabs keep only their icon (the
    * label stays in the accessibility tree and the title tooltip). */
   .project-tabs {
-    padding: 0 var(--sp-2);
+    order: 1;
+    flex-basis: 100%;
+    padding-bottom: var(--sp-1);
     overflow-x: auto;
     scrollbar-width: none;
   }

@@ -1003,7 +1003,7 @@ select {
   --sb-track: min(var(--sidebar-w, 264px), 30vw);
   display: grid;
   grid-template-columns: var(--sb-track) 6px minmax(0, 1fr);
-  grid-template-rows: 46px 40px minmax(0, 1fr);
+  grid-template-rows: 46px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
@@ -1022,7 +1022,6 @@ select {
   background: transparent;
 }
 .app.compact .titlebar > *,
-.app.compact .project-tabs,
 .app.compact .sidebar,
 .app.compact .split,
 .app.compact .chat-head {
@@ -1270,7 +1269,7 @@ body.is-resizing * {
 /* --- threads list ------------------------------------------------------- */
 .thread-row {
   position: relative;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-radius: var(--r-lg);
   cursor: pointer;
   border: 1px solid transparent;
@@ -1279,7 +1278,7 @@ body.is-resizing * {
     border-color var(--dur) ease;
 }
 .thread-row + .thread-row {
-  margin-top: 2px;
+  margin-top: 1px;
 }
 .thread-row:hover {
   background: var(--hover);
@@ -1644,7 +1643,7 @@ body.is-resizing * {
 .stream {
   flex: 1;
   overflow: auto;
-  padding: 24px var(--content-gutter) 8px;
+  padding: 12px var(--content-gutter) 8px;
   min-height: 0;
 }
 /* Sits at the end of the scroll area; sticky keeps it on screen while the
@@ -1887,7 +1886,7 @@ body.is-resizing * {
   position: relative;
   background: var(--bg);
   border-top: 1px solid var(--border-soft);
-  padding: 10px var(--composer-gutter) 12px;
+  padding: 6px var(--composer-gutter) 8px;
   transition: border-color var(--dur) ease;
 }
 .composer:focus-within {
@@ -1977,7 +1976,7 @@ body.is-resizing * {
   border-radius: var(--r-sm);
 }
 .composer-foot {
-  margin: 7px 0 0;
+  margin: 4px 0 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -4792,22 +4791,20 @@ table.grid tr.rowlink:active td {
 }
 
 /* --- open project tabs -------------------------------------------------- */
+/* The strip sits inside the titlebar, so it costs no row of its own. Its tabs
+ * are controls, not window-drag surface. */
 .project-tabs {
-  grid-column: 1 / -1;
+  --wails-draggable: no-drag;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  flex: 0 1 auto;
   min-width: 0;
-  min-height: 40px;
-  padding: 0 12px;
-  flex: none;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg);
 }
 .pt-scroll {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
   padding: 5px 0;
   overflow-x: auto;
@@ -4964,7 +4961,7 @@ table.grid tr.rowlink:active td {
   flex: none;
 }
 .sidebar-search {
-  padding: 8px 10px 4px;
+  padding: 6px 8px 2px;
 }
 .sidebar-search .thread-filter {
   width: 100%;
@@ -7253,7 +7250,7 @@ button.danger-text {
 /* The thread's plan, docked on the composer. Glyph color is the state; only a
    running task animates (one small transform spin, off under reduced motion). */
 .task-dock {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 10px;
