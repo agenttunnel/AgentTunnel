@@ -4,16 +4,22 @@ export const HOME_ARTS = [
   { id: "signal", label: "Signal" },
   { id: "trace", label: "Trace" },
   { id: "pixel", label: "Pixel" },
+  { id: "glitch", label: "Glitch" },
+  { id: "flip", label: "Split-flap" },
+  { id: "gather", label: "Gather" },
+  { id: "neon", label: "Neon" },
+  { id: "type", label: "Terminal" },
+  { id: "extrude", label: "Extrude" },
 ] as const;
 
 export type HomeArtId = (typeof HOME_ARTS)[number]["id"];
 
 export const WORD = "agenttunnel";
-export const HOME_ART_PREF = "agenttunnel.homeArt";
 
-/** A saved choice, falling back to the first style when unset or unknown. */
-export function parseHomeArt(saved: string | null): HomeArtId {
-  return HOME_ARTS.find((a) => a.id === saved)?.id ?? HOME_ARTS[0].id;
+/** A random style other than `previous`, so two loads in a row never match. */
+export function pickHomeArt(previous?: HomeArtId, random: () => number = Math.random) {
+  const choices = HOME_ARTS.filter((a) => a.id !== previous);
+  return choices[Math.floor(random() * choices.length)];
 }
 
 // 5x5 block letters, only the ones the word needs.

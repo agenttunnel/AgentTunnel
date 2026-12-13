@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { HOME_ARTS, parseHomeArt, pixelCells } from "../src/lib/homeArt";
+import { HOME_ARTS, pickHomeArt, pixelCells } from "../src/lib/homeArt";
 
-test("an unset or unknown style falls back to the first", () => {
-  expect(parseHomeArt(null)).toBe(HOME_ARTS[0].id);
-  expect(parseHomeArt("gone")).toBe(HOME_ARTS[0].id);
-  expect(parseHomeArt("pixel")).toBe("pixel");
+test("there are ten styles and a load never repeats the previous one", () => {
+  expect(HOME_ARTS.length).toBe(10);
+  for (const { id } of HOME_ARTS) {
+    const seen = HOME_ARTS.map((_, i) => pickHomeArt(id, () => i / HOME_ARTS.length).id);
+    expect(seen).not.toContain(id);
+    expect(new Set(seen).size).toBe(HOME_ARTS.length - 1);
+  }
 });
 
 test("block letters cover the whole word without overlapping", () => {

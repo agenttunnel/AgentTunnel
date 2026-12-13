@@ -55,10 +55,12 @@
 .art-letter {
   position: relative;
   display: inline-block;
+}
+.art-signal .art-letter {
   animation: art-hop 4s ease-in-out infinite;
   animation-delay: calc(var(--i) * 0.11s);
 }
-.art-letter::after {
+.art-signal .art-letter::after {
   content: attr(data-ch);
   position: absolute;
   inset: 0;
@@ -102,31 +104,109 @@
   from { opacity: 0; transform: translateY(-5px); }
 }
 
-.home-art[data-paused] .art-stage * ,
-.home-art[data-paused] .art-stage *::after {
-  animation-play-state: paused;
+/* Glitch: two tinted copies jump out of register, then rest. */
+.art-glitch .art-layer {
+  color: var(--accent);
+  opacity: 0;
+  animation: art-glitch 3.5s steps(1) infinite;
+}
+.art-glitch .art-layer:nth-child(2) {
+  color: var(--agent);
+  animation-direction: reverse;
+}
+.art-glitch .art-front {
+  position: relative;
+}
+@keyframes art-glitch {
+  0%, 16%, 100% { transform: none; opacity: 0; }
+  4% { transform: translate(-7px, 2px); opacity: 0.8; }
+  8% { transform: translate(5px, -3px); opacity: 0.8; }
+  12% { transform: translate(-3px, 0) skewX(12deg); opacity: 0.8; }
 }
 
-.art-picker {
+/* Split-flap: letters flip over like a departure board. */
+.art-flip .art-letter {
+  margin: 0 1px;
+  padding: 0 0.04em;
+  background: var(--surface-2);
+  border-radius: 6px;
+  animation: art-flip 0.5s ease-out backwards;
+  animation-delay: calc(var(--i) * 0.12s);
+}
+@keyframes art-flip {
+  from { transform: perspective(300px) rotateX(-100deg); opacity: 0; }
+}
+
+/* Gather: scattered letters pull together. */
+.art-gather .art-letter {
+  animation: art-gather 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i) * 40ms);
+}
+@keyframes art-gather {
+  from { transform: translate(var(--dx), var(--dy)) rotate(var(--dx)); opacity: 0; }
+}
+
+/* Neon: a sign flickering on. */
+.art-neon .art-letter {
+  color: var(--accent-2);
+  text-shadow: 0 0 6px var(--accent), 0 0 24px var(--accent);
+  animation: art-neon 1.6s linear backwards;
+  animation-delay: calc(var(--i) * 70ms);
+}
+.art-neon .art-letter:nth-child(n + 6) {
+  color: var(--agent);
+  text-shadow: 0 0 6px var(--agent), 0 0 24px var(--agent);
+}
+@keyframes art-neon {
+  0%, 20%, 30%, 55% { opacity: 0.1; }
+  25%, 50%, 65% { opacity: 1; }
+  60% { opacity: 0.3; }
+}
+
+/* Terminal: the word is typed out at a prompt. */
+.art-typed {
   display: flex;
-  gap: 2px;
-  opacity: 0.45;
-  transition: opacity var(--dur);
+  align-items: center;
 }
-.home-art:hover .art-picker,
-.art-picker:focus-within {
-  opacity: 1;
+.art-typed .art-word {
+  font-family: var(--mono);
+  font-size: clamp(24px, 9cqi, 68px);
 }
-.art-picker button {
-  height: auto;
-  padding: 2px 8px;
-  background: none;
-  border: none;
-  color: var(--faint);
-  font-size: 11px;
+.art-type .art-letter {
+  animation: art-appear 1ms backwards;
+  animation-delay: calc(var(--i) * 0.11s);
 }
-.art-picker button[aria-pressed="true"] {
+.art-cursor {
+  width: 0.55ch;
+  height: clamp(28px, 9cqi, 68px);
+  margin-left: 4px;
+  background: var(--accent);
+  animation: art-blink 1s steps(1) infinite;
+}
+@keyframes art-appear {
+  from { opacity: 0; }
+}
+@keyframes art-blink {
+  50% { opacity: 0; }
+}
+
+/* Extrude: layers behind the word sway, giving it depth. */
+.art-extrude .art-layer {
   color: var(--accent);
+  opacity: calc(0.6 - var(--i) * 0.1);
+  animation: art-sway 6s ease-in-out infinite alternate;
+}
+.art-extrude .art-front {
+  position: relative;
+}
+@keyframes art-sway {
+  from { transform: translate(calc(var(--i) * -4px), calc(var(--i) * 3px)); }
+  to { transform: translate(calc(var(--i) * 4px), calc(var(--i) * 3px)); }
+}
+
+.home-art[data-paused] .art-stage *,
+.home-art[data-paused] .art-stage *::after {
+  animation-play-state: paused;
 }
 .first-run .home-art {
   width: min(100%, 640px);

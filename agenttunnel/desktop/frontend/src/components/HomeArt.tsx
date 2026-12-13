@@ -1,9 +1,25 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
-import { HOME_ARTS, HOME_ART_PREF, WORD, parseHomeArt, pixelCells, type HomeArtId } from "../lib/homeArt";
-import { getPref, setPref } from "../lib/prefs";
+import { WORD, pickHomeArt, pixelCells, type HomeArtId } from "../lib/homeArt";
 
 const CELLS = pixelCells();
 const at = (i: number) => ({ "--i": i }) as CSSProperties;
+/** The style shown last, kept across visits to Home. */
+let last: HomeArtId | undefined;
+
+/** The word as one span per letter, for the styles that move letters. */
+function Letters({ style = at }: { style?: (i: number) => CSSProperties }) {
+  return (
+    <span className="art-word">
+      {[...WORD].map((ch, i) => (
+        <span key={i} className="art-letter" data-ch={ch} style={style(i)}>{ch}</span>
+      ))}
+    </span>
+  );
+}
+
+/** Where each letter starts before Gather pulls the word together. */
+const scatter = (i: number) =>
+  ({ "--i": i, "--dx": `${((i * 73) % 11) * 22 - 110}px`, "--dy": `${((i * 47) % 7) * 24 - 72}px` }) as CSSProperties;
 
 function Art({ id }: { id: HomeArtId }) {
   if (id === "tunnel") {
@@ -16,13 +32,25 @@ function Art({ id }: { id: HomeArtId }) {
       </>
     );
   }
-  if (id === "signal") {
+  if (id === "signal" || id === "flip" || id === "neon") return <Letters />;
+  if (id === "gather") return <Letters style={scatter} />;
+  if (id === "type") {
     return (
-      <span className="art-word">
-        {[...WORD].map((ch, i) => (
-          <span key={i} className="art-letter" data-ch={ch} style={at(i)}>{ch}</span>
-        ))}
+      <span className="art-typed">
+        <Letters />
+        <span className="art-cursor" style={at(WORD.length)} />
       </span>
+    );
+  }
+  if (id === "glitch" || id === "extrude") {
+    const layers = id === "glitch" ? [1, 2] : [5, 4, 3, 2, 1];
+    return (
+      <>
+        {layers.map((i) => (
+          <span key={i} className="art-word art-layer" style={at(i)}>{WORD}</span>
+        ))}
+        <span className="art-word art-front">{WORD}</span>
+      </>
     );
   }
   if (id === "trace") {
@@ -42,15 +70,17 @@ function Art({ id }: { id: HomeArtId }) {
 }
 
 /**
- * HomeArt is the wordmark at the top of the Home page, in a style the user
- * picks. Clicking it replays the animation. Tunnel and Signal loop on transform
- * and opacity only and hold still while the window is in the background; Trace
- * and Pixel play once.
+ * HomeArt is the wordmark at the top of the Home page. Each time it mounts it
+ * shows a random style, and clicking it shows another. Loops animate transform
+ * and opacity only and hold still while the window is in the background.
  */
 export const HomeArt = memo(function HomeArt() {
-  const [art, setArt] = useState(() => parseHomeArt(getPref(HOME_ART_PREF)));
-  const [run, setRun] = useState(0);
+  const [art, setArt] = useState(() => pickHomeArt(last));
   const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    last = art.id;
+  }, [art]);
 
   useEffect(() => {
     // Set on the element, so focus changes cost no React render.
@@ -70,30 +100,15 @@ export const HomeArt = memo(function HomeArt() {
       <h1 aria-label={WORD}>
         <button
           type="button"
-          key={`${art}.${run}`}
-          className={`art-stage art-${art}`}
-          title="Replay"
-          aria-label={`Replay the ${WORD} animation`}
-          onClick={() => setRun((n) => n + 1)}
+          key={art.id}
+          className={`art-stage art-${art.id}`}
+          title={`${art.label}. Click for another.`}
+          aria-label="Show another wordmark style"
+          onClick={() => setArt(pickHomeArt(art.id))}
         >
-          <Art id={art} />
+          <Art id={art.id} />
         </button>
       </h1>
-      <div className="art-picker" role="group" aria-label="Wordmark style">
-        {HOME_ARTS.map((a) => (
-          <button
-            type="button"
-            key={a.id}
-            aria-pressed={a.id === art}
-            onClick={() => {
-              setArt(a.id);
-              setPref(HOME_ART_PREF, a.id);
-            }}
-          >
-            {a.label}
-          </button>
-        ))}
-      </div>
     </div>
   );
 });
