@@ -351,6 +351,10 @@ export const Composer = memo(function Composer({
         setError(`"${file.name}" is not a PNG, JPEG, WebP, or GIF image.`);
         continue;
       }
+      if (file.size === 0) {
+        setError(`"${file.name || "The pasted image"}" is empty. Try copying it again.`);
+        continue;
+      }
       if (file.size > MAX_IMAGE_BYTES) {
         setError(`"${file.name}" is larger than the 8 MiB image limit.`);
         continue;

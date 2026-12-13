@@ -47,6 +47,8 @@
   background: var(--accent-soft);
   color: var(--text);
 }
+/* Stage pills name themselves stage-*, never by bare mode: a bare `.design`
+   is the Design tab's container and would stretch the pill. */
 .pl-stage.empty {
   border-style: dashed;
   color: var(--faint);

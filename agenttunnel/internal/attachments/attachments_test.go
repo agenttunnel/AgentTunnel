@@ -70,6 +70,16 @@ func TestSaveAndOpenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSaveRejectsEmptyUploads(t *testing.T) {
+	st := New(t.TempDir())
+	if _, err := st.Save("th_1", "pasted.png", nil); !errors.Is(err, ErrEmpty) {
+		t.Fatalf("empty save err = %v, want ErrEmpty", err)
+	}
+	if _, err := st.Save("th_1", "pasted.png", []byte{}); !errors.Is(err, ErrEmpty) {
+		t.Fatalf("zero-length save err = %v, want ErrEmpty", err)
+	}
+}
+
 func TestSaveRejectsNonImagesAndOversized(t *testing.T) {
 	st := New(t.TempDir())
 

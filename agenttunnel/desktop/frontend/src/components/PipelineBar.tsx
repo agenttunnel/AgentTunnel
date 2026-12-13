@@ -106,7 +106,7 @@ export function PipelineBar({
               {t ? (
                 <button
                   type="button"
-                  className={`pl-stage ${s}${t.id === threadId ? " on" : ""}`}
+                  className={`pl-stage stage-${s}${t.id === threadId ? " on" : ""}`}
                   aria-current={t.id === threadId ? "step" : undefined}
                   title={busy ? `${t.title} (working)` : t.title}
                   onClick={() => t.id !== threadId && onOpenThread(t.id)}

@@ -26,6 +26,15 @@ const RELOAD_MS = 250;
  * island asks for the approvals leg on its own slow cadence. */
 const ISLAND_POLL_MS = 20_000;
 
+/** emitIsland sends one pointer or key tell to the shell. */
+function emitIsland(name: string) {
+  try {
+    Promise.resolve(Events.Emit(name, null)).catch(() => undefined);
+  } catch {
+    /* not running under the desktop shell */
+  }
+}
+
 /** hide asks the shell to dismiss the island's list panel. */
 function hide() {
   emitHide(false);
@@ -144,16 +153,10 @@ function IslandPill() {
       /* not running under the desktop shell */
     }
   };
-  // The pill's hover tell. The shell ties hover to blur: moving over the
-  // pill takes key focus, which dismisses the list; the click that follows
-  // is that dismissal's second half, not a fresh open.
-  const hover = () => {
-    try {
-      Promise.resolve(Events.Emit("at:island-hover", null)).catch(() => undefined);
-    } catch {
-      /* not running under the desktop shell */
-    }
-  };
+  // The pill's hover action: resting on the pill drops the list down; the
+  // shell closes it again once the pointer has left the pill and the list.
+  const hover = () => emitIsland("at:island-hover");
+  const leave = () => emitIsland("at:island-leave");
   /** Raises (or recreates) the main window on a forwarded open. */
   const openMain = (threadId?: string) => {
     try {
@@ -180,6 +183,7 @@ function IslandPill() {
       onClick={open}
       onMouseDown={press}
       onMouseEnter={hover}
+      onMouseLeave={leave}
       aria-label={`Thread status: ${label.toLowerCase()}`}
     >
       <span className="island-wing left">
@@ -368,7 +372,14 @@ function IslandList() {
   };
 
   return (
-    <div className="island-list" tabIndex={-1} onKeyDown={onKey} ref={panelRef}>
+    <div
+      className="island-list"
+      tabIndex={-1}
+      onKeyDown={onKey}
+      onMouseEnter={() => emitIsland("at:island-list-enter")}
+      onMouseLeave={() => emitIsland("at:island-list-leave")}
+      ref={panelRef}
+    >
       <header className="island-head">
         <span className="island-head-title">Needs you</span>
         <span className="island-head-sub">
