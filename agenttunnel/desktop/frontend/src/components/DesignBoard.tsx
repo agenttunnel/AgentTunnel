@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { ThreadState } from "../lib/appTypes";
 import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } from "../lib/diagrams";
 import type { Rpc } from "../lib/rpc";
+import { CodeEditor } from "./CodeEditor";
 import { DesignExport } from "./DesignExport";
 import { Markdown } from "./Markdown";
 import { type CardOpen, DiagramCard, DrawSheet } from "./PlanDesign";
@@ -57,6 +58,11 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
   const ask = (text: string) => {
     onSend(text);
     setOpen(null);
+  };
+
+  // Mod-s from the document editor: the save button's rules, on one key.
+  const saveDoc = () => {
+    if (docDraft !== null && !working && !saving && docDraft !== design && docDraft.trim()) void save(docDraft);
   };
 
   if (!design) {
@@ -119,14 +125,8 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
               <Markdown text={design} />
             </>
           ) : (
-            <div className="dg-edit">
-              <textarea
-                autoFocus
-                spellCheck={false}
-                value={docDraft}
-                onChange={(e) => setDocDraft(e.target.value)}
-                aria-label="The whole design document"
-              />
+            <div className="dg-doc-edit">
+              <CodeEditor initial={design} path="design.md" onChange={setDocDraft} onSave={saveDoc} />
               <footer>
                 <button type="button" className="ghost sm" onClick={() => setDocDraft(null)}>
                   Cancel
