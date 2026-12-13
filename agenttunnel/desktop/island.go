@@ -93,9 +93,9 @@ type island struct {
 // to dismiss itself (Escape, or after app.open, with {focusMain: true} when
 // the main window should come forward). The shell emits at:island-shown each
 // time the panel appears, and the page refreshes then, like the launcher.
-func installIsland(app *application.App, mode overlayMode) *island {
+func installIsland(app *application.App, mode overlayMode) {
 	if runtime.GOOS != "darwin" || mode != overlayAttached {
-		return nil
+		return
 	}
 
 	// The pill: usable webview area Wails wraps in the native black housing
@@ -220,7 +220,6 @@ func installIsland(app *application.App, mode overlayMode) *island {
 			app.Event.Emit("at:island-changed", nil)
 		}
 	})
-	return i
 }
 
 // toggle shows the list under the pill, or dismisses it when it is up. The
