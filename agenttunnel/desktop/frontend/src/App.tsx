@@ -153,6 +153,7 @@ import { MasterChat } from "./components/MasterChat";
 import { ReviewOrigin } from "./components/ReviewOrigin";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
+import { WorkflowLink } from "./components/WorkflowLink";
 import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
 import { modeOf } from "./lib/pipeline";
@@ -4196,25 +4197,28 @@ export default function App() {
   // A plan thread, or one that was, has a design to show.
   const designThread = !!thread && modeOf(thread) === "design";
   const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan || designThread || !!thread?.shared?.design;
-  // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
+  // The way back to the workflow, then Plan → Build → Review: shown on every stage of a pipeline, and on a plan
   // or build thread that has output to hand on.
   const pipelineBar =
     activeId && rpcRef.current ? (
-      <PipelineBar
-        rpc={rpcRef.current}
-        threads={threads}
-        threadId={activeId}
-        working={running.length > 0 || busy}
-        ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
-        reviewHarness={
-          thread?.soloRuntime?.harness ||
-          settings?.roles.find((r) => r.id === "reviewer")?.harness ||
-          settings?.roles.find((r) => r.id === "orchestrator")?.harness
-        }
-        onOpenThread={selectThreadStable}
-        onThreadsChanged={refreshThreadList}
-        onError={setError}
-      />
+      <>
+        <WorkflowLink threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
+        <PipelineBar
+          rpc={rpcRef.current}
+          threads={threads}
+          threadId={activeId}
+          working={running.length > 0 || busy}
+          ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
+          reviewHarness={
+            thread?.soloRuntime?.harness ||
+            settings?.roles.find((r) => r.id === "reviewer")?.harness ||
+            settings?.roles.find((r) => r.id === "orchestrator")?.harness
+          }
+          onOpenThread={selectThreadStable}
+          onThreadsChanged={refreshThreadList}
+          onError={setError}
+        />
+      </>
     ) : null;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.

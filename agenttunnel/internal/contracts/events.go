@@ -259,6 +259,9 @@ type ThreadCreated struct {
 	// PipelineFrom is the thread whose output this one carries on: the plan a
 	// build implements, or the build a review reads. Empty outside a pipeline.
 	PipelineFrom ThreadID `json:"pipelineFrom,omitempty"`
+	// WorkflowFrom is the thread showing the workflow run that opened this one
+	// as a stage, so the stage can lead back to it.
+	WorkflowFrom ThreadID `json:"workflowFrom,omitempty"`
 	// Owner records who started the thread: user or orchestrator. Empty on
 	// logs recorded before owners existed, which read as the user.
 	Owner ThreadOwner `json:"owner,omitempty"`

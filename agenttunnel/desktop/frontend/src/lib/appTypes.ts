@@ -87,6 +87,8 @@ export type ThreadState = {
   reviewFixes?: ReviewFixLink[] | null;
   /** The workflow run this thread shows; the run itself is read via workflow.runGet. */
   workflowRun?: string;
+  /** The thread showing the workflow run that opened this stage. */
+  workflowFrom?: string;
   /** Findings posted as comments on the request, by finding key. */
   reviewPublished?: { key: string; url: string }[] | null;
   /** The first review of a multi-request batch; absent for a single review. */

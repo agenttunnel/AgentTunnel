@@ -477,6 +477,7 @@ func (d *Dispatcher) wfCreate(ctx context.Context, r *workflow.Run, from *domain
 		err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: id,
 			Title: title, ProjectID: r.ProjectID, General: r.General, Owner: contracts.ThreadOwnerUser,
+			WorkflowFrom: contracts.ThreadID(r.ThreadID),
 		})
 		return id, err
 	}
@@ -484,7 +485,8 @@ func (d *Dispatcher) wfCreate(ctx context.Context, r *workflow.Run, from *domain
 	create := contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdThreadCreate, ThreadID: child,
 		Title: title, ProjectID: from.ProjectID, General: from.General, PipelineFrom: from.ID,
-		Owner: contracts.ThreadOwnerUser,
+		WorkflowFrom: contracts.ThreadID(r.ThreadID),
+		Owner:        contracts.ThreadOwnerUser,
 	}
 	if sharesCheckout {
 		create.Worktree = inheritWorktree(from.Worktree)
@@ -664,6 +666,7 @@ func (d *Dispatcher) wfShow(ctx context.Context, id contracts.ThreadID, r *workf
 	} else if st.Title == contracts.DefaultThreadTitle {
 		cmds = append(cmds, contracts.Command{Type: contracts.CmdThreadRename, Title: wfThreadTitle(r.Task)})
 	}
+	r.ThreadID = string(id)
 	return d.wfDispatchAll(ctx, id, cmds...)
 }
 
