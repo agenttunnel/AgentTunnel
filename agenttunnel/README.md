@@ -70,9 +70,11 @@ into `~/.local/bin`, and copies `atd` and `agenttunnel` there too:
 curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/install-agenttunnel-go.sh | sh
 ```
 
+Run from a terminal, it is a guided setup: it checks for agent CLIs, git, and `gh`, asks what to set up (app, always-on service, `PATH`), and confirms before changing anything. Pass `--yes` (`| sh -s -- --yes`) to accept the defaults without prompts. Without a terminal, under CI, or in an agent session it asks nothing and leaves your shell config alone.
+
 **Linux / Windows** — the installer writes `atd` (the daemon), `agenttunnel` (the CLI),
-and `agenttunnel-desktop` (the desktop client) to `~/.local/bin`. Add that directory to `PATH` if it is
-not there already.
+and `agenttunnel-desktop` (the desktop client) to `~/.local/bin`. The guided setup offers to add that
+directory to `PATH`.
 
 The installer registers `atd` as an always-on service, and that daemon owns the
 **⌥T launcher** (`Alt+T` off macOS): it opens from any app, even with the

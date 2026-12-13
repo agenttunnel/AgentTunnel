@@ -8,6 +8,12 @@
 # Usage:
 #   curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/install-agenttunnel-go.sh | sh
 #
+# Run from a terminal (curl | sh included, answers come from /dev/tty) this is a
+# guided setup: it asks about the macOS app, the always-on service and PATH,
+# confirms before changing anything, then offers to open the app. Pass -y/--yes
+# to accept every default without asking. Without a terminal, under CI, or in an
+# agent session it asks nothing and leaves shell config alone.
+#
 # Install also registers atd as an always-on service (launchd, systemd --user,
 # or Task Scheduler) through `agenttunnel daemon install`. Re-running the install
 # updates in place and restarts that service so it runs the new atd.
@@ -30,6 +36,8 @@
 #   AGENTTUNNEL_REPO         GitHub repository (default: agenttunnel/AgentTunnel).
 #   AGENTTUNNEL_BASE_URL     Override the release download base URL.
 #   AGENTTUNNEL_NO_SERVICE   Set to 1 to skip registering the always-on service.
+#   AGENTTUNNEL_NONINTERACTIVE  Set to 1 to never prompt.
+#   AGENTTUNNEL_TTY          Where answers are read from (default: /dev/tty).
 set -eu
 
 # The pre-hotkey login item. Install removes it so two processes never fight
@@ -43,12 +51,17 @@ version="${AGENTTUNNEL_VERSION:-latest}"
 install_dir="${AGENTTUNNEL_INSTALL_DIR:-${HOME:-/tmp}/.local/bin}"
 app_dir="${AGENTTUNNEL_APP_DIR:-${HOME:-/tmp}/Applications}"
 
+# Marks the PATH line setup adds to a shell config, so it can be found again.
+path_marker="# added by the AgentTunnel installer"
+
 mode=install
+assume_yes=0
 for arg in "$@"; do
   case "$arg" in
     --uninstall) mode=uninstall ;;
+    -y | --yes) assume_yes=1 ;;
     -h | --help)
-      echo "usage: install.sh [--uninstall]"
+      echo "usage: install.sh [--yes] [--uninstall]"
       exit 0
       ;;
     *)
@@ -147,6 +160,13 @@ uninstall() {
   if [ "$failed" -ne 0 ]; then
     return 1
   fi
+  # The line stays: other tools may live in the same directory.
+  for rc in "${ZDOTDIR:-${HOME:-/tmp}}/.zshrc" "${HOME:-/tmp}/.bashrc" "${HOME:-/tmp}/.bash_profile" \
+    "${HOME:-/tmp}/.profile" "${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/fish/conf.d/agenttunnel.fish"; do
+    if [ -f "$rc" ] && grep -qF "$path_marker" "$rc"; then
+      echo "uninstall: left the PATH line in $rc; delete it if nothing else needs it."
+    fi
+  done
   echo "uninstall: AgentTunnel is removed. Threads and settings were kept in ${HOME:-/tmp}/.agenttunnel."
   echo "uninstall: to delete them too (this cannot be undone): rm -rf \"${HOME:-/tmp}/.agenttunnel\""
 }
@@ -165,6 +185,164 @@ case "$(uname -m)" in
     ;;
 esac
 
+for tool in curl tar; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "install: ${tool} is required; install it and run this again" >&2
+    exit 1
+  fi
+done
+
+interactive=0
+if [ "$assume_yes" -eq 0 ] && [ "${AGENTTUNNEL_NONINTERACTIVE:-}" != 1 ] &&
+  [ -z "${CI:-}" ] && [ -z "${AT_AGENT_ID:-}" ]; then
+  # Under curl | sh stdin is the script itself, so answers come from the terminal.
+  tty="${AGENTTUNNEL_TTY:-}"
+  if [ -z "$tty" ] && [ -t 1 ]; then
+    tty=/dev/tty
+  fi
+  if [ -n "$tty" ] && (: <"$tty") 2>/dev/null; then
+    exec 3<"$tty"
+    interactive=1
+  fi
+fi
+
+bold="" reset=""
+if [ "$interactive" -eq 1 ] && [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  bold="$(printf '\033[1m')"
+  reset="$(printf '\033[0m')"
+fi
+
+heading() {
+  printf '\n%s%s%s\n' "$bold" "$1" "$reset"
+}
+
+# confirm asks a yes/no question that defaults to yes. Without a terminal the
+# answer is the default.
+confirm() {
+  [ "$interactive" -eq 1 ] || return 0
+  while :; do
+    printf '%s [Y/n] ' "$1"
+    if ! IFS= read -r answer <&3; then
+      printf '\n'
+      echo "install: no answer; stopping." >&2
+      exit 1
+    fi
+    case "$answer" in
+      "" | y | Y | yes | YES | Yes) return 0 ;;
+      n | N | no | NO | No) return 1 ;;
+      *) echo "Please answer y or n." ;;
+    esac
+  done
+}
+
+# AgentTunnel drives agent CLIs the user installs and signs in to themselves, so
+# say up front what is missing. Nothing here is required to install.
+check_prerequisites() {
+  heading "Checking your machine"
+  found=""
+  for harness in claude codex opencode pi commandcode; do
+    if command -v "$harness" >/dev/null 2>&1; then
+      found="$found $harness"
+    fi
+  done
+  if [ -n "$found" ]; then
+    echo "  agent CLIs:$found"
+  else
+    echo "  no agent CLI found. Install and sign in to at least one before your first thread:"
+    echo "  claude (Claude Code), codex, opencode, pi, or commandcode."
+  fi
+  command -v git >/dev/null 2>&1 || echo "  git is missing: projects need it for worktrees."
+  command -v gh >/dev/null 2>&1 || echo "  gh (GitHub CLI) is missing: needed only for pull requests."
+  if [ "$os" = linux ]; then
+    ldconfig_bin="$(command -v ldconfig || echo /sbin/ldconfig)"
+    if [ -x "$ldconfig_bin" ]; then
+      libs="$("$ldconfig_bin" -p 2>/dev/null || true)"
+      case "$libs" in
+        *libgtk-4.so*libwebkitgtk-6.0.so* | *libwebkitgtk-6.0.so*libgtk-4.so*) ;;
+        *)
+          echo "  the desktop app needs GTK 4 and WebKitGTK 6.0. On Debian or Ubuntu:"
+          echo "    sudo apt-get install libgtk-4-1 libwebkitgtk-6.0-4"
+          ;;
+      esac
+    fi
+  fi
+}
+
+# The shell config that new terminals read, chosen from the login shell.
+shell_rc() {
+  case "${SHELL:-}" in
+    */zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
+    */bash)
+      if [ "$os" = darwin ]; then echo "$HOME/.bash_profile"; else echo "$HOME/.bashrc"; fi
+      ;;
+    */fish) echo "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/agenttunnel.fish" ;;
+    *) echo "$HOME/.profile" ;;
+  esac
+}
+
+add_to_path() {
+  rc="$(shell_rc)"
+  case "$rc" in
+    *.fish) line="fish_add_path '${install_dir}' ${path_marker}" ;;
+    *) line="export PATH='${install_dir}':\"\$PATH\" ${path_marker}" ;;
+  esac
+  if [ -f "$rc" ] && grep -qF "$line" "$rc"; then
+    echo "install: ${rc} already adds ${install_dir} to PATH; open a new terminal"
+  elif mkdir -p "$(dirname "$rc")" && printf '\n%s\n' "$line" >>"$rc"; then
+    echo "install: added ${install_dir} to PATH in ${rc}; open a new terminal"
+  else
+    echo "install: warning: cannot write ${rc}; add this line yourself:" >&2
+    echo "  $line" >&2
+  fi
+}
+
+install_app=1
+install_service=1
+[ "${AGENTTUNNEL_NO_SERVICE:-}" != 1 ] || install_service=0
+edit_path=0
+case ":${PATH:-}:" in
+  *":${install_dir}:"*) ;;
+  *)
+    # Only with consent (a prompt or --yes), never from an agent session, and
+    # only for a directory that can be quoted safely.
+    if { [ "$interactive" -eq 1 ] || [ "$assume_yes" -eq 1 ]; } && [ -z "${AT_AGENT_ID:-}" ] && [ -n "${HOME:-}" ]; then
+      case "$install_dir" in
+        *\'*) ;;
+        *) edit_path=1 ;;
+      esac
+    fi
+    ;;
+esac
+
+if [ "$interactive" -eq 1 ]; then
+  heading "AgentTunnel setup"
+  echo "  version:   ${version} (${os}/${arch})"
+  echo "  commands:  ${install_dir}"
+  if [ -f "$install_dir/atd" ] || [ -f "$install_dir/atd.exe" ]; then
+    echo "  An existing install was found; it will be updated. Threads and settings are kept."
+  fi
+  check_prerequisites
+
+  heading "Choose what to set up"
+  # An installed app is always updated, so it never falls behind the daemon.
+  if [ "$os" = darwin ] && [ ! -d "$app_dir/AgentTunnel.app" ]; then
+    confirm "Install the desktop app into ${app_dir}?" || install_app=0
+  fi
+  if [ "$install_service" -eq 1 ]; then
+    echo "The always-on service starts the daemon at login and restarts it after a crash."
+    confirm "Set up the always-on service?" || install_service=0
+  fi
+  if [ "$edit_path" -eq 1 ]; then
+    confirm "Add ${install_dir} to PATH in $(shell_rc)?" || edit_path=0
+  fi
+  echo
+  if ! confirm "Proceed with the install?"; then
+    echo "install: cancelled; nothing was changed."
+    exit 0
+  fi
+  heading "Installing"
+fi
+
 if [ -n "${AGENTTUNNEL_BASE_URL:-}" ]; then
   base="${AGENTTUNNEL_BASE_URL%/}"
 elif [ "$version" = "latest" ]; then
@@ -174,7 +352,10 @@ else
 fi
 
 tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t agenttunnel)"
-trap 'rm -rf "$tmpdir"' EXIT INT TERM
+trap 'rm -rf "$tmpdir"' EXIT
+# A signal must stop the install, not just clean up and carry on.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Create the destination before any cp. A dangling ~/.local/bin symlink is the
 # usual cause of "cp: ... No such file or directory" here.
@@ -187,7 +368,7 @@ fi
 # The desktop app bundle is what gives macOS its Dock/Launchpad icon. Older
 # releases only shipped bare binaries, so treat it as best effort and fall back.
 app_binary=""
-if [ "$os" = "darwin" ]; then
+if [ "$os" = "darwin" ] && [ "$install_app" -eq 1 ]; then
   app_asset="AgentTunnel-darwin-${arch}.app.tar.gz"
   echo "install: downloading ${base}/${app_asset}"
   if curl -fsSL "${base}/${app_asset}" -o "$tmpdir/$app_asset"; then
@@ -256,6 +437,8 @@ cli="$install_dir/agenttunnel"
 [ -f "$cli" ] || cli="$install_dir/agenttunnel.exe"
 if [ "${AGENTTUNNEL_NO_SERVICE:-}" = 1 ]; then
   echo "install: always-on service skipped (AGENTTUNNEL_NO_SERVICE=1)"
+elif [ "$install_service" -eq 0 ]; then
+  echo "install: always-on service skipped; to set it up later: $cli daemon install"
 elif [ -n "${AT_AGENT_ID:-}" ]; then
   # The CLI refuses service changes inside an agent session; registering the service is the user's call.
   echo "install: always-on service skipped: this is an agent session (AT_AGENT_ID is set)."
@@ -265,7 +448,7 @@ elif [ ! -x "$cli" ]; then
 else
   # Registration is optional: headless Linux, containers and WSL have no systemd --user session.
   # The binaries are already installed, so a failure warns and the install still succeeds.
-  if ! "$cli" daemon install; then
+  if ! "$cli" daemon install </dev/null; then
     echo "install: warning: cannot register the always-on service; the binaries are installed and atd still runs on demand." >&2
     echo "install: fix the error above and run: $cli daemon install" >&2
     echo "install: or rerun with AGENTTUNNEL_NO_SERVICE=1 to skip the service." >&2
@@ -300,7 +483,24 @@ fi
 case ":${PATH:-}:" in
   *":${install_dir}:"*) ;;
   *)
-    echo "install: add ${install_dir} to PATH, for example:"
-    echo "  export PATH=\"${install_dir}:\$PATH\""
+    if [ "$edit_path" -eq 1 ]; then
+      add_to_path
+    else
+      echo "install: add ${install_dir} to PATH, for example:"
+      echo "  export PATH=\"${install_dir}:\$PATH\""
+    fi
     ;;
 esac
+
+if [ "$interactive" -eq 1 ]; then
+  heading "Next steps"
+  echo "  1. Sign in to your agent CLI (for example, run: claude)"
+  echo "  2. Open a project: agenttunnel desktop <project-dir>"
+  echo "     or work in the terminal: agenttunnel tui"
+  if [ "$os" = darwin ] && [ -n "$app_binary" ]; then
+    echo
+    if confirm "Open AgentTunnel now?"; then
+      open "$app_dir/AgentTunnel.app" || echo "install: warning: cannot open the app; open it from ${app_dir}" >&2
+    fi
+  fi
+fi

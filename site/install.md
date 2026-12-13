@@ -18,19 +18,22 @@ On macOS, Linux, and Windows, run:
 curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/install-agenttunnel-go.sh | sh
 ```
 
+Run from a terminal, it is a guided setup: it checks for agent CLIs, git, and `gh`, asks what to set up (app, always-on service, `PATH`), and confirms before changing anything. Pass `--yes` (`| sh -s -- --yes`) to accept the defaults without prompts. Without a terminal, under CI, or in an agent session it asks nothing and leaves your shell config alone.
+
 The installer:
 
 - puts `AgentTunnel.app` in `~/Applications` (macOS),
 - puts `atd`, `agenttunnel`, and `agenttunnel-desktop` in `~/.local/bin`,
 - registers `atd` as an always-on service (launchd, `systemd --user`, or Task Scheduler) so the daemon runs from login. That daemon owns the [⌥T launcher](desktop-app.html): on macOS it holds the shortcut itself, so ⌥T opens the launcher from any app even with the desktop app closed. An older install's launcher login item is removed.
 
-Make sure `~/.local/bin` is on your `PATH`.
+If `~/.local/bin` is not on your `PATH`, the guided setup offers to add it to your shell config. Otherwise add it yourself.
 
 ### Installer options
 
 | Variable | Effect |
 | --- | --- |
 | `AGENTTUNNEL_NO_SERVICE=1` | skip the always-on service |
+| `AGENTTUNNEL_NONINTERACTIVE=1` | never prompt |
 | `AGENTTUNNEL_INSTALL_DIR` | install the binaries somewhere other than `~/.local/bin` |
 | `AGENTTUNNEL_APP_DIR` | install the app somewhere other than `~/Applications` |
 | `AGENTTUNNEL_VERSION=vX.Y.Z` | pin a release. Use `main-<sha>` for a prerelease. |

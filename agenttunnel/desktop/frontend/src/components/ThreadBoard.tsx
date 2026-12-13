@@ -1,4 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState, type DragEvent } from "react";
+import { MODE_MARK, modeIdentity } from "../lib/modeStyle";
+import { modeOf, type Mode } from "../lib/pipeline";
 
 /** The PR a thread's worktree branch has, from the daemon's pr.states. */
 export type ThreadPR = {
@@ -29,6 +31,8 @@ export type BoardThread = {
   updatedAt?: string;
   /** Filed by the user; lands the thread in the Archived column. */
   archived?: boolean;
+  /** The thread's type, same hues and glyphs as the sidebar row and card. */
+  mode?: Mode;
   runningAgents?: number;
   worktree?: { branch: string } | null;
   /** A draft has not had its first turn yet: no worktree and no agents. */
@@ -180,9 +184,10 @@ export const ThreadBoardCard = memo(function ThreadBoardCard({
 }) {
   const branch = thread.worktree?.branch;
   const draft = !!thread.draft;
+  const mode = modeOf(thread);
   return (
     <div
-      className={`thread-card tb-card${selected ? " selected" : ""}`}
+      className={`thread-card tb-card${selected ? " selected" : ""} ${modeIdentity(thread)}`}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
@@ -203,6 +208,7 @@ export const ThreadBoardCard = memo(function ThreadBoardCard({
     >
       <div className="tc-head">
         <span className={`dot ${DOT_CLASS[column]}`} aria-hidden="true" />
+        <span className="mode-mark" aria-hidden="true">{MODE_MARK[mode]}</span>
         <div className="tc-title" title={thread.title}>
           {thread.title}
         </div>

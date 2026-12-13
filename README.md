@@ -37,15 +37,14 @@ Spotlight/Launchpad) and links the terminal command into `~/.local/bin`:
 curl -fsSL https://github.com/agenttunnel/AgentTunnel/releases/latest/download/install-agenttunnel-go.sh | sh
 ```
 
+Run from a terminal, it is a guided setup: it checks for agent CLIs, git, and `gh`, asks what to set up (app, always-on service, `PATH`), and confirms before changing anything. Pass `--yes` (`| sh -s -- --yes`) to accept the defaults without prompts. Without a terminal, under CI, or in an agent session it asks nothing and leaves your shell config alone.
+
 **Linux / Windows** — the installer (or the release tarball) provides `atd`,
 the daemon, `agenttunnel`, the CLI, and `agenttunnel-desktop`, the desktop client. Linux needs GTK 4 and
 WebKitGTK 6.0 at runtime.
 
-The installer also keeps the **⌥T launcher** available: a login item starts the
-desktop app hidden (`agenttunnel-desktop --background`), so ⌥T (`Alt+T` off
-macOS) opens a Raycast-style panel from any app. The window stays closed until
-you reopen the app; ⌘Q keeps it quit until the next login.
-`AGENTTUNNEL_NO_LAUNCHER=1` skips the login item.
+The installer also registers `atd` as an always-on service, and that daemon owns
+the **⌥T launcher** (`Alt+T` off macOS). `AGENTTUNNEL_NO_SERVICE=1` skips it.
 
 To build a DMG locally instead:
 

@@ -8,6 +8,8 @@ import { soloHue } from "../../lib/soloIdentity";
 import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
+import { MODE_LABEL, MODE_MARK, modeIdentity } from "../../lib/modeStyle";
+import { modeOf } from "../../lib/pipeline";
 import { arrangeThreads, clusterRows, placeOf, threadSearchScore, visibleThreadRows } from "../../lib/threads";
 import { ThreadAge, fmtUpdated } from "../ThreadClock";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../../lib/threadStatus";
@@ -74,9 +76,10 @@ export function useProjectThreads(threads: ThreadSummary[], projectId: string | 
 }
 
 /** A row's tooltip: the details the one-line row leaves out. */
-function rowTitle(t: ThreadSummary, label: string, run?: WorkflowRun): string {
+function rowTitle(t: ThreadSummary, label: string, modeLabel: string, run?: WorkflowRun): string {
   const steps = run ? stepProgress(run) : null;
   const facts = [
+    modeLabel,
     label,
     t.stale ? "Stale" : "",
     run ? `Workflow ${run.def.name} — ${run.status}${steps ? `, ${steps.done}/${steps.total} steps` : ""}` : "",
@@ -147,13 +150,14 @@ export const ThreadList = memo(function ThreadList({
           const attn = needsAttention(status);
           const run = runOfThread(t, runs);
           const steps = run ? stepProgress(run) : null;
+          const mode = modeOf(t);
           return (
           <div
             key={t.id}
-            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${run ? " wf-row" : ""}${t.workflow ? " workflow" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
+            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${run ? " wf-row" : ""}${t.workflow ? " workflow" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""} ${modeIdentity(t)}`}
             style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
             {...clickable(() => onSelect(t.id))}
-            title={rowTitle(t, label, run)}
+            title={rowTitle(t, label, MODE_LABEL[mode], run)}
             aria-current={t.id === activeId ? "true" : undefined}
             onContextMenu={(e) => onMenu(t, e)}
             draggable
@@ -167,6 +171,7 @@ export const ThreadList = memo(function ThreadList({
             )}
             <div className="t">
               <span className={`row-dot ${run ? "wf" : status}`} aria-label={label || undefined} />
+              <span className="mode-mark" aria-hidden="true">{MODE_MARK[mode]}</span>
               <span className="row-title">{t.title}</span>
               {run && steps && (
                 <span className={`row-wf ${run.status}`} title={`${run.def.name} — ${run.status}`}>
