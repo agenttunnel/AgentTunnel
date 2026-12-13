@@ -6630,6 +6630,61 @@ button.danger-text {
 [data-theme="catppuccin-latte"] .solo-accent {
   --hue: color-mix(in srgb, var(--hue-base) 55%, #000);
 }
+
+/* --- thread-mode identity ----------------------------------------------
+   One hue and one glyph per thread type (design, plan, implement, review),
+   the same in every surface that shows threads: the sidebar row's glyph and
+   leading stripe, the thread card's glyph, label chip, and top stripe, the
+   board card, and the pipeline strip's stage pills (pipeline.css). A mode's
+   hue is fixed data from lib/modeStyle.ts, so every client agrees without
+   storing anything. Distinct from the solo-id wash, which says *who* runs
+   the thread; the two share a row without competing — the mode hue rides
+   the leading edge, the solo hue the background. */
+.mode-design {
+  --mode-hue: #a78bfa;
+}
+.mode-plan {
+  --mode-hue: #7aa2f7;
+}
+.mode-implement {
+  --mode-hue: #5fd39b;
+}
+.mode-review {
+  --mode-hue: #e5b567;
+}
+.mode-mark {
+  flex: none;
+  color: var(--mode-hue);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+}
+.thread-row.mode-identity {
+  box-shadow: inset 2px 0 0 var(--mode-hue);
+}
+.thread-card.mode-identity {
+  box-shadow: inset 0 2px 0 var(--mode-hue);
+}
+/* The card's word for its mode, beside the title; the owner chip's shape. */
+.tc-mode {
+  flex: none;
+  color: var(--mode-hue);
+  border: 1px solid color-mix(in srgb, var(--mode-hue) 45%, transparent);
+  border-radius: var(--r-sm);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  padding: 0 5px;
+}
+/* Pastel hues are text-poor on paper, so the light themes darken them. */
+[data-theme="solarized-light"] .mode-mark,
+[data-theme="solarized-light"] .tc-mode,
+[data-theme="catppuccin-latte"] .mode-mark,
+[data-theme="catppuccin-latte"] .tc-mode {
+  color: color-mix(in srgb, var(--mode-hue) 55%, #000);
+}
 /* A base-panel ring keeps the status dot readable over any tint. */
 .graph-node .dot {
   box-shadow: 0 0 0 2px var(--panel);

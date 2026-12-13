@@ -4,6 +4,8 @@
 
 import { memo, type MouseEvent } from "react";
 import type { ThreadSummary } from "../lib/appTypes";
+import { MODE_LABEL, MODE_MARK, modeIdentity } from "../lib/modeStyle";
+import { modeOf } from "../lib/pipeline";
 import { soloHue } from "../lib/soloIdentity";
 import { clickable } from "../lib/switchProps";
 import { useProjectThreads } from "./Sidebar/ThreadList";
@@ -75,18 +77,21 @@ export const ProjectThreads = memo(function ProjectThreads({
             const tint = t.soloRuntime ? `solo-identity ${soloHue(t.id)}` : "";
             const status = threadStatus(t);
             const label = STATUS_LABEL[status];
+            const mode = modeOf(t);
             return (
               <div
-                className={`thread-card${t.stale ? " is-stale" : ""}${needsAttention(status) ? " attn" : ""}${tint ? ` ${tint}` : ""}`}
+                className={`thread-card${t.stale ? " is-stale" : ""}${needsAttention(status) ? " attn" : ""}${tint ? ` ${tint}` : ""} ${modeIdentity(t)}`}
                 key={t.id}
                 style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
                 {...clickable(() => onSelect(t.id))}
                 onContextMenu={(e) => onMenu(t, e)}
               >
                 <div className="tc-head">
+                  <span className="mode-mark" aria-hidden="true">{MODE_MARK[mode]}</span>
                   <div className="tc-title" title={t.title}>
                     {t.title}
                   </div>
+                  <span className="tc-mode">{MODE_LABEL[mode]}</span>
                   {t.owner === "orchestrator" && (
                     <span className="tc-owner" title="Started by the orchestrator">
                       Orchestrator
