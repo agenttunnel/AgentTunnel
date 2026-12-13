@@ -1,9 +1,8 @@
 import { useState } from "react";
 import type { ThreadSummary } from "../App";
+import { MODE_LABEL } from "../lib/modeStyle";
 import { modeOf, nextStages, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
 import type { Rpc } from "../lib/rpc";
-
-const LABEL: Record<Mode, string> = { design: "Design", plan: "Plan", implement: "Implement", review: "Review" };
 
 /** The forward button for each handoff. A stage can hand on to more than one (a design to a plan or an implement). */
 const FORWARD: Partial<Record<Mode, Partial<Record<Mode, string>>>> = {
@@ -107,19 +106,19 @@ export function PipelineBar({
               {t ? (
                 <button
                   type="button"
-                  className={`pl-stage${t.id === threadId ? " on" : ""}`}
+                  className={`pl-stage ${s}${t.id === threadId ? " on" : ""}`}
                   aria-current={t.id === threadId ? "step" : undefined}
                   title={busy ? `${t.title} (working)` : t.title}
                   onClick={() => t.id !== threadId && onOpenThread(t.id)}
                 >
                   <span className={`pl-dot${busy ? " busy" : ""}`} aria-hidden="true" />
-                  <span className="pl-name">{LABEL[s]}</span>
+                  <span className="pl-name">{MODE_LABEL[s]}</span>
                   <span className="pl-title">{t.title}</span>
                 </button>
               ) : (
                 <span className="pl-stage empty">
                   <span className="pl-dot" aria-hidden="true" />
-                  <span className="pl-name">{LABEL[s]}</span>
+                  <span className="pl-name">{MODE_LABEL[s]}</span>
                 </span>
               )}
             </li>
@@ -129,7 +128,7 @@ export function PipelineBar({
       <div className="pl-actions">
         {prev && (
           <button type="button" className="ghost sm" onClick={() => setForm(form === "back" ? null : "back")}>
-            ← Send back to {LABEL[modeOf(prev)].toLowerCase()}
+            ← Send back to {MODE_LABEL[modeOf(prev)].toLowerCase()}
           </button>
         )}
         {targets.map((to) => (
@@ -166,7 +165,7 @@ export function PipelineBar({
             }}
             placeholder={
               form === "back"
-                ? `What should the ${prev ? LABEL[modeOf(prev)].toLowerCase() : ""} change?`
+                ? `What should the ${prev ? MODE_LABEL[modeOf(prev)].toLowerCase() : ""} change?`
                 : "Anything to add for the next stage? (optional)"
             }
           />

@@ -8,6 +8,8 @@ import { soloHue } from "../../lib/soloIdentity";
 import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
+import { MODE_LABEL, MODE_MARK, modeIdentity } from "../../lib/modeStyle";
+import { modeOf } from "../../lib/pipeline";
 import { arrangeThreads, placeOf, threadSearchScore, visibleThreadRows } from "../../lib/threads";
 import { ThreadAge, fmtUpdated } from "../ThreadClock";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../../lib/threadStatus";
@@ -58,8 +60,9 @@ export function useProjectThreads(threads: ThreadSummary[], projectId: string | 
 }
 
 /** A row's tooltip: the details the one-line row leaves out. */
-function rowTitle(t: ThreadSummary, label: string): string {
+function rowTitle(t: ThreadSummary, label: string, modeLabel: string): string {
   const facts = [
+    modeLabel,
     label,
     t.stale ? "Stale" : "",
     t.messages > 0 ? `${t.messages} msg${t.messages === 1 ? "" : "s"}` : "",
@@ -112,13 +115,14 @@ export const ThreadList = memo(function ThreadList({
           const status = threadStatus(t);
           const label = STATUS_LABEL[status];
           const attn = needsAttention(status);
+          const mode = modeOf(t);
           return (
           <div
             key={t.id}
-            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
+            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""} ${modeIdentity(t)}`}
             style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
             {...clickable(() => onSelect(t.id))}
-            title={rowTitle(t, label)}
+            title={rowTitle(t, label, MODE_LABEL[mode])}
             aria-current={t.id === activeId ? "true" : undefined}
             onContextMenu={(e) => onMenu(t, e)}
             draggable
@@ -132,6 +136,7 @@ export const ThreadList = memo(function ThreadList({
             )}
             <div className="t">
               <span className={`row-dot ${status}`} aria-label={label || undefined} />
+              <span className="mode-mark" aria-hidden="true">{MODE_MARK[mode]}</span>
               <span className="row-title">{t.title}</span>
               {t.waiting && (
                 <span className="row-scheduled" title={`Scheduled — waiting on ${t.waiting.dependsOn.length} thread${t.waiting.dependsOn.length === 1 ? "" : "s"}`}>
