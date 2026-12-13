@@ -2238,6 +2238,13 @@ export default function App() {
         }
         if (threadId) {
           setActiveId(threadId);
+          // Opening acks: when this thread is already the active one the state
+          // change above is a no-op, so the markSeen effect on activeId never
+          // refires and the thread's waiting decisions would stay lit on the
+          // pill. Every source of an app.open rides this ack (a forwarded
+          // `agenttunnel open`, the launcher overlay), like the island's own
+          // open, which sends it for its rows.
+          rpc.call("thread.markSeen", { threadId }).catch(() => undefined);
           reloadThreads();
         }
         // Show first: the window may be hidden (a background start, or closed under keep-running).
