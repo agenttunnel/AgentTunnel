@@ -2,13 +2,13 @@
 // search text lives in threadSearch, shared with the threads screen, so a
 // keystroke re-renders the lists that filter by it and nothing else.
 
-import { memo, useMemo, useState, type MouseEvent } from "react";
+import { Fragment, memo, useMemo, useState, type MouseEvent } from "react";
 import type { ThreadSummary } from "../../App";
 import { soloHue } from "../../lib/soloIdentity";
 import { beginThreadDrag, endThreadDrag } from "../../lib/threadDrag";
 import { createStore, useStoreField } from "../../lib/store";
 import { clickable } from "../../lib/switchProps";
-import { arrangeThreads, placeOf, threadSearchScore, visibleThreadRows } from "../../lib/threads";
+import { arrangeThreads, clusterRows, placeOf, threadSearchScore, visibleThreadRows } from "../../lib/threads";
 import { ThreadAge, fmtUpdated } from "../ThreadClock";
 import { needsAttention, STATUS_LABEL, threadStatus } from "../../lib/threadStatus";
 
@@ -86,6 +86,9 @@ export const ThreadList = memo(function ThreadList({
   onDelete: (t: ThreadSummary) => void;
 }) {
   const { projectThreads, query } = useProjectThreads(threads, projectId);
+  const sections = useMemo(() => clusterRows(projectThreads), [projectThreads]);
+  // Headings appear only once a group exists, so a list with no labels looks as it always did.
+  const grouped = sections.some((s) => s.group !== "");
   // Threads whose subthreads are hidden in the sidebar. The row's caret toggles
   // this, so a long tree can be folded away; clicking the row only selects it.
   const [collapsedThreads, setCollapsedThreads] = useState<ReadonlySet<string>>(() => new Set());
@@ -108,7 +111,15 @@ export const ThreadList = memo(function ThreadList({
             {query !== "" ? "No threads match that search." : "No threads yet"}
           </div>
         )}
-        {visibleThreadRows(projectThreads, collapsedThreads, (t) => t.id).map((t) => {
+        {sections.map((section) => (
+          <Fragment key={section.group}>
+            {grouped && (
+              <div className="thread-group-head" role="heading" aria-level={3}>
+                <span className="thread-group-name">{section.group || "Ungrouped"}</span>
+                <span className="thread-group-count">{section.rows.length}</span>
+              </div>
+            )}
+        {visibleThreadRows(section.rows, collapsedThreads, (t) => t.id).map((t) => {
           const status = threadStatus(t);
           const label = STATUS_LABEL[status];
           const attn = needsAttention(status);
@@ -201,6 +212,8 @@ export const ThreadList = memo(function ThreadList({
           </div>
           );
         })}
+          </Fragment>
+        ))}
       </div>
     </>
   );

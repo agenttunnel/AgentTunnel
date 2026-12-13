@@ -25,6 +25,7 @@ const (
 	EvtAutoModeSet             EventType = "thread.automode-set"
 	EvtAutoApprovedModelsSet   EventType = "thread.auto-approved-models-set"
 	EvtArchiveSet              EventType = "thread.archive-set"
+	EvtGroupSet                EventType = "thread.group-set"
 	EvtThreadSeen              EventType = "thread.seen"
 	EvtStatusPeriodSet         EventType = "thread.status-period-set"
 	EvtPeerMailboxSet          EventType = "thread.peer-mailbox-set"
@@ -152,6 +153,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[AutoApprovedModelsSet](data)
 	case EvtArchiveSet:
 		return decodePayload[ArchiveSet](data)
+	case EvtGroupSet:
+		return decodePayload[GroupSet](data)
 	case EvtThreadSeen:
 		return decodePayload[ThreadSeen](data)
 	case EvtStatusPeriodSet:
@@ -406,6 +409,12 @@ func (AutoApprovedModelsSet) eventType() EventType { return EvtAutoApprovedModel
 type ArchiveSet struct{ Archived bool }
 
 func (ArchiveSet) eventType() EventType { return EvtArchiveSet }
+
+// GroupSet labels a thread with the group it sits in. Threads with the same
+// label are one group; an empty label takes the thread out of its group.
+type GroupSet struct{ Group string }
+
+func (GroupSet) eventType() EventType { return EvtGroupSet }
 
 // ThreadSeen records that a user opened the thread after its newest completed
 // turn, clearing its "unseen" state. The envelope's time is the view time.

@@ -65,6 +65,30 @@ export function arrangeThreads<T extends { id: string; parentThreadId?: string }
   return out;
 }
 
+/** One group's rows in the sidebar. The ungrouped section has an empty group. */
+export type ThreadSection<T> = { group: string; rows: ThreadRow<T>[] };
+
+/**
+ * Splits arranged rows into group sections. Ungrouped threads come first, then
+ * each named group in the order its first thread appears, so the daemon's
+ * recency order survives. A subthread stays with the top-level thread it sits
+ * under, whatever group the subthread itself carries. Rows arrive depth-first,
+ * so a row deeper than the top level belongs to the row before it.
+ */
+export function clusterRows<T extends { group?: string }>(rows: ThreadRow<T>[]): ThreadSection<T>[] {
+  const sections = new Map<string, ThreadRow<T>[]>();
+  let group = "";
+  for (const row of rows) {
+    if (row.depth === 0) group = row.group ?? "";
+    let list = sections.get(group);
+    if (!list) sections.set(group, (list = []));
+    list.push(row);
+  }
+  const ungrouped = sections.get("");
+  const named = [...sections].filter(([g]) => g !== "").map(([group, rows]) => ({ group, rows }));
+  return ungrouped ? [{ group: "", rows: ungrouped }, ...named] : named;
+}
+
 /** The thread fields search reads. The project name is passed separately so a
  * single-project list (the sidebar) can leave it out and avoid repeating it on
  * every row. */

@@ -20,6 +20,9 @@ var (
 // prompt, and thread.get ships it whole.
 const maxDescriptionRunes = 20000
 
+// maxGroupRunes bounds a group label: it is a sidebar heading, not prose.
+const maxGroupRunes = 40
+
 // Decide is a pure function: given a command and the current state, it returns
 // the events that command should produce, or an error if the command is invalid
 // for that state. It performs no I/O.
@@ -291,6 +294,16 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: model selection is required", ErrInvalidCommand)
 		}
 		return []contracts.EventPayload{contracts.ModelSet{Selection: *cmd.ModelSelection}}, nil
+
+	case contracts.CmdGroupSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		group := strings.TrimSpace(cmd.Group)
+		if utf8.RuneCountInString(group) > maxGroupRunes {
+			return nil, fmt.Errorf("%w: group is longer than %d characters", ErrInvalidCommand, maxGroupRunes)
+		}
+		return []contracts.EventPayload{contracts.GroupSet{Group: group}}, nil
 
 	case contracts.CmdArchiveSet:
 		if !s.Exists {

@@ -40,6 +40,7 @@ export function parseThreadEvent(raw: unknown): ThreadEvent | null {
 type Wire = ThreadState & {
   version?: number;
   archived?: boolean;
+  group?: string;
   lastSeenAt?: string;
   updatedAt?: string;
   description?: string;
@@ -122,6 +123,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       return n;
     case "thread.archive-set":
       n.archived = !!p.Archived;
+      return n;
+    case "thread.group-set":
+      n.group = str(p.Group);
       return n;
     case "thread.peer-mailbox-set":
       n.peerMailbox = !!p.Enabled;

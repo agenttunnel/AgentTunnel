@@ -184,6 +184,7 @@ import { InheritedPanel } from "./components/InheritedPanel";
 import { InheritedPage } from "./components/InheritedPage";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
+import { GroupDialog } from "./components/GroupDialog";
 import {
   SettingsSheet,
   fillSettingsForm,
@@ -339,6 +340,8 @@ export type ThreadSummary = {
   autoMode: boolean;
   /** Filed by the user; shown in the board's Archived column. */
   archived?: boolean;
+  /** The group label; threads with the same label are one group. Absent means ungrouped. */
+  group?: string;
   runningAgents?: number;
   staleAfterSeconds?: number;
   stale?: boolean;
@@ -1091,6 +1094,7 @@ export default function App() {
     y: number;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ThreadSummary | null>(null);
+  const [groupTarget, setGroupTarget] = useState<ThreadSummary | null>(null);
   // Browser fallback for the Add Project flow: no native folder picker there,
   // so the path is typed into a small sheet instead.
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -1910,6 +1914,33 @@ export default function App() {
     [confirmRename],
   );
   const cancelRename = useCallback(() => setRenameTarget(null), []);
+
+  const confirmGroup = useLatestCallback(async (group: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !groupTarget) return;
+    const grouped = groupTarget;
+    try {
+      await rpc.call("thread.setGroup", { threadId: grouped.id, group });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const from = grouped.group ?? "";
+    const setTo = (g: string) => () => callDaemon("thread.setGroup", { threadId: grouped.id, group: g });
+    history.record({ label: "group", threadIds: [grouped.id], undo: setTo(from), redo: setTo(group) });
+    setGroupTarget(null);
+    await reloadThreads();
+  });
+  const saveGroup = useCallback(
+    (group: string) => void confirmGroup(group).catch(() => undefined),
+    [confirmGroup],
+  );
+  const cancelGroup = useCallback(() => setGroupTarget(null), []);
+  // Every group label in use, offered as completions in the group sheet.
+  const threadGroups = useMemo(
+    () => [...new Set(threads.map((t) => t.group).filter((g): g is string => !!g))].sort(),
+    [threads],
+  );
 
   /** Archives or restores several threads in one go. A failure stops the batch
    * and reports the first error; threads already changed stay changed and
@@ -4203,6 +4234,7 @@ export default function App() {
   const menuItems: MenuItem[] = threadMenu
     ? [
         { label: "Rename…", onSelect: () => beginRename(threadMenu.thread) },
+        { label: "Group…", onSelect: () => setGroupTarget(threadMenu.thread) },
         {
           label: "Details…",
           onSelect: () => setInfoTarget({ id: threadMenu.thread.id, tab: "details" }),
@@ -4248,6 +4280,15 @@ export default function App() {
           initial={renameTarget.title}
           onRename={renameThread}
           onCancel={cancelRename}
+        />
+      )}
+      {groupTarget && (
+        <GroupDialog
+          key={groupTarget.id}
+          initial={groupTarget.group ?? ""}
+          groups={threadGroups}
+          onSave={saveGroup}
+          onCancel={cancelGroup}
         />
       )}
       {deleteTarget && (
