@@ -18,6 +18,16 @@ type RequestURL struct {
 	Number   int
 }
 
+// RequestNumber is the number of the pull or merge request a link names, or 0
+// when it names none.
+func RequestNumber(link string) int {
+	req, err := ParseRequestURL(link)
+	if err != nil {
+		return 0
+	}
+	return req.Number
+}
+
 // ParseRequestURL reads a pull request link (github.com/o/r/pull/12) or a
 // merge request link (gitlab.com/g/p/-/merge_requests/12), with or without a
 // trailing /files or /diffs.

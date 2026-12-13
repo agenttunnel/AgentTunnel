@@ -5,7 +5,7 @@
 // committed. Click it to focus it and see the live log.
 
 import { memo, useEffect, useRef, useState } from "react";
-import type { ThreadState } from "../App";
+import type { ThreadState } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { foldThreadEvent, parseThreadEvent } from "../lib/threadFold";
 import { Markdown } from "./Markdown";

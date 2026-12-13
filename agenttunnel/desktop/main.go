@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -48,6 +49,30 @@ var version = "dev"
 // keepRunning mirrors desktop-prefs.json: when the window closes, a
 // desktop-owned daemon keeps serving instead of exiting with the app.
 var keepRunning atomic.Bool
+
+// openOnConnect names a thread for the next freshly loaded main window. The
+// status island sets it when it recreates a main window that keep-running
+// destroyed — the app.open broadcast died with the old page — so the fresh
+// page opens the clicked thread through its connection answer, exactly like a
+// launch thread. Spent by the first page that asks for its connection.
+var openOnConnect atomic.Value // string
+
+// islandLive records that this process shows the status island's pill: while
+// the pill is up, the app can always bring a main window back, so the launch
+// lock must stay too — a fresh `agenttunnel` forwards to the pill (recreating
+// the window) instead of attaching as a second app that would stack a second
+// pill on the same housing.
+var islandLive atomic.Bool
+
+// relock, set by the app that owns the launch lock (only runOwned), rewrites
+// it after a keep-running close dropped it: while this process can show a
+// window again, a fresh agenttunnel must forward here, not attach.
+var relock func()
+
+// windowClosed records that keep-running let the main window close (only the
+// desktop-owned app sets it): the window is destroyed, so a plain Show would
+// have to recreate it. The status island resets it when it does.
+var windowClosed atomic.Bool
 
 func main() {
 	// Arguments mean someone invoked this binary as a CLI. `tool` is the
@@ -173,7 +198,6 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 
 	cwd, _ := os.Getwd()
 	var appRef atomic.Pointer[application.App]
-	var windowClosed atomic.Bool
 	var terminating atomic.Bool
 
 	d, err := daemon.New(ctx, daemon.Options{
@@ -236,15 +260,28 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 	app := newApp(conn, state, background, overlayAttached, func(a *application.App) {
 		windowClosed.Store(true)
 		if keepRunning.Load() {
-			// The daemon stays; drop this window's launch lock so a fresh
-			// `agenttunnel` attaches to the daemon instead of forwarding into a
-			// window that no longer exists. daemon.json stays for `agenttunnel`.
-			_ = os.Remove(lockPath(state))
+			// The daemon stays. While the island's pill can bring a window
+			// back, the launch lock stays too: a fresh `agenttunnel` forwards
+			// to the pill (which recreates this window) instead of attaching
+			// as a second app — and a second pill on the same notch. Without
+			// the island (other platforms), the old behaviour stands: drop
+			// the lock so a fresh start attaches and gets a window.
+			if !islandLive.Load() {
+				_ = os.Remove(lockPath(state))
+			}
 			return
 		}
 		go a.Quit()
 	}, d.Prefs.Snapshot)
 	appRef.Store(app)
+	// The island's window recreation rewrites the launch lock the close may
+	// have dropped, so a fresh `agenttunnel` forwards here again. Only this
+	// process owns the lock; an attached app writes nothing.
+	relock = func() {
+		if err := writeLock(state, launchLock{WsURL: conn.wsURL, Token: conn.token}); err != nil {
+			log.Printf("agenttunnel-desktop: rewrite launch lock: %v", err)
+		}
+	}
 	// Cmd+Q terminates the app outright; only a bare window close is the
 	// "leave it running" case, so remember the difference.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationWillTerminate, func(*application.ApplicationEvent) {
@@ -375,6 +412,91 @@ func daemonProxy(base, token string) http.Handler {
 	})
 }
 
+// newMainWindow creates the app's main window with its close policy wired.
+// Extracted so a keep-running close can be followed by a real recreation:
+// Wails will not revive a destroyed window (Show falls through to Run, which
+// no-ops while the old impl pointer is set), so the only path back is a fresh
+// window with this same recipe.
+func newMainWindow(app *application.App, background bool, onWindowClosing func(*application.App)) *application.WebviewWindow {
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "AgentTunnel",
+		Width:            1320,
+		Height:           860,
+		MinWidth:         960,
+		MinHeight:        620,
+		BackgroundColour: application.NewRGB(9, 10, 16),
+		Mac: application.MacWindow{
+			InvisibleTitleBarHeight: 44,
+			Backdrop:                application.MacBackdropTranslucent,
+			TitleBar:                application.MacTitleBarHiddenInset,
+		},
+		URL:    "/",
+		Hidden: background,
+	})
+	if background {
+		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			e.Cancel()
+			win.Hide()
+		})
+		return win
+	}
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		onWindowClosing(app)
+	})
+	return win
+}
+
+// The app's main window, and how to rebuild it. Everything that focuses the
+// main window — the launcher's focus-back, the Dock reopen, the status island
+// — goes through showMainWindow, so a window destroyed under keep-running is
+// replaced once, in one place, and every holder of the old reference is
+// served the new one on its next ask.
+var (
+	mainWinMu      sync.Mutex
+	mainWinRef     *application.WebviewWindow
+	mainWinBuilder func() *application.WebviewWindow // nil in launcher shapes
+)
+
+// mainWinRecreated records that the original main window is gone and a new
+// one was built. The process's one-shot launch arguments (`agenttunnel <dir>`
+// and `agenttunnel open <thread>`) belong to the first page only: a recreated
+// window must not replay them, and its connection answers are stripped.
+var mainWinRecreated atomic.Bool
+
+// showMainWindow brings the main window forward, recreating it first when
+// keep-running destroyed the original. pendingThread names a thread the fresh
+// page must open: app.open's broadcast died with the old page, so the thread
+// rides the new page's connection instead (see openOnConnect). A no-op in
+// launcher shapes with no main window.
+func showMainWindow(pendingThread string) {
+	mainWinMu.Lock()
+	defer mainWinMu.Unlock()
+	if mainWinBuilder == nil {
+		return
+	}
+	if windowClosed.Load() {
+		windowClosed.Store(false)
+		if pendingThread != "" {
+			openOnConnect.Store(pendingThread)
+		}
+		// The launch arguments were consumed by the first page; the fresh one
+		// starts wherever the user left it, not wherever the process launched.
+		mainWinRecreated.Store(true)
+		// A keep-running close may have dropped the launch lock; a live window
+		// that forwards is better than a second app attaching alongside. No-op
+		// where nothing was dropped.
+		if relock != nil {
+			relock()
+		}
+		mainWinRef = mainWinBuilder()
+	}
+	if mainWinRef == nil {
+		return
+	}
+	mainWinRef.Show()
+	mainWinRef.Focus()
+}
+
 // newApp creates the window and wires the shell's capability events. A nil
 // onWindowClosing (attached mode) quits the shell with its window: the hidden
 // launcher overlay must not keep it alive. saved supplies the client
@@ -407,36 +529,14 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 		},
 	})
 
-	var win *application.WebviewWindow
 	if mode == overlayAttached {
-		win = app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Title:            "AgentTunnel",
-			Width:            1320,
-			Height:           860,
-			MinWidth:         960,
-			MinHeight:        620,
-			BackgroundColour: application.NewRGB(9, 10, 16),
-			Mac: application.MacWindow{
-				InvisibleTitleBarHeight: 44,
-				Backdrop:                application.MacBackdropTranslucent,
-				TitleBar:                application.MacTitleBarHiddenInset,
-			},
-			URL:    "/",
-			Hidden: background,
-		})
-		if background {
-			win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-				e.Cancel()
-				win.Hide()
-			})
-		} else {
-			if onWindowClosing == nil {
-				onWindowClosing = func(a *application.App) { go a.Quit() }
-			}
-			win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
-				onWindowClosing(app)
-			})
+		// The close policy is resolved once and reused by every recreation.
+		closing := onWindowClosing
+		if closing == nil {
+			closing = func(a *application.App) { go a.Quit() }
 		}
+		mainWinRef = newMainWindow(app, background, closing)
+		mainWinBuilder = func() *application.WebviewWindow { return newMainWindow(app, false, closing) }
 	}
 
 	installShellEvents(app, conn, state)
@@ -444,7 +544,8 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	installAttention(app)
 	// An owned daemon has no standalone atd to hold the chord, so this process
 	// does. An attached app leaves it to the daemon it talks to.
-	launcher := installOverlay(app, win, mode)
+	launcher := installOverlay(app, mode)
+	installIsland(app, mode)
 	if mode == overlaySpawned {
 		// The daemon started this process for a press that has already happened:
 		// show the panel once the event loop is up, then it dismisses as usual.
@@ -464,9 +565,22 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 // keep-running preference.
 func installShellEvents(app *application.App, conn shellConn, state string) {
 	// Hand connection info to the UI. The UI asks for it on mount; the startup
-	// burst covers the window before the webview is listening.
+	// burst below covers the window before the webview is listening.
 	app.Event.On("at:request", func(*application.CustomEvent) {
-		app.Event.Emit("at:connection", conn.payload())
+		payload := conn.payload()
+		// A recreated window never replays the process's one-shot launch
+		// arguments — the first page already consumed them, and a Dock reopen
+		// would call thread.open on the launch directory all over again.
+		if mainWinRecreated.Load() {
+			delete(payload, "launchDir")
+			delete(payload, "launchThread")
+		}
+		// The island's recreated main window picks its thread up here; the
+		// swap spends it, so later windows never re-open the same thread.
+		if pending, ok := openOnConnect.Swap("").(string); ok && pending != "" {
+			payload["launchThread"] = pending
+		}
+		app.Event.Emit("at:connection", payload)
 	})
 
 	// Native folder picker, used when adding a project. The UI asks over an event
@@ -509,7 +623,18 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 
 	go func() {
 		for i := 0; i < 40; i++ {
-			app.Event.Emit("at:connection", conn.payload())
+			payload := conn.payload()
+			// See the at:request handler: a recreated window gets neither the
+			// spent launch arguments nor (below) an island handoff it must not
+			// shadow.
+			if mainWinRecreated.Load() {
+				delete(payload, "launchDir")
+				delete(payload, "launchThread")
+			}
+			if pending, ok := openOnConnect.Load().(string); ok && pending != "" {
+				payload["launchThread"] = pending
+			}
+			app.Event.Emit("at:connection", payload)
 			time.Sleep(250 * time.Millisecond)
 		}
 	}()

@@ -87,6 +87,12 @@ func Dial(ctx context.Context, wsURL, token string) (*Client, error) {
 // Events returns pushed frames. The channel closes when the connection does.
 func (c *Client) Events() <-chan Event { return c.events }
 
+// SetReadLimit raises the max frame this connection accepts, for commands whose
+// replies grow with history: workflow.runs returns every stored run with its
+// definition and each stage's report. The websocket stores the limit atomically,
+// so it is safe to call once the read loop is running.
+func (c *Client) SetReadLimit(n int64) { c.ws.SetReadLimit(n) }
+
 // Dropped is how many pushed frames were discarded because Events was not
 // read fast enough. A consumer that must not miss output watches it change
 // and reads the state it missed again.

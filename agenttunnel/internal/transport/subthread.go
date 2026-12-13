@@ -20,7 +20,11 @@ const subthreadSender = contracts.AgentID("subthread")
 // parent's project, or under projectID when the lead names another project.
 // The turn runs in the background; the parent's tool call returns as soon as
 // the subthread exists.
-func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.ThreadID, task, projectID string) (contracts.ThreadID, error) {
+//
+// A subthread of a review of several requests gets a checkout for each request
+// in picks (nil means all of them), so the change is made where its request
+// lives; the task then carries the list of checkouts.
+func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.ThreadID, task, projectID string, picks []contracts.Checkout) (contracts.ThreadID, error) {
 	if d.orch == nil || d.runner == nil {
 		return "", errors.New("subthreads are unavailable")
 	}
@@ -75,6 +79,23 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 		create.ProjectID = projectID
 		create.General = false
 		create.Worktree = d.createWorktreeRef(ctx, projectID, subthreadTitle(task), child)
+	} else if len(st.Checkouts) > 0 {
+		// A review of several requests: one checkout per request, each cut from
+		// that request's review branch, the first one the subthread's own.
+		if picks == nil {
+			picks = st.ReviewRequests()
+		}
+		repo, err := d.projectPath(st.ProjectID)
+		if err != nil {
+			return "", err
+		}
+		cuts, err := cutRequests(ctx, repo, subthreadTitle(task), string(child), picks)
+		if err != nil {
+			return "", err
+		}
+		create.Worktree = &cuts[0].Worktree
+		create.Checkouts = cuts[1:]
+		task += checkoutsSection(cuts)
 	} else if st.Worktree != nil {
 		// A subthread in the parent's project is stacked on the parent: its own
 		// worktree, on a branch cut from the parent's committed work, whose pull
@@ -88,6 +109,9 @@ func (d *Dispatcher) startSubthread(ctx context.Context, parent contracts.Thread
 	}
 	if err := d.engine.Dispatch(ctx, create); err != nil {
 		d.dropWorktree(ctx, create.ProjectID, create.Worktree)
+		if repo, rerr := d.projectPath(create.ProjectID); rerr == nil {
+			discardCheckouts(ctx, repo, create.Checkouts)
+		}
 		return "", err
 	}
 	// The first turn is what materializes the subthread in its own log.
