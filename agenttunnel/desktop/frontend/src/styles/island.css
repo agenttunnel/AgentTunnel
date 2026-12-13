@@ -12,14 +12,18 @@ html[data-view="island"] body {
 
 /* --- the pill ---------------------------------------------------------- */
 
+/* The notch window's usable area spans the top of the screen, centre
+ * included — which the camera housing masks on notched displays. The pill is
+ * therefore a grid whose middle column is reserved for the housing (~200pt
+ * cutout plus margin): the wings carry the content, the centre stays clear on
+ * every display. */
 .island-pill {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 230px minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  gap: 8px;
   height: 100%;
-  margin: 0 auto;
-  padding: 0 16px;
+  width: 100%;
+  padding: 0;
   background: transparent;
   border: 0;
   cursor: pointer;
@@ -30,6 +34,29 @@ html[data-view="island"] body {
   color: rgba(235, 238, 245, 0.92);
   font: 550 12px/1 system-ui, -apple-system, sans-serif;
   letter-spacing: 0.01em;
+}
+
+.island-notch {
+  /* Nothing renders here; the column only reserves the housing's width. */
+  height: 100%;
+}
+
+.island-wing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.island-wing.left {
+  justify-content: flex-end;
+  padding-right: 14px;
+}
+
+.island-wing.right {
+  justify-content: flex-start;
+  padding-left: 14px;
 }
 
 .island-pill .island-dot {

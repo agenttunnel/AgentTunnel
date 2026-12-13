@@ -64,19 +64,40 @@ func (d *Dispatcher) approvalWaiting(st *domain.ThreadState) bool {
 }
 
 // approvalObserved stamps the first sighting of this exact decision and
-// reports whether the thread has been seen since: a view before the sighting
-// leaves the decision waiting; a view after it takes it off the pill.
+// reports whether the user has opened the thread since: the approval leg
+// counts until a view lands after the sighting, whatever markSeen's own
+// turn-based stamp did with it.
 func (d *Dispatcher) approvalObserved(st *domain.ThreadState, r *scm.Request) bool {
 	key := fmt.Sprintf("%d/%s/%s", r.Number, r.State, r.Review)
 	d.approvalMu.Lock()
 	if d.approvalSeen == nil {
 		d.approvalSeen = map[contracts.ThreadID]approvalMark{}
 	}
+	if d.approvalOpened == nil {
+		d.approvalOpened = map[contracts.ThreadID]time.Time{}
+	}
 	mark, ok := d.approvalSeen[st.ID]
 	if !ok || mark.key != key {
 		mark = approvalMark{key: key, at: d.clock()}
 		d.approvalSeen[st.ID] = mark
 	}
+	opened := d.approvalOpened[st.ID]
 	d.approvalMu.Unlock()
-	return st.LastSeenAt == nil || st.LastSeenAt.Before(mark.at)
+	// Cleared exactly when a view happened after this decision was first
+	// seen; a zero view time (never opened, or a pre-change daemon) counts.
+	return !opened.After(mark.at)
+}
+
+// ackApprovals records that the user opened the thread — the approval leg's
+// own acknowledgement, deliberately independent of the turn-based
+// LastSeenAt stamp: markSeen records nothing when the thread's turn finished
+// before its last view, yet an approval that arrived since must still clear
+// the moment the thread is opened again.
+func (d *Dispatcher) ackApprovals(id contracts.ThreadID) {
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	if d.approvalOpened == nil {
+		d.approvalOpened = map[contracts.ThreadID]time.Time{}
+	}
+	d.approvalOpened[id] = d.clock()
 }

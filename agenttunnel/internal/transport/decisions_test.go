@@ -148,6 +148,9 @@ func TestThreadListDecisions(t *testing.T) {
 // even ask the forge; and no fetch runs unless the caller asked for the leg.
 func TestThreadListApprovals(t *testing.T) {
 	f := newSeenFixture(t)
+	// The approval marks and acks stamp the dispatcher's clock; driving both
+	// clocks from one hand makes the seen-since rule observable.
+	f.disp.clock = func() time.Time { return *f.clock }
 	board, ran := boardStub(map[string]scm.Snapshot{
 		"/wt-approved": {Status: scm.StatusReady, Request: &scm.Request{Number: 7, State: "open", Review: "approved"}},
 		"/wt-changes":  {Status: scm.StatusReady, Request: &scm.Request{Number: 8, State: "open", Review: "changes_requested"}},
@@ -181,10 +184,13 @@ func TestThreadListApprovals(t *testing.T) {
 	f.cmd(contracts.Command{Type: contracts.CmdThreadCreate, ThreadID: "t8", Title: "Archived", Worktree: wt("/wt-approved")})
 	f.cmd(contracts.Command{Type: contracts.CmdArchiveSet, ThreadID: "t8", Archived: ptr(true)})
 	f.cmd(contracts.Command{Type: contracts.CmdThreadCreate, ThreadID: "t9", Title: "Orchestrator-owned", Owner: contracts.ThreadOwnerOrchestrator, Worktree: wt("/wt-changes")})
-
-	// The approval mark stamps the dispatcher's clock; driving both clocks
-	// from one hand makes the seen-since rule observable.
-	f.disp.clock = func() time.Time { return *f.clock }
+	// Viewed before the approval is ever sighted: the ack stamps the frozen
+	// clock, the sighting comes at the same reading, and a decision we have
+	// not seen cannot be pre-acked — so this one keeps counting (conservatively)
+	// until it is opened again after the sighting.
+	f.cmd(contracts.Command{Type: contracts.CmdThreadCreate, ThreadID: "t10", Title: "Read before the approval", Worktree: wt("/wt-approved")})
+	f.completeFinish("t10")
+	f.markSeen("t10")
 
 	// Without the param the leg is off: nothing fetched, question only.
 	rows := f.byID(f.list())
@@ -271,7 +277,8 @@ func TestThreadListApprovals(t *testing.T) {
 
 	// Viewing a thread after its decision was observed takes the approval
 	// off the row: t1's PR was seen at the current clock, so a later view
-	// clears it, while t2 (never viewed) still counts.
+	// clears it, while t7 (not opened) and t10 (opened before the sighting)
+	// keep counting.
 	*f.clock = f.clock.Add(time.Hour)
 	f.markSeen("t1")
 	rows = f.byID(f.listApprovals())
@@ -283,6 +290,19 @@ func TestThreadListApprovals(t *testing.T) {
 	}
 	if got := rows["t7"]; got.Decisions != 2 {
 		t.Fatalf("question+approval thread changed after an unrelated view: %d", got.Decisions)
+	}
+	if got := rows["t10"]; got.Decisions != 1 {
+		t.Fatalf("thread opened before the sighting should keep its decision: %d", got.Decisions)
+	}
+
+	// The case markSeen's turn rule cannot handle: t2 has no completed turn,
+	// so the engine records no view at all — the approval ack alone must
+	// still take the decision off, exactly as the reviewer proved with a
+	// thread whose turn was read before the approval arrived.
+	f.markSeen("t2")
+	rows = f.byID(f.listApprovals())
+	if got := rows["t2"]; got.Decisions != 0 {
+		t.Fatalf("changes-requested PR kept counting after a view the turn rule ignored: %d", got.Decisions)
 	}
 }
 

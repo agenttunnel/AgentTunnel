@@ -23,16 +23,21 @@ const (
 	islandListURL = "/?island=1&list=1"
 )
 
-// The pill is deliberately compact: the notch window's native frame is a
-// solid black shape around the usable webview area (30pt each side, 12pt
-// below — see notch_window.go), so every point of Width/Height is a point of
-// screen the pill covers, black, at pop-up-menu level. A one-line, menu-bar
-// height footprint keeps that small. It also shrinks the area over which the
-// native window takes key focus on hover (unconditional in Wails' notch
-// window; a smaller window means fewer accidents).
+// The pill must straddle the camera housing: the notch window's usable area
+// spans the screen's full top, centre included, and the housing (~200pt wide,
+// ~32pt deep on notched displays) masks the centre — Wails' own geometry
+// note. The page therefore reserves a central strip (see island.css) and puts
+// the dot and count on one wing, the label on the other, so the content sits
+// beside the cutout like the native camera-housing UIs do.
+//
+// Height is one menu-bar line: the native frame is a solid black shape around
+// the usable area (30pt each side, 12pt below — see notch_window.go), so every
+// point of Height also dips into the screen below the menu bar, and a smaller
+// window shrinks the area over which the notch window takes key focus on
+// hover (unconditional in Wails' notch window).
 const (
-	islandPillWidth  = 300
-	islandPillHeight = 24
+	islandPillWidth  = 460
+	islandPillHeight = 28
 )
 
 // pillFrameHeight is the notch window's total frame: the usable height plus
@@ -49,11 +54,6 @@ const (
 // islandDropY hangs the list just below the pill's frame.
 const islandDropY = pillFrameHeight + 4
 
-// blurGrace is how long after a focus-loss hide a pill click counts as
-// "close", not "open": hovering the pill steals key focus first, which hides
-// the list, so the click that follows is the second half of a close.
-const blurGrace = 400 * time.Millisecond
-
 // island is the notch pill and its list panel.
 type island struct {
 	app     *application.App
@@ -63,16 +63,17 @@ type island struct {
 
 	mu       sync.Mutex
 	blurHide time.Time // when focus loss last hid the panel
+	hoverAt  time.Time // when the pointer last entered the pill
 }
 
 // installIsland adds the status island: the notch pill, shown at once, and the
 // hidden list panel it toggles.
 //
-// Events: the pill's page emits at:island-toggle when the pill is clicked;
-// the list's page emits at:island-hide to dismiss itself (Escape, or after
-// app.open, with {focusMain: true} when the main window should come forward).
-// The shell emits at:island-shown each time the panel appears, and the page
-// refreshes then, like the launcher.
+// Events: the pill's page emits at:island-hover when the pointer enters it and
+// at:island-toggle when it is clicked; the list's page emits at:island-hide
+// to dismiss itself (Escape, or after app.open, with {focusMain: true} when
+// the main window should come forward). The shell emits at:island-shown each
+// time the panel appears, and the page refreshes then, like the launcher.
 func installIsland(app *application.App, main *application.WebviewWindow, mode overlayMode) *island {
 	if runtime.GOOS != "darwin" || mode != overlayAttached {
 		return nil
@@ -130,15 +131,22 @@ func installIsland(app *application.App, main *application.WebviewWindow, mode o
 		i.hide()
 	})
 
-	// Losing key focus dismisses the panel and stamps the time, so a pill
-	// click inside the grace window reads as the close it is and not as a
-	// fresh open. (HideOnFocusLost cannot be told apart from a user hide, so
-	// focus loss is handled here instead.)
+	// Losing key focus dismisses the panel and stamps the time. (HideOnFocus
+	// Lost cannot be told apart from a user hide, so focus loss is handled
+	// here instead.)
 	list.RegisterHook(events.Mac.WindowDidResignKey, func(*application.WindowEvent) {
 		i.mu.Lock()
 		i.blurHide = time.Now()
 		i.mu.Unlock()
 		i.list.Hide()
+	})
+
+	// The pill's hover tell. Entering the pill takes key focus first, which
+	// hides the list; the click that follows is that dismissal's second half.
+	app.Event.On("at:island-hover", func(*application.CustomEvent) {
+		i.mu.Lock()
+		i.hoverAt = time.Now()
+		i.mu.Unlock()
 	})
 
 	app.Event.On("at:island-toggle", func(*application.CustomEvent) {
@@ -147,8 +155,27 @@ func installIsland(app *application.App, main *application.WebviewWindow, mode o
 	app.Event.On("at:island-hide", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		focusMain, _ := data["focusMain"].(bool)
+		threadID, _ := data["threadId"].(string)
 		i.hide()
-		if focusMain && i.mainWin != nil {
+		if !focusMain {
+			return
+		}
+		if windowClosed.Load() && i.mainWin != nil {
+			// Keep-running destroyed the main window, and with it the page
+			// that would have answered app.open. Recreate the window (Show
+			// re-runs a destroyed one) and hand the clicked thread to the
+			// fresh page through its connection, exactly as a launch thread.
+			// A live main window exists again, so later opens take the quick
+			// path below.
+			if threadID != "" {
+				openOnConnect.Store(threadID)
+			}
+			windowClosed.Store(false)
+			i.mainWin.Show()
+			i.mainWin.Focus()
+			return
+		}
+		if i.mainWin != nil {
 			// Show also reopens a main window hidden under keep-running.
 			i.mainWin.Show()
 			i.mainWin.Focus()
@@ -166,9 +193,13 @@ func (i *island) toggle() {
 		return
 	}
 	i.mu.Lock()
-	recent := time.Since(i.blurHide) < blurGrace
+	// A pill click always follows a pill hover, and the hover itself hides
+	// the list by taking key focus. When the list was hidden after the latest
+	// hover began, this click is the close of that hover, not a fresh open —
+	// however long the pointer rested on the pill before clicking.
+	suppress := i.blurHide.After(i.hoverAt)
 	i.mu.Unlock()
-	if recent {
+	if suppress {
 		return
 	}
 	i.show()

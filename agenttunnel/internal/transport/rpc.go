@@ -217,10 +217,12 @@ type Dispatcher struct {
 	// or a machine with many worktrees would run gh on all of them, forever.
 	decisionBoard *scm.Board
 	// approvalSeen stamps when each thread's current PR review decision was
-	// first observed, so the approval leg clears once the thread is viewed
-	// since. Guarded by approvalMu.
-	approvalMu   sync.Mutex
-	approvalSeen map[contracts.ThreadID]approvalMark
+	// first observed, and approvalOpened when the user last opened the thread
+	// (markSeen acks it): the approval leg counts only between the two.
+	// Guarded by approvalMu.
+	approvalMu     sync.Mutex
+	approvalSeen   map[contracts.ThreadID]approvalMark
+	approvalOpened map[contracts.ThreadID]time.Time
 
 	// worktreeFailures holds, per thread, the reason its last first-worktree cut
 	// failed. It only dedupes the audit line: every turn still retries the cut.
@@ -1977,6 +1979,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}); err != nil {
 			return nil, err
 		}
+		// Opening a thread also acknowledges its PR decision, whatever the
+		// turn-based stamp did with the view itself (see ackApprovals).
+		d.ackApprovals(p.ThreadID)
 		return map[string]any{"ok": true}, nil
 
 	case "thread.setStatusPeriod":

@@ -49,6 +49,18 @@ var version = "dev"
 // desktop-owned daemon keeps serving instead of exiting with the app.
 var keepRunning atomic.Bool
 
+// openOnConnect names a thread for the next freshly loaded main window. The
+// status island sets it when it recreates a main window that keep-running
+// destroyed — the app.open broadcast died with the old page — so the fresh
+// page opens the clicked thread through its connection answer, exactly like a
+// launch thread. Spent by the first page that asks for its connection.
+var openOnConnect atomic.Value // string
+
+// windowClosed records that keep-running let the main window close (only the
+// desktop-owned app sets it): the window is destroyed, so a plain Show would
+// have to recreate it. The status island resets it when it does.
+var windowClosed atomic.Bool
+
 func main() {
 	// Arguments mean someone invoked this binary as a CLI. `tool` is the
 	// agent-callable subcommand; a single directory argument opens a thread in
@@ -173,7 +185,6 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 
 	cwd, _ := os.Getwd()
 	var appRef atomic.Pointer[application.App]
-	var windowClosed atomic.Bool
 	var terminating atomic.Bool
 
 	d, err := daemon.New(ctx, daemon.Options{
@@ -465,9 +476,15 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 // keep-running preference.
 func installShellEvents(app *application.App, conn shellConn, state string) {
 	// Hand connection info to the UI. The UI asks for it on mount; the startup
-	// burst covers the window before the webview is listening.
+	// burst below covers the window before the webview is listening.
 	app.Event.On("at:request", func(*application.CustomEvent) {
-		app.Event.Emit("at:connection", conn.payload())
+		payload := conn.payload()
+		// The island's recreated main window picks its thread up here; the
+		// swap spends it, so later windows never re-open the same thread.
+		if pending, ok := openOnConnect.Swap("").(string); ok && pending != "" {
+			payload["launchThread"] = pending
+		}
+		app.Event.Emit("at:connection", payload)
 	})
 
 	// Native folder picker, used when adding a project. The UI asks over an event
@@ -510,7 +527,11 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 
 	go func() {
 		for i := 0; i < 40; i++ {
-			app.Event.Emit("at:connection", conn.payload())
+			payload := conn.payload()
+			if pending, ok := openOnConnect.Load().(string); ok && pending != "" {
+				payload["launchThread"] = pending
+			}
+			app.Event.Emit("at:connection", payload)
 			time.Sleep(250 * time.Millisecond)
 		}
 	}()

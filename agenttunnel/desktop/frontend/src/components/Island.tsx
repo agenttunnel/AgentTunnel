@@ -28,13 +28,16 @@ const ISLAND_POLL_MS = 20_000;
 
 /** hide asks the shell to dismiss the island's list panel. */
 function hide() {
-  void emitHide(false);
+  emitHide(false);
 }
 
-/** emitHide dismisses the panel; focusMain brings the main window forward. */
-function emitHide(focusMain: boolean) {
+/** emitHide dismisses the panel; focusMain brings the main window forward,
+ * carrying the thread so the shell can hand it to a recreated window. */
+function emitHide(focusMain: boolean, threadId?: string) {
   try {
-    Promise.resolve(Events.Emit("at:island-hide", { focusMain })).catch(() => undefined);
+    Promise.resolve(
+      Events.Emit("at:island-hide", { focusMain, ...(threadId ? { threadId } : {}) }),
+    ).catch(() => undefined);
   } catch {
     /* not running under the desktop shell */
   }
@@ -115,27 +118,41 @@ function IslandPill() {
       /* not running under the desktop shell */
     }
   };
+  // The shell ties hover to blur: moving over the pill takes key focus, which
+  // dismisses the list; the click that follows is that dismissal's second
+  // half, not a fresh open. Only the shell can sequence the two.
+  const hover = () => {
+    try {
+      Promise.resolve(Events.Emit("at:island-hover", null)).catch(() => undefined);
+    } catch {
+      /* not running under the desktop shell */
+    }
+  };
 
+  const count = state.phase === "needsyou" ? state.needsYou : state.working;
+  const label =
+    state.phase === "needsyou" ? "Needs you" : state.phase === "working" ? "Working" : online ? "AgentTunnel" : "Offline";
+
+  // The camera housing masks the centre of the notch window (a notched
+  // display's cutout is ~200pt wide), so the two wings sit on either side of
+  // a reserved middle strip: dot and count to its left, the label to its
+  // right. On a display without a notch the strip is just empty shape.
   return (
-    <button type="button" className={`island-pill ${state.phase}${online ? "" : " offline"}`} onClick={open} aria-label="Thread status">
-      {state.phase === "needsyou" ? (
-        <>
-          <span className="island-dot warn" />
-          <span className="island-label">Needs you</span>
-          {state.needsYou > 1 && <span className="island-count">{state.needsYou}</span>}
-        </>
-      ) : state.phase === "working" ? (
-        <>
-          <span className="island-dot run" />
-          <span className="island-label">Working</span>
-          {state.working > 1 && <span className="island-count">{state.working}</span>}
-        </>
-      ) : (
-        <>
-          <span className="island-dot" />
-          <span className="island-label">{online ? "AgentTunnel" : "Offline"}</span>
-        </>
-      )}
+    <button
+      type="button"
+      className={`island-pill ${state.phase}${online ? "" : " offline"}`}
+      onClick={open}
+      onMouseEnter={hover}
+      aria-label={`Thread status: ${label.toLowerCase()}`}
+    >
+      <span className="island-wing left">
+        <span className={`island-dot ${state.phase === "needsyou" ? "warn" : state.phase === "working" ? "run" : ""}`} />
+        {count > 1 && <span className="island-count">{count}</span>}
+      </span>
+      <span className="island-notch" aria-hidden="true" />
+      <span className="island-wing right">
+        <span className="island-label">{label}</span>
+      </span>
     </button>
   );
 }
@@ -256,8 +273,10 @@ function IslandList() {
     try {
       await rpc.call("app.open", { threadId: id });
       // app.open tells the daemon; bringing the window forward is the shell's
-      // half, and the main page may be suspended when hidden.
-      emitHide(true);
+      // half, and the main page may be suspended when hidden — or destroyed,
+      // under keep-running, in which case the shell recreates it and hands
+      // the thread to the fresh page itself.
+      emitHide(true, id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
