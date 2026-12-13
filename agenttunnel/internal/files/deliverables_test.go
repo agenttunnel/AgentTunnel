@@ -71,3 +71,54 @@ func writeDeliverable(t *testing.T, path, body string, mod time.Time) {
 		t.Fatal(err)
 	}
 }
+
+// HTML deliverables are listed beside markdown, and a sources/ folder inside a
+// thread's deliverables is never listed.
+func TestListDeliverablesIncludesHTMLAndSkipsSources(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, DeliverablesDir, "t1")
+	writeDeliverable(t, filepath.Join(dir, "report.html"), "<p>hi</p>", time.Unix(2000, 0))
+	writeDeliverable(t, filepath.Join(dir, "sources", "page.txt"), "fetched", time.Unix(3000, 0))
+	writeDeliverable(t, filepath.Join(dir, "sources", "readme.md"), "fetched", time.Unix(3000, 0))
+
+	got, err := ListDeliverables(root, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "report.html" {
+		t.Fatalf("listed %+v, want only report.html", got)
+	}
+}
+
+// ReadDeliverable reads a file of the thread's own folder and nothing else.
+func TestReadDeliverableStaysInsideTheThreadFolder(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, DeliverablesDir, "t1")
+	writeDeliverable(t, filepath.Join(dir, "report.html"), "<p>hi</p>", time.Unix(2000, 0))
+	writeDeliverable(t, filepath.Join(dir, "sources", "page.txt"), "fetched", time.Unix(3000, 0))
+	writeDeliverable(t, filepath.Join(root, DeliverablesDir, "t2", "other.md"), "other", time.Unix(4000, 0))
+	writeDeliverable(t, filepath.Join(root, "README.md"), "project", time.Unix(4000, 0))
+
+	doc, err := ReadDeliverable(root, "t1", ".deliverables/t1/report.html")
+	if err != nil || doc.Text != "<p>hi</p>" {
+		t.Fatalf("ReadDeliverable html = %+v, %v", doc, err)
+	}
+	refused := []string{
+		".deliverables/t1/../t2/other.md",
+		".deliverables/t2/other.md",
+		"README.md",
+		"../README.md",
+		".deliverables/t1/sources/page.txt",
+		".deliverables/t1/sources/readme.md",
+		"/etc/hosts",
+		".deliverables/t1/notes.txt",
+	}
+	for _, rel := range refused {
+		if _, err := ReadDeliverable(root, "t1", rel); err == nil {
+			t.Errorf("ReadDeliverable(%q) was accepted", rel)
+		}
+	}
+	if _, err := ReadDeliverable(root, "../t1", ".deliverables/t1/report.html"); err == nil {
+		t.Fatal("an unsafe thread id was accepted")
+	}
+}

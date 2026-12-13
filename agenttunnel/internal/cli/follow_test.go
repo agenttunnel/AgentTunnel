@@ -172,10 +172,39 @@ func (s *scriptedServer) queue(frame threadFrame) {
 	s.eventMu.Unlock()
 }
 
+// pushNotification delivers one non-event notification frame — review.changed
+// and the like — to every connected client, waiting for a subscription first
+// so the frames are not sent before a client asked for anything.
+func (s *scriptedServer) pushNotification(t *testing.T, method string, params any) {
+	t.Helper()
+	select {
+	case <-s.subscribed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client never subscribed")
+	}
+	out, err := json.Marshal(map[string]any{"method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	conns := make([]*websocket.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Write(context.Background(), websocket.MessageText, out)
+	}
+}
+
 // waitCall blocks until the daemon has seen a call for method, then returns
 // its params. Waking is the recorded channel, not a timer.
 func (s *scriptedServer) waitCall(t *testing.T, method string) scriptedCall {
 	t.Helper()
+	// One deadline for the whole wait: a TUI session's poll ticks keep
+	// recording calls, which would otherwise reset a per-iteration timer
+	// forever and turn a missing call into a hang.
+	deadline := time.After(5 * time.Second)
 	for {
 		s.callsMu.Lock()
 		var found *scriptedCall
@@ -190,7 +219,7 @@ func (s *scriptedServer) waitCall(t *testing.T, method string) scriptedCall {
 		}
 		select {
 		case <-s.recorded:
-		case <-time.After(5 * time.Second):
+		case <-deadline:
 			var seen []string
 			s.callsMu.Lock()
 			for _, c := range s.calls {

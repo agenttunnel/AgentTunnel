@@ -173,18 +173,12 @@ next markers, a scrubber with typed markers (`Turn start`, `Steering queued`,
 | `Alt/Option+1…6` | Switch center tabs. |
 | `Alt/Option+Tab` | Open All threads; press again to cycle. |
 | `Cmd/Ctrl+S` | Compact mode on a thread; saves in the file editor. |
-| `Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z` | Undo, redo. |
 | `Cmd/Ctrl+T` (hold) | Dictate. |
 | `A` `U` `C` `M` `D` `P` `H` `L` `O` | Toggle an aside panel when not typing. |
 | `F` | Open the Files tab (off while `/vim` is on). |
 | `/` | Focus the thread filter, or open slash commands in the composer. |
 | `1`–`9`, `Enter` | Pick and send an answer to an agent's question. |
 | `Esc` | Close the open overlay, sheet, drawer, or side question. |
-
-**Undo/redo** covers renaming, archiving and restoring, and toggling auto mode
-and peer messaging. It does not cover deleting a thread, sending prompts,
-changing settings, or worktree actions. The history holds 50 steps and is
-cleared when the window reloads.
 
 ## Appearance and notifications
 

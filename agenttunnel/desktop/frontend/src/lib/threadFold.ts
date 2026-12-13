@@ -8,7 +8,7 @@
 // version folds; one at or below it is a duplicate; anything further ahead
 // means frames were dropped, and the caller refetches.
 
-import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "../App";
+import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "./appTypes";
 import type { AgentQuestion } from "./questions";
 import { addUsage, zeroUsage, type TokenUsage } from "./usage";
 
@@ -106,6 +106,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
   switch (ev.type) {
     case "thread.renamed":
       n.title = str(p.title);
+      return n;
+    case "thread.workflow-set":
+      n.workflowRun = str(p.runId);
       return n;
     case "thread.described":
       n.description = str(p.description);
@@ -311,6 +314,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
           findings: Array.isArray(p.findings) ? (p.findings as ReviewFindingRef[]) : [],
         },
       ];
+      return n;
+    case "review.finding-published":
+      n.reviewPublished = [...(s.reviewPublished ?? []), { key: str(p.key), url: str(p.url) }];
       return n;
     default:
       // Rare events (worktrees, schedules, reviews, runtimes, creation and

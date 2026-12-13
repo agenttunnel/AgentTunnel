@@ -158,9 +158,10 @@ type ThreadState struct {
 	// ReviewURL is the pull or merge request an interview was opened on; its
 	// head is checked out in the thread's worktree. Empty for the project's branch.
 	ReviewURL string `json:"reviewUrl,omitempty"`
-	// ReviewBatch is the first thread's id when this review was opened with
-	// others in a multi-MR batch; empty for a single review.
-	ReviewBatch string `json:"reviewBatch,omitempty"`
+	// Checkouts are the review's requests after the first, each in a worktree of
+	// its own; the first request is Worktree. Empty for a review of one request.
+	// Read the whole list through ReviewRequests.
+	Checkouts []contracts.Checkout `json:"checkouts,omitempty"`
 	// ReviewAgents is how many reviewers read the request in parallel before the
 	// solo agent merges their notes. 0 and 1 both mean one reviewer.
 	ReviewAgents int `json:"reviewAgents,omitempty"`
@@ -198,7 +199,11 @@ type ThreadState struct {
 	// ControlledBy names the thread that controls this one — it relaunches the
 	// thread while it stays in charge. Empty means the user runs it.
 	ControlledBy contracts.ThreadID `json:"controlledBy,omitempty"`
-	Messages     []Message          `json:"messages"`
+	// WorkflowRun is the id of the workflow run this thread shows: the one its
+	// composer started or the one it was opened for. Empty for an ordinary
+	// thread. The run itself lives in the workflow store.
+	WorkflowRun string    `json:"workflowRun,omitempty"`
+	Messages    []Message `json:"messages"`
 	// Checkpoints are the workspace snapshots of recent turns, oldest first,
 	// capped at contracts.MaxCheckpoints.
 	Checkpoints []contracts.Checkpoint `json:"checkpoints,omitempty"`
@@ -227,6 +232,9 @@ type ThreadState struct {
 	// findings went to which thread. A finding handed off again appears again;
 	// the newest entry is its current fix.
 	ReviewFixes []contracts.ReviewFixLinked `json:"reviewFixes,omitempty"`
+	// ReviewPublished are the findings posted to the request under review,
+	// oldest first. A key is in it once.
+	ReviewPublished []contracts.ReviewFindingPublished `json:"reviewPublished,omitempty"`
 
 	// Questions are the agent questions asked of the human, oldest first.
 	Questions []Question `json:"questions"`
@@ -428,6 +436,18 @@ func (s *ThreadState) HasPullRequest(url string) bool {
 	return false
 }
 
+// ReviewRequests lists the requests a review reads, the first one (its own
+// worktree and ReviewURL) before the rest. It is empty for a review with no
+// worktree, which reads the project's own branch.
+func (s *ThreadState) ReviewRequests() []contracts.Checkout {
+	if s.Worktree == nil {
+		return nil
+	}
+	out := make([]contracts.Checkout, 0, 1+len(s.Checkouts))
+	out = append(out, contracts.Checkout{URL: s.ReviewURL, Worktree: *s.Worktree})
+	return append(out, s.Checkouts...)
+}
+
 // ReviewBase is the branch an interview compares against: the one its worktree
 // was cut to land on, so a pull request targeting "release" is read against
 // release. Empty means the remote default branch.
@@ -436,6 +456,17 @@ func (s *ThreadState) ReviewBase() string {
 		return ""
 	}
 	return s.Worktree.Base
+}
+
+// PublishedURL is the forge comment a finding was posted as, or "" when it has
+// not been published.
+func (s *ThreadState) PublishedURL(key string) string {
+	for _, p := range s.ReviewPublished {
+		if p.Key == key {
+			return p.URL
+		}
+	}
+	return ""
 }
 
 // Clone returns a deep copy so readers cannot race the engine's worker.
@@ -466,6 +497,8 @@ func (s *ThreadState) Clone() *ThreadState {
 		c.ReviewFixes[i] = f
 		c.ReviewFixes[i].Findings = append([]contracts.ReviewFinding(nil), f.Findings...)
 	}
+	c.ReviewPublished = append([]contracts.ReviewFindingPublished(nil), s.ReviewPublished...)
+	c.Checkouts = append([]contracts.Checkout(nil), s.Checkouts...)
 	c.Questions = append([]Question(nil), s.Questions...)
 	c.Subthreads = append([]contracts.ThreadID(nil), s.Subthreads...)
 	if s.Waiting != nil {
