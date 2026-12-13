@@ -449,6 +449,12 @@ var (
 	mainWinBuilder func() *application.WebviewWindow // nil in launcher shapes
 )
 
+// mainWinRecreated records that the original main window is gone and a new
+// one was built. The process's one-shot launch arguments (`agenttunnel <dir>`
+// and `agenttunnel open <thread>`) belong to the first page only: a recreated
+// window must not replay them, and its connection answers are stripped.
+var mainWinRecreated atomic.Bool
+
 // showMainWindow brings the main window forward, recreating it first when
 // keep-running destroyed the original. pendingThread names a thread the fresh
 // page must open: app.open's broadcast died with the old page, so the thread
@@ -465,6 +471,9 @@ func showMainWindow(pendingThread string) {
 		if pendingThread != "" {
 			openOnConnect.Store(pendingThread)
 		}
+		// The launch arguments were consumed by the first page; the fresh one
+		// starts wherever the user left it, not wherever the process launched.
+		mainWinRecreated.Store(true)
 		mainWinRef = mainWinBuilder()
 	}
 	if mainWinRef == nil {
@@ -528,13 +537,17 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 	// burst below covers the window before the webview is listening.
 	app.Event.On("at:request", func(*application.CustomEvent) {
 		payload := conn.payload()
+		// A recreated window never replays the process's one-shot launch
+		// arguments — the first page already consumed them, and a Dock reopen
+		// would call thread.open on the launch directory all over again.
+		if mainWinRecreated.Load() {
+			delete(payload, "launchDir")
+			delete(payload, "launchThread")
+		}
 		// The island's recreated main window picks its thread up here; the
-		// swap spends it, so later windows never re-open the same thread. A
-		// launch directory would win over it in the page's startup logic, so
-		// it is dropped for the handoff.
+		// swap spends it, so later windows never re-open the same thread.
 		if pending, ok := openOnConnect.Swap("").(string); ok && pending != "" {
 			payload["launchThread"] = pending
-			delete(payload, "launchDir")
 		}
 		app.Event.Emit("at:connection", payload)
 	})
@@ -580,9 +593,15 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 	go func() {
 		for i := 0; i < 40; i++ {
 			payload := conn.payload()
+			// See the at:request handler: a recreated window gets neither the
+			// spent launch arguments nor (below) an island handoff it must not
+			// shadow.
+			if mainWinRecreated.Load() {
+				delete(payload, "launchDir")
+				delete(payload, "launchThread")
+			}
 			if pending, ok := openOnConnect.Load().(string); ok && pending != "" {
 				payload["launchThread"] = pending
-				delete(payload, "launchDir")
 			}
 			app.Event.Emit("at:connection", payload)
 			time.Sleep(250 * time.Millisecond)
