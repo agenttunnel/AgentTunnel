@@ -1,0 +1,216 @@
+/* The status island: a notch pill and its drop-down list. The pill draws only
+ * inside the usable area its notch window gives (a small, menu-bar-height
+ * strip inside Wails' black housing shape); the list panel draws its own
+ * rounded panel like the launcher does. */
+
+/* Both island windows are transparent frameless panels: body must not paint. */
+html[data-view="island"],
+html[data-view="island"] body {
+  background: transparent;
+  overflow: hidden;
+}
+
+/* --- the pill ---------------------------------------------------------- */
+
+/* The notch window's usable area spans the top of the screen, centre
+ * included — which the camera housing masks on notched displays. The pill is
+ * therefore a grid whose middle column is reserved for the housing (~200pt
+ * cutout plus margin): the wings carry the content, the centre stays clear on
+ * every display. */
+.island-pill {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 230px minmax(0, 1fr);
+  align-items: center;
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  /* The pill sits inside the notch window's native black housing, whatever
+   * the app theme is, so it keeps its own light-on-dark palette. */
+  color: rgba(235, 238, 245, 0.92);
+  font: 550 12px/1 system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.island-notch {
+  /* Nothing renders here; the column only reserves the housing's width. */
+  height: 100%;
+}
+
+.island-wing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.island-wing.left {
+  justify-content: flex-end;
+  padding-right: 14px;
+}
+
+.island-wing.right {
+  justify-content: flex-start;
+  padding-left: 14px;
+}
+
+.island-pill .island-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: rgba(235, 238, 245, 0.35);
+}
+
+.island-pill .island-dot.warn {
+  background: #e5b567;
+}
+
+.island-pill .island-dot.run {
+  background: #5fd39b;
+}
+
+.island-pill .island-label {
+  white-space: nowrap;
+  flex: none;
+}
+
+.island-pill .island-count {
+  min-width: 16px;
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(229, 181, 103, 0.22);
+  color: #f0cd92;
+  text-align: center;
+  font-weight: 600;
+  font-size: 10px;
+}
+
+.island-pill.offline {
+  opacity: 0.6;
+}
+
+/* --- the list panel ----------------------------------------------------- */
+
+.island-list {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  outline: none;
+  overflow: hidden;
+}
+
+.island-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex: none;
+  padding: 4px 6px 10px;
+}
+
+.island-head-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.island-head-sub {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.island-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.island-row {
+  border-radius: 10px;
+}
+
+.island-row-main {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.island-row-main:hover,
+.island-row-main.on,
+.island-row.open .island-row-main {
+  background: var(--hover);
+}
+
+.island-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.island-row-sub {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.island-row-run {
+  flex: none;
+  font-size: 11px;
+  color: var(--ok);
+}
+
+.island-row .question-card {
+  margin: 0 10px 10px;
+}
+
+.island-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.island-error {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--err);
+}
+
+.island-foot {
+  flex: none;
+  padding-top: 8px;
+  font-size: 11px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.island-foot kbd {
+  font-size: 10px;
+}

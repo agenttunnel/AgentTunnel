@@ -39,16 +39,18 @@ const (
 // Run is one execution of a workflow. It keeps its own copy of the definition,
 // so editing the saved workflow never changes a run in flight.
 type Run struct {
-	ID         string              `json:"id"`
-	WorkflowID string              `json:"workflowId"`
-	Def        Workflow            `json:"def"`
-	ProjectID  string              `json:"projectId,omitempty"`
-	General    bool                `json:"general,omitempty"`
-	Task       string              `json:"task"`
-	Inputs     map[string]string   `json:"inputs,omitempty"`
-	Status     RunStatus           `json:"status"`
-	Nodes      map[string]*NodeRun `json:"nodes"`
-	StartedAt  time.Time           `json:"startedAt"`
+	ID         string   `json:"id"`
+	WorkflowID string   `json:"workflowId"`
+	Def        Workflow `json:"def"`
+	ProjectID  string   `json:"projectId,omitempty"`
+	General    bool     `json:"general,omitempty"`
+	// ThreadID is the thread that shows the run; its stage threads lead back to it.
+	ThreadID  string              `json:"threadId,omitempty"`
+	Task      string              `json:"task"`
+	Inputs    map[string]string   `json:"inputs,omitempty"`
+	Status    RunStatus           `json:"status"`
+	Nodes     map[string]*NodeRun `json:"nodes"`
+	StartedAt time.Time           `json:"startedAt"`
 }
 
 // NodeRun is one node's progress. ThreadID is the stage thread the node writes

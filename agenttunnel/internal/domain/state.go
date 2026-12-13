@@ -175,6 +175,8 @@ type ThreadState struct {
 	// PipelineFrom is the previous stage of a plan → build → review pipeline:
 	// the thread whose output this one carries on. Fixed at creation.
 	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
+	// WorkflowFrom is the thread showing the workflow run that opened this stage.
+	WorkflowFrom contracts.ThreadID `json:"workflowFrom,omitempty"`
 	// AutopilotPick is the runtime Autopilot last applied to this thread's
 	// turns. While the thread still runs on it, Autopilot may pick again; once
 	// the user changes it, their choice stands.

@@ -9,26 +9,15 @@ import { Events } from "@wailsio/runtime";
 import { inDesktopShell } from "./rpc";
 import { getPref, setPref } from "./prefs";
 import { isWorking } from "./threadStatus";
+import { watched, type AttentionThread } from "./watched";
 
-/** The thread.list fields the signal reads. */
-export type AttentionThread = {
-  id: string;
-  title: string;
-  archived?: boolean;
-  owner?: string;
-  unseen?: boolean;
-  pendingQuestions?: number;
-  runningAgents?: number;
-};
+export type { AttentionThread };
 
 export type AttentionEvent = { thread: AttentionThread; kind: "finished" | "question" };
 
 type Snap = { running: number; unseen: boolean; questions: number };
 
-/** Threads the user drives; orchestrator-started subthreads report to their lead instead. */
-function watched(t: AttentionThread): boolean {
-  return !t.archived && t.owner !== "orchestrator";
-}
+export { watched };
 
 /** needsAttention is the daemon's view: a finished turn not yet seen, or a question waiting. */
 export function needsAttention(t: AttentionThread): boolean {

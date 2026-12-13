@@ -153,6 +153,7 @@ import { MasterChat } from "./components/MasterChat";
 import { ReviewOrigin } from "./components/ReviewOrigin";
 import { ReviewWorkspace } from "./components/ReviewWorkspace";
 import { PipelineBar } from "./components/PipelineBar";
+import { WorkflowLink } from "./components/WorkflowLink";
 import { DesignBoard } from "./components/DesignBoard";
 import { PlanDesign } from "./components/PlanDesign";
 import { modeOf } from "./lib/pipeline";
@@ -1413,6 +1414,13 @@ export default function App() {
         }
         if (threadId) {
           setActiveId(threadId);
+          // Opening acks: when this thread is already the active one the state
+          // change above is a no-op, so the markSeen effect on activeId never
+          // refires and the thread's waiting decisions would stay lit on the
+          // pill. Every source of an app.open rides this ack (a forwarded
+          // `agenttunnel open`, the launcher overlay), like the island's own
+          // open, which sends it for its rows.
+          rpc.call("thread.markSeen", { threadId }).catch(() => undefined);
           reloadThreads();
         }
         // Show first: the window may be hidden (a background start, or closed under keep-running).
@@ -3158,12 +3166,17 @@ export default function App() {
         },
         ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
       ];
+  // The open thread is being seen, so the unread legs of the folded decisions
+  // count are gone: only a live question keeps it "deciding", and the question
+  // count alone falls back to "asking" on rows without the field.
+  const livePending = activeSummary ? (thread ? pendingQuestions : activeSummary.pendingQuestions) : 0;
   const liveStatus = activeSummary
     ? threadStatus({
         ...activeSummary,
         unseen: false,
         runningAgents: running.length > 0 || shellThread === activeId ? 1 : 0,
-        pendingQuestions: thread ? pendingQuestions : activeSummary.pendingQuestions,
+        pendingQuestions: livePending,
+        decisions: livePending,
       })
     : null;
   const crumbStatus = liveStatus === "idle" || liveStatus === "new" ? null : liveStatus;
@@ -4196,25 +4209,28 @@ export default function App() {
   // A plan thread, or one that was, has a design to show.
   const designThread = !!thread && modeOf(thread) === "design";
   const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan || designThread || !!thread?.shared?.design;
-  // Plan → Build → Review: shown on every stage of a pipeline, and on a plan
+  // The way back to the workflow, then Plan → Build → Review: shown on every stage of a pipeline, and on a plan
   // or build thread that has output to hand on.
   const pipelineBar =
     activeId && rpcRef.current ? (
-      <PipelineBar
-        rpc={rpcRef.current}
-        threads={threads}
-        threadId={activeId}
-        working={running.length > 0 || busy}
-        ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
-        reviewHarness={
-          thread?.soloRuntime?.harness ||
-          settings?.roles.find((r) => r.id === "reviewer")?.harness ||
-          settings?.roles.find((r) => r.id === "orchestrator")?.harness
-        }
-        onOpenThread={selectThreadStable}
-        onThreadsChanged={refreshThreadList}
-        onError={setError}
-      />
+      <>
+        <WorkflowLink threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
+        <PipelineBar
+          rpc={rpcRef.current}
+          threads={threads}
+          threadId={activeId}
+          working={running.length > 0 || busy}
+          ready={thread?.planRuntimes?.length ? !!thread.shared?.plan : (thread?.messages?.length ?? 0) > 0}
+          reviewHarness={
+            thread?.soloRuntime?.harness ||
+            settings?.roles.find((r) => r.id === "reviewer")?.harness ||
+            settings?.roles.find((r) => r.id === "orchestrator")?.harness
+          }
+          onOpenThread={selectThreadStable}
+          onThreadsChanged={refreshThreadList}
+          onError={setError}
+        />
+      </>
     ) : null;
   // A solo thread's identity hue tints its chat-head tabs (the card and row
   // match) and, as the accent, the whole shell below.
