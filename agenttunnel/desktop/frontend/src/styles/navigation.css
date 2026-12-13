@@ -296,11 +296,16 @@
   margin: 0 6px;
   background: var(--border-soft);
 }
-/* Labels give way to icons (tooltips keep the names) before the open
- * project tabs have to scroll. */
-@media (max-width: 1280px) {
-  .env-switch .ptab-label,
-  .chat-head .pb-label {
+/* The pages are icons (tooltips keep the names); only the open one is spelled
+ * out, so the project tabs and the thread title share the same bar. The header's
+ * board button is an icon too. */
+.env-switch .ptab:not(.on) .ptab-label,
+.chat-head .pb-label {
+  display: none;
+}
+@media (max-width: 1099px) {
+  .palette-btn-label,
+  .palette-btn kbd {
     display: none;
   }
 }

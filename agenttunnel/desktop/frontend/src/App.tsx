@@ -378,18 +378,6 @@ export type Project = { id: string; name: string; path: string; threads: number 
 
 /** The top-level pages shown when no project is open. */
 type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "deliverables" | "stats" | "knowledge";
-const HOME_LABEL: Record<HomePage, string> = {
-  home: "Home",
-  projects: "Projects",
-  threads: "All threads",
-  inherited: "Inherited context",
-  orchestrator: "Orchestrator",
-  worktrees: "Worktrees",
-  deliverables: "Deliverables",
-  stats: "Stats",
-  knowledge: "Knowledge",
-};
-
 type DiffLine = { old?: number; new?: number; kind: string; text: string };
 type DiffFile = {
   path: string;
@@ -4030,20 +4018,11 @@ export default function App() {
   };
 
 
-  // Where you are, always: an environment page, or project > thread with the
-  // thread's live status. The open thread is being seen, so it never reads
-  // "Done"; idle and new say nothing.
-  const crumbs: Crumb[] = !projectId
-    ? [{ label: HOME_LABEL[homePage] }]
-    : [
-        // "Projects" is the tab strip's first tab, so the trail starts at the project.
-        {
-          label: selectedProject?.name ?? "Project",
-          title: selectedProject?.path || selectedProject?.name,
-          onClick: activeId ? () => selectThread(null) : undefined,
-        },
-        ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
-      ];
+  // The open thread and its live status. The environment page and the project
+  // are already named by their tabs in the same bar. The open thread is being
+  // seen, so it never reads "Done"; idle and new say nothing.
+  const crumbs: Crumb[] =
+    projectId && activeId ? [{ label: activeSummary?.title || "Thread" }] : [];
   const liveStatus = activeSummary
     ? threadStatus({
         ...activeSummary,
@@ -4053,64 +4032,6 @@ export default function App() {
       })
     : null;
   const crumbStatus = liveStatus === "idle" || liveStatus === "new" ? null : liveStatus;
-  const titlebar = (
-    <div className="titlebar">
-      <div className="brand">
-        <img src="/brand-mark.svg" alt="" />
-        <span>
-          Agent<b>Tunnel</b>
-        </span>
-      </div>
-      {minimal.shows("titleTools") && (
-      <HistoryButtons
-        canUndo={history.canUndo}
-        canRedo={history.canRedo}
-        undoLabel={history.undoLabel}
-        redoLabel={history.redoLabel}
-        onUndo={history.undo}
-        onRedo={history.redo}
-      />
-      )}
-      <Breadcrumb crumbs={crumbs} status={crumbStatus} />
-      {minimal.shows("titleTools") && (
-        <>
-          <Updates rpc={rpcRef.current} />
-          <PaletteButton onOpen={() => openPalette(false)} />
-        </>
-      )}
-      <StatusPopover
-        status={status}
-        attached={!!conn?.attached}
-        host={conn?.host ?? ""}
-        harnesses={enabledHarnesses}
-        roles={roles.length}
-        onSettings={openSettings}
-      />
-      <button
-        type="button"
-        className="title-gear"
-        onClick={openSettings}
-        aria-label="Settings"
-        title="Settings"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-      </button>
-    </div>
-  );
-
   // Open projects live in a persistent tab strip, so switching projects is one
   // click and never loses what the other project was doing.
   // Home pages (Projects, Orchestrator) sit in the strip even with no project open.
@@ -4160,7 +4081,9 @@ export default function App() {
             <div
               key={p.id}
               className={`ptab${p.id === projectId ? " on" : ""}`}
-              {...tabProps(p.id === projectId, () => openProject(p.id))}
+              {...tabProps(p.id === projectId, () =>
+                p.id === projectId && activeId ? selectThread(null) : openProject(p.id),
+              )}
               title={p.path || p.name}
             >
               <span className={`pt-led${busy > 0 ? " run" : ""}`} />
@@ -4196,6 +4119,62 @@ export default function App() {
       </div>
       <button className="pt-add" onClick={showProjects} title="Projects" aria-label="Projects">
         +
+      </button>
+    </div>
+  );
+
+  const titlebar = (
+    <div className="titlebar">
+      <div className="brand">
+        <img src="/brand-mark.svg" alt="AgentTunnel" title="AgentTunnel" />
+      </div>
+      {minimal.shows("titleTools") && (
+      <HistoryButtons
+        canUndo={history.canUndo}
+        canRedo={history.canRedo}
+        undoLabel={history.undoLabel}
+        redoLabel={history.redoLabel}
+        onUndo={history.undo}
+        onRedo={history.redo}
+      />
+      )}
+      {projectTabs}
+      <Breadcrumb crumbs={crumbs} status={crumbStatus} />
+      {minimal.shows("titleTools") && (
+        <>
+          <Updates rpc={rpcRef.current} />
+          <PaletteButton onOpen={() => openPalette(false)} />
+        </>
+      )}
+      <StatusPopover
+        status={status}
+        attached={!!conn?.attached}
+        host={conn?.host ?? ""}
+        harnesses={enabledHarnesses}
+        roles={roles.length}
+        onSettings={openSettings}
+      />
+      <button
+        type="button"
+        className="title-gear"
+        onClick={openSettings}
+        aria-label="Settings"
+        title="Settings"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
       </button>
     </div>
   );
@@ -4614,7 +4593,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4645,7 +4623,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4675,7 +4652,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4713,7 +4689,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4737,7 +4712,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4760,7 +4734,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4781,7 +4754,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <div className="screen-title">
@@ -4813,7 +4785,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body master-page">
           <MasterChat
             rpc={rpcRef.current}
@@ -4839,7 +4810,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           {projects.length === 0 ? (
             // First run: one thing to do.
@@ -4945,7 +4915,6 @@ export default function App() {
       <div className="screen">
         {linkBanner}
         {titlebar}
-        {projectTabs}
         <div className="screen-body">
           <div className="screen-head">
             <button className="back" onClick={showProjects}>
@@ -5089,7 +5058,6 @@ export default function App() {
     >
       {linkBanner}
       {titlebar}
-      {projectTabs}
       {drawers.open && <div className="drawer-scrim" onClick={drawers.close} aria-hidden="true" />}
 
       <div className={`col sidebar${layout.sidebarOpen || drawers.sidebarDrawer ? "" : " collapsed"}`}>
@@ -5139,6 +5107,7 @@ export default function App() {
         onDrop={panes.drop}
         renderFocused={() => (
         <>
+        <div className="thread-bar" hidden={reviewMode}>
         <div className="chat-head" hidden={reviewMode}>
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
           <div className="tabs" role="tablist" aria-label="Thread view">
@@ -5366,8 +5335,9 @@ export default function App() {
             )}
           </div>
         </div>
-
         {!reviewMode && pipelineBar}
+        </div>
+
         {!reviewMode && activeId && (
           <ReviewOrigin threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
         )}

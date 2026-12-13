@@ -328,8 +328,8 @@
 .task-dock-live .act-head {
   flex: 1;
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 8px 4px 12px;
+  min-height: 28px;
+  padding: 2px 8px 2px 12px;
   border-bottom: 0;
 }
 .task-dock-plan {
