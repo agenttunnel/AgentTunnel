@@ -227,6 +227,19 @@ type Dispatcher struct {
 	// watch holds the reviews clients are showing; see review_watch.go.
 	watch reviewWatch
 
+	// decisionBoard caches forge state for the island's thread.list
+	// approvals leg. Separate from prBoard (the thread board's 60s cache)
+	// because the pill is always on: its peeks must refresh far more slowly
+	// or a machine with many worktrees would run gh on all of them, forever.
+	decisionBoard *scm.Board
+	// approvalSeen stamps when each thread's current PR review decision was
+	// first observed, and approvalOpened when the user last opened the thread
+	// (markSeen acks it): the approval leg counts only between the two.
+	// Guarded by approvalMu.
+	approvalMu     sync.Mutex
+	approvalSeen   map[contracts.ThreadID]approvalMark
+	approvalOpened map[contracts.ThreadID]time.Time
+
 	// worktreeFailures holds, per thread, the reason its last first-worktree cut
 	// failed. It only dedupes the audit line: every turn still retries the cut.
 	worktreeMu       sync.Mutex
@@ -296,6 +309,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
 		prBoard:        scm.NewBoard(scm.Fetch, prBoardTTL),
+		decisionBoard:  scm.NewBoard(scm.Fetch, decisionBoardTTL),
 		dirtyBoard:     scm.NewDirtyBoard(scm.Dirty, dirtyBoardTTL),
 	}
 	disp.master = orchestrator.NewMaster(orchestrator.MasterDeps{
@@ -307,6 +321,13 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 // prBoardTTL bounds how stale a thread board's PR state may be. Each refresh
 // is one gh call per worktree, so the board never polls faster than this.
 const prBoardTTL = 60 * time.Second
+
+// decisionBoardTTL bounds how stale the island's approvals leg may be. The
+// pill is always mounted and peeks every watched worktree, so this must stay
+// slow enough that one gh call per worktree per interval cannot exhaust a
+// forge rate limit on a busy machine. The island's 20s poll still shows a
+// decision within one round of this TTL.
+const decisionBoardTTL = 5 * time.Minute
 
 // dirtyBoardTTL matches the board's 20s poll: uncommitted work should move
 // columns about as fast as the poll can show it. git status is local and cheap.
@@ -478,6 +499,11 @@ type ThreadSummary struct {
 	// PendingQuestions counts agent questions still waiting on the human, so
 	// clients can flag a thread that needs an answer without loading it.
 	PendingQuestions int `json:"pendingQuestions,omitempty"`
+	// Decisions counts everything waiting on the human: pending questions,
+	// plus an unread review verdict, plus (when the caller opts in with
+	// {"approvals": true} on thread.list) an approved or changes-requested PR.
+	// Omitted on rows where nothing waits.
+	Decisions int `json:"decisions,omitempty"`
 	// FixOf names the reviews that handed this thread findings to fix, so a
 	// fix thread links back to its review. Derived from each review's
 	// ReviewFixes; absent on threads no review started.
@@ -1316,6 +1342,16 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		return d.switchHarness(ctx, p)
 
 	case "thread.list":
+		// The approvals leg is opt-in: answering it peeks the forge cache per
+		// worktree (a possible gh refresh behind it), and only the island —
+		// which polls slowly — asks. The default list stays free of forge
+		// traffic, so its decisions count covers questions and verdicts only.
+		var p struct {
+			Approvals bool `json:"approvals"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
 		ids, err := d.engine.Threads(ctx)
 		if err != nil {
 			return nil, err
@@ -1361,6 +1397,12 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			ended := st.LastTurnEndedAt()
 			unseen := running == 0 && !ended.IsZero() &&
 				(st.LastSeenAt == nil || ended.After(*st.LastSeenAt))
+			decisions := decisionsWaiting(st, running, unseen)
+			// One approval per thread at most, and never gated on running:
+			// an approved PR waits on the human even while agents work.
+			if p.Approvals && d.approvalWaiting(st) {
+				decisions++
+			}
 			rows = append(rows, summaryRow{
 				summary: ThreadSummary{
 					ID: id, Title: st.Title, ProjectID: st.ProjectID, General: st.General, UpdatedAt: st.UpdatedAt,
@@ -1377,6 +1419,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
 					LastSeenAt: st.LastSeenAt, Unseen: unseen,
 					PendingQuestions: pendingQuestions(st),
+					Decisions:        decisions,
 				},
 				createdAt: st.CreatedAt,
 			})
@@ -1970,6 +2013,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}); err != nil {
 			return nil, err
 		}
+		// Opening a thread also acknowledges its PR decision, whatever the
+		// turn-based stamp did with the view itself (see ackApprovals).
+		d.ackApprovals(p.ThreadID)
 		return map[string]any{"ok": true}, nil
 
 	case "thread.setStatusPeriod":

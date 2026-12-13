@@ -167,6 +167,9 @@ export type ThreadSummary = {
   unseen?: boolean;
   /** Agent questions still waiting on the human. */
   pendingQuestions?: number;
+  /** Everything waiting on the human: questions, unread review verdicts and
+   * — when the caller opted in to the approvals leg — PR review decisions. */
+  decisions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
   /** The pull or merge request a review opened on. */

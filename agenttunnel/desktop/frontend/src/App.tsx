@@ -1413,6 +1413,13 @@ export default function App() {
         }
         if (threadId) {
           setActiveId(threadId);
+          // Opening acks: when this thread is already the active one the state
+          // change above is a no-op, so the markSeen effect on activeId never
+          // refires and the thread's waiting decisions would stay lit on the
+          // pill. Every source of an app.open rides this ack (a forwarded
+          // `agenttunnel open`, the launcher overlay), like the island's own
+          // open, which sends it for its rows.
+          rpc.call("thread.markSeen", { threadId }).catch(() => undefined);
           reloadThreads();
         }
         // Show first: the window may be hidden (a background start, or closed under keep-running).
@@ -3158,12 +3165,17 @@ export default function App() {
         },
         ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
       ];
+  // The open thread is being seen, so the unread legs of the folded decisions
+  // count are gone: only a live question keeps it "deciding", and the question
+  // count alone falls back to "asking" on rows without the field.
+  const livePending = activeSummary ? (thread ? pendingQuestions : activeSummary.pendingQuestions) : 0;
   const liveStatus = activeSummary
     ? threadStatus({
         ...activeSummary,
         unseen: false,
         runningAgents: running.length > 0 || shellThread === activeId ? 1 : 0,
-        pendingQuestions: thread ? pendingQuestions : activeSummary.pendingQuestions,
+        pendingQuestions: livePending,
+        decisions: livePending,
       })
     : null;
   const crumbStatus = liveStatus === "idle" || liveStatus === "new" ? null : liveStatus;
