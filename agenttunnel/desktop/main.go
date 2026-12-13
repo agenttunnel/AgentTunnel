@@ -412,23 +412,6 @@ func daemonProxy(base, token string) http.Handler {
 	})
 }
 
-// newApp creates the window and wires the shell's capability events. A nil
-// onWindowClosing (attached mode) quits the shell with its window: the hidden
-// launcher overlay must not keep it alive. saved supplies the client
-// preferences the page starts from.
-//
-// background is the login-item start (`--background`): the main window starts
-// hidden and closing it only hides it, because this process is what answers
-// Option+T. Reopening the app or a forwarded open shows the window again; Cmd+Q
-// still quits.
-//
-// mode overlaySpawned is `--overlay`: no main window at all, just the launcher
-// panel, shown immediately. The app exists for one summon and quits when the
-// panel is dismissed.
-//
-// mode overlayResident is `--launcher`: the same panel with no main window, but
-// built hidden and kept, so each press is only a show. It quits when atd closes
-// its stdin.
 // newMainWindow creates the app's main window with its close policy wired.
 // Extracted so a keep-running close can be followed by a real recreation:
 // Wails will not revive a destroyed window (Show falls through to Run, which
@@ -514,6 +497,23 @@ func showMainWindow(pendingThread string) {
 	mainWinRef.Focus()
 }
 
+// newApp creates the window and wires the shell's capability events. A nil
+// onWindowClosing (attached mode) quits the shell with its window: the hidden
+// launcher overlay must not keep it alive. saved supplies the client
+// preferences the page starts from.
+//
+// background is the login-item start (`--background`): the main window starts
+// hidden and closing it only hides it, because this process is what answers
+// Option+T. Reopening the app or a forwarded open shows the window again; Cmd+Q
+// still quits.
+//
+// mode overlaySpawned is `--overlay`: no main window at all, just the launcher
+// panel, shown immediately. The app exists for one summon and quits when the
+// panel is dismissed.
+//
+// mode overlayResident is `--launcher`: the same panel with no main window, but
+// built hidden and kept, so each press is only a show. It quits when atd closes
+// its stdin.
 func newApp(conn shellConn, state string, background bool, mode overlayMode, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
