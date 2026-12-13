@@ -1435,6 +1435,23 @@ body.is-resizing * {
   border-color: var(--agent-line);
   background: var(--agent-soft);
 }
+/* A workflow's first thread: a leading accent rule and a chip set it apart
+ * from plain and solo rows. Its stages run as threads under it. */
+.thread-row.workflow {
+  box-shadow: inset 3px 0 0 var(--accent-line);
+}
+.workflow-chip {
+  flex: none;
+  padding: 0 7px;
+  font-size: 10px;
+  line-height: 17px;
+  font-weight: 600;
+  border-radius: 999px;
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  white-space: nowrap;
+}
 
 /* --- chat --------------------------------------------------------------- */
 .chat-head {

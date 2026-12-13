@@ -115,7 +115,7 @@ export const ThreadList = memo(function ThreadList({
           return (
           <div
             key={t.id}
-            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
+            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${t.workflow ? " workflow" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
             style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
             {...clickable(() => onSelect(t.id))}
             title={rowTitle(t, label)}
@@ -133,6 +133,11 @@ export const ThreadList = memo(function ThreadList({
             <div className="t">
               <span className={`row-dot ${status}`} aria-label={label || undefined} />
               <span className="row-title">{t.title}</span>
+              {t.workflow && (
+                <span className="workflow-chip" title="Workflow: its stages run as threads under it">
+                  Workflow
+                </span>
+              )}
               {t.waiting && (
                 <span className="row-scheduled" title={`Scheduled — waiting on ${t.waiting.dependsOn.length} thread${t.waiting.dependsOn.length === 1 ? "" : "s"}`}>
                   ◷ {t.waiting.dependsOn.length}
