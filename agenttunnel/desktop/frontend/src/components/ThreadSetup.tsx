@@ -837,8 +837,52 @@ export function StatusReportsSection({ thread, setStatusPeriod }: StatusReportsS
   );
 }
 
-/** The thread's schedule: pick the other threads it waits on and the prompt to
- * run when they finish — or cancel the schedule while it waits. */
+/** Rows in the flow diagram: one per waited-on thread, so the wires line up with the pills. */
+const FLOW_ROW = 24;
+const FLOW_WIRE = 48;
+
+/** A thread the schedule waits on, drawn as a pill feeding the scheduled thread. */
+type FlowSource = { id: string; label: string };
+
+/** The schedule as a picture: the waited-on threads wire into this thread. */
+function ScheduleFlow({ sources, target }: { sources: FlowSource[]; target: string }) {
+  const height = Math.max(sources.length, 1) * FLOW_ROW;
+  const mid = height / 2;
+  const cx = FLOW_WIRE / 2;
+  return (
+    <div className="sched-flow" aria-label="Schedule flow">
+      <div className="sched-flow-src">
+        {sources.length === 0 && <span className="sched-flow-empty">Pick threads to wait on</span>}
+        {sources.map((s) => (
+          <span key={s.id} className="sched-node" title={s.label}>
+            {s.label}
+          </span>
+        ))}
+      </div>
+      <svg
+        className="sched-flow-wire"
+        width={FLOW_WIRE}
+        height={height}
+        viewBox={`0 0 ${FLOW_WIRE} ${height}`}
+        aria-hidden="true"
+      >
+        {sources.map((s, i) => {
+          const y = i * FLOW_ROW + FLOW_ROW / 2;
+          return <path key={s.id} d={`M0 ${y} C ${cx} ${y} ${cx} ${mid} ${FLOW_WIRE} ${mid}`} />;
+        })}
+      </svg>
+      <div className="sched-flow-dst">
+        <span className="sched-node sched-node-target" title={target}>
+          {target}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The thread's schedule: pick the running threads and subthreads it waits on,
+ * see them wire into this thread, and set the prompt to run when they finish —
+ * or cancel the schedule while it waits. */
 export function ScheduleSection({
   summary,
   candidates,
@@ -871,13 +915,12 @@ export function ScheduleSection({
       <div className="lead-block">
         <div className="lead-head">
           <span className="rn">Schedule</span>
+          <span className="pill wait">◷ Waiting</span>
         </div>
-        <div className="setup-waiting">
-          <span className="dot pending" />
-          <span className="setup-waiting-deps">
-            Waiting on {waiting.dependsOn.map(threadTitle).join(", ")}
-          </span>
-        </div>
+        <ScheduleFlow
+          sources={waiting.dependsOn.map((id) => ({ id, label: threadTitle(id) }))}
+          target={summary.title}
+        />
         <div className="setup-waiting-prompt" title={waiting.prompt}>
           {waiting.prompt}
         </div>
@@ -889,6 +932,10 @@ export function ScheduleSection({
     );
   }
 
+  // Only candidates that are still running count: one that stopped while it was
+  // selected drops out of both the wires and the submitted dependencies.
+  const chosen = candidates.filter((c) => selected.has(c.id));
+
   const toggle = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -899,7 +946,10 @@ export function ScheduleSection({
   const submit = () => {
     setBusy(true);
     setError(null);
-    schedule([...selected], prompt)
+    schedule(
+      chosen.map((c) => c.id),
+      prompt,
+    )
       .then(() => {
         setSelected(new Set());
         setPrompt("");
@@ -914,29 +964,38 @@ export function ScheduleSection({
         <span className="rn">Schedule</span>
       </div>
       <p className="hint">
-        Start this thread automatically once other threads finish. Pick the threads it waits on
-        and the prompt to run.
+        Start this thread once the running threads you pick finish. Only running threads and
+        subthreads can be waited on.
       </p>
-      {candidates.length === 0 && (
-        <p className="hint">No other threads to wait on yet.</p>
-      )}
-      {candidates.length > 0 && (
-        <div className="schedule-pick">
-          {candidates.map((c) => (
-            <label key={c.id} className="schedule-pick-row" title={c.title}>
-              <input
-                type="checkbox"
-                checked={selected.has(c.id)}
-                onChange={() => toggle(c.id)}
-              />
-              <span className="schedule-pick-title">{c.title}</span>
-              <span className="schedule-pick-state">
-                {(c.runningAgents ?? 0) > 0 ? "running" : "idle"}
-              </span>
-            </label>
-          ))}
+      {candidates.length === 0 ? (
+        <div className="sched-empty">Nothing is running. Start a thread, then schedule behind it.</div>
+      ) : (
+        <div className="sched-cards" role="group" aria-label="Running threads">
+          {candidates.map((c) => {
+            const on = selected.has(c.id);
+            const running = c.runningAgents ?? 0;
+            return (
+              <label key={c.id} className={`sched-card${on ? " on" : ""}`} title={c.title}>
+                <input type="checkbox" checked={on} onChange={() => toggle(c.id)} />
+                <span className="sched-card-body">
+                  <span className="sched-card-title">
+                    <span className="dot running" aria-hidden="true" />
+                    {c.title}
+                  </span>
+                  <span className="sched-card-meta">
+                    {c.parentThreadId ? `Subthread of ${threadTitle(c.parentThreadId)}` : "Thread"} ·{" "}
+                    {running} running
+                  </span>
+                </span>
+              </label>
+            );
+          })}
         </div>
       )}
+      <ScheduleFlow
+        sources={chosen.map((c) => ({ id: c.id, label: c.title }))}
+        target={summary.title}
+      />
       <textarea
         className="schedule-prompt-input"
         rows={3}
@@ -948,7 +1007,7 @@ export function ScheduleSection({
         <button
           type="button"
           className="primary"
-          disabled={busy || selected.size === 0 || prompt.trim() === ""}
+          disabled={busy || chosen.length === 0 || prompt.trim() === ""}
           onClick={submit}
         >
           {busy ? "Scheduling…" : "Schedule"}
@@ -958,3 +1017,4 @@ export function ScheduleSection({
     </div>
   );
 }
+

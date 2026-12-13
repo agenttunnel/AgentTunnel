@@ -2669,20 +2669,127 @@ body.is-resizing * {
 }
 
 /* --- thread schedule ------------------------------------------------------ */
-/* The waiting state: dependencies, one-line prompt, cancel. */
-.setup-waiting {
+/* Waiting state and the picker share one flow diagram: the waited-on threads
+ * wire into this thread. Static on purpose: the live part is the running dot. */
+.sched-flow {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  gap: 0;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  min-width: 0;
+}
+.sched-flow-src,
+.sched-flow-dst {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.sched-flow-dst {
+  justify-content: center;
+  align-items: flex-end;
+}
+.sched-flow-wire {
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+.sched-flow-wire path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+.sched-node {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 24px;
+  line-height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sched-node-target {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.sched-flow-empty {
+  height: 24px;
+  line-height: 24px;
+  color: var(--faint);
+  font-size: 11px;
+}
+/* The picker: the environment's running threads and subthreads, as cards. */
+.sched-empty {
+  margin-top: 8px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.sched-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
   margin-top: 8px;
 }
-.setup-waiting .dot {
-  margin-top: 0;
-}
-.setup-waiting-deps {
-  color: var(--dim);
-  font-size: 12px;
+.sched-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.sched-card:hover {
+  border-color: var(--accent-line);
+}
+.sched-card.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.sched-card input {
+  flex: none;
+  width: auto;
+  margin: 2px 0 0;
+}
+.sched-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sched-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sched-card-title .dot {
+  flex: none;
+  margin: 0;
+}
+.sched-card-meta {
+  color: var(--faint);
+  font-size: 10.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2694,42 +2801,6 @@ body.is-resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-/* The picker: the environment's other top-level threads. */
-.schedule-pick {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 220px;
-  overflow: auto;
-  margin-top: 8px;
-}
-.schedule-pick-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
-  border-radius: var(--r-sm);
-  cursor: pointer;
-}
-.schedule-pick-row:hover {
-  background: var(--panel-2);
-}
-.schedule-pick-row input {
-  width: auto;
-  margin: 0;
-}
-.schedule-pick-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.schedule-pick-state {
-  color: var(--faint);
-  font-size: 10.5px;
 }
 .schedule-prompt-input {
   margin-top: 8px;
