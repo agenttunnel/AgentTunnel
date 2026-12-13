@@ -345,10 +345,11 @@ function IslandList() {
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     // Typing inside a question card is the card's business: its keys must not
-    // move the highlight or open a thread. Escape still dismisses the panel,
-    // because the card does not handle it.
+    // move the highlight or open a thread. Its Escape never reaches here
+    // either — the card swallows it so the answer being typed survives, and
+    // the chain below only starts once no card holds the keys.
     const inCard = e.target instanceof HTMLElement && e.target.closest(".question-card") != null;
-    if (inCard && e.key !== "Escape") return;
+    if (inCard) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setCursor(Math.min(Math.max(current + (e.key === "ArrowDown" ? 1 : -1), 0), Math.max(0, rows.length - 1)));
