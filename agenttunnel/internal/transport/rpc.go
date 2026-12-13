@@ -460,6 +460,7 @@ type ThreadSummary struct {
 	// PipelineFrom names the previous pipeline stage (the plan a build
 	// implements, the build a review reads); Mode is this thread's own.
 	PipelineFrom contracts.ThreadID   `json:"pipelineFrom,omitempty"`
+	WorkflowFrom contracts.ThreadID   `json:"workflowFrom,omitempty"`
 	Mode         contracts.ThreadMode `json:"mode"`
 	// Owner records who started the thread; absent means user (pre-change logs).
 	Owner    contracts.ThreadOwner  `json:"owner,omitempty"`
@@ -1409,7 +1410,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
 					AutoMode: st.AutoMode, Archived: st.Archived,
-					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, Mode: st.Mode(),
+					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, WorkflowFrom: st.WorkflowFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					ReviewURL:     st.ReviewURL,

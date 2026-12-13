@@ -147,9 +147,10 @@ func wfWaitDone(t *testing.T, in *wsInbox, runID string) {
 }
 
 type wfListRow struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	WorkflowRun string `json:"workflowRun"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	WorkflowRun  string `json:"workflowRun"`
+	WorkflowFrom string `json:"workflowFrom"`
 }
 
 func wfThreadList(t *testing.T, in *wsInbox, callID string) []wfListRow {
@@ -236,6 +237,16 @@ func TestWorkflowRunShowsOnItsThread(t *testing.T) {
 	}
 	if openedRow.Title != "shrink the bundle" {
 		t.Fatalf("the opened thread's title = %q, want \"shrink the bundle\"", openedRow.Title)
+	}
+
+	// The design stage's thread leads back to the thread showing its run. The
+	// gated runs open no stage.
+	stagesOf := map[string]int{}
+	for _, r := range wfThreadList(t, in, "l5") {
+		stagesOf[r.WorkflowFrom]++
+	}
+	if stagesOf[named] != 1 {
+		t.Fatalf("stage threads by host = %v, want one for %s", stagesOf, named)
 	}
 
 	// The active list carries only the runs in flight; the list of every run

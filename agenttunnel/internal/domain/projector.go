@@ -20,6 +20,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.General = p.General
 		s.ParentThreadID = p.ParentThreadID
 		s.PipelineFrom = p.PipelineFrom
+		s.WorkflowFrom = p.WorkflowFrom
 		// The event owner is stored as-is: pre-owner logs replay with an
 		// empty owner, which reads as the user.
 		s.Owner = p.Owner
