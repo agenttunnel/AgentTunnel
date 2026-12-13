@@ -348,6 +348,9 @@ export type ThreadSummary = {
   unseen?: boolean;
   /** Agent questions still waiting on the human. */
   pendingQuestions?: number;
+  /** Everything waiting on the human: questions, unread review verdicts and
+   * — when the caller opted in to the approvals leg — PR review decisions. */
+  decisions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
   /** The pull or merge request a review opened on. */
@@ -4044,12 +4047,17 @@ export default function App() {
         },
         ...(activeId ? [{ label: activeSummary?.title || "Thread" }] : []),
       ];
+  // The open thread is being seen, so the unread legs of the folded decisions
+  // count are gone: only a live question keeps it "deciding", and the question
+  // count alone falls back to "asking" on rows without the field.
+  const livePending = activeSummary ? (thread ? pendingQuestions : activeSummary.pendingQuestions) : 0;
   const liveStatus = activeSummary
     ? threadStatus({
         ...activeSummary,
         unseen: false,
         runningAgents: running.length > 0 || shellThread === activeId ? 1 : 0,
-        pendingQuestions: thread ? pendingQuestions : activeSummary.pendingQuestions,
+        pendingQuestions: livePending,
+        decisions: livePending,
       })
     : null;
   const crumbStatus = liveStatus === "idle" || liveStatus === "new" ? null : liveStatus;

@@ -445,6 +445,7 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	// An owned daemon has no standalone atd to hold the chord, so this process
 	// does. An attached app leaves it to the daemon it talks to.
 	launcher := installOverlay(app, win, mode)
+	installIsland(app, win, mode)
 	if mode == overlaySpawned {
 		// The daemon started this process for a press that has already happened:
 		// show the panel once the event loop is up, then it dismisses as usual.

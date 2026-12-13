@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project, ThreadSummary } from "../App";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/threads";
+import { threadStatus } from "../lib/threadStatus";
 import { useDialogFocus } from "../lib/dialogFocus";
 
 /** One group of the super view: threads sharing a lifecycle state. */
@@ -26,10 +27,13 @@ export function groupSuperThreads(
   const out: SuperGroups = { attention: [], running: [], unseen: [], quiet: [] };
   for (const t of threads) {
     if (t.archived) continue;
-    const running = (t.runningAgents ?? 0) > 0;
-    if ((t.pendingQuestions ?? 0) > 0) out.attention.push(t);
-    else if (running) out.running.push(t);
-    else if (t.unseen) out.unseen.push(t);
+    // threadStatus is the one honest status, so the super view groups a
+    // thread exactly where the sidebar and island would flag it — including
+    // a review verdict or approval waiting under the folded decisions count.
+    const s = threadStatus(t);
+    if (s === "deciding" || s === "asking") out.attention.push(t);
+    else if (s === "running") out.running.push(t);
+    else if (s === "unseen") out.unseen.push(t);
     else out.quiet.push(t);
   }
   if (!preserveOrder) {

@@ -1,0 +1,205 @@
+package main
+
+import (
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+// The status island: a notch-hugging pill (Wails' own notch window, so the
+// camera housing owns the geometry) and the drop-down list panel it opens.
+//
+// v1 runs only on macOS (the notch window is a darwin feature) and only in an
+// attached desktop app — a spawned or resident launcher has no main window to
+// open a thread in, so its pill would lead nowhere.
+
+// islandPillURL is the same embedded SPA as the main window; the query names
+// the view. The pill's window hugs the notch; the list drops under it.
+const (
+	islandPillURL = "/?island=1"
+	islandListURL = "/?island=1&list=1"
+)
+
+// The pill is deliberately compact: the notch window's native frame is a
+// solid black shape around the usable webview area (30pt each side, 12pt
+// below — see notch_window.go), so every point of Width/Height is a point of
+// screen the pill covers, black, at pop-up-menu level. A one-line, menu-bar
+// height footprint keeps that small. It also shrinks the area over which the
+// native window takes key focus on hover (unconditional in Wails' notch
+// window; a smaller window means fewer accidents).
+const (
+	islandPillWidth  = 300
+	islandPillHeight = 24
+)
+
+// pillFrameHeight is the notch window's total frame: the usable height plus
+// Wails' 12pt bottom inset. The list must clear it to sit under the pill
+// instead of behind it.
+const pillFrameHeight = islandPillHeight + 12
+
+// The list window is one column of thread rows plus in-place question cards.
+const (
+	islandListWidth  = 480
+	islandListHeight = 560
+)
+
+// islandDropY hangs the list just below the pill's frame.
+const islandDropY = pillFrameHeight + 4
+
+// blurGrace is how long after a focus-loss hide a pill click counts as
+// "close", not "open": hovering the pill steals key focus first, which hides
+// the list, so the click that follows is the second half of a close.
+const blurGrace = 400 * time.Millisecond
+
+// island is the notch pill and its list panel.
+type island struct {
+	app     *application.App
+	pill    *application.NotchWindow
+	list    *application.WebviewWindow
+	mainWin *application.WebviewWindow
+
+	mu       sync.Mutex
+	blurHide time.Time // when focus loss last hid the panel
+}
+
+// installIsland adds the status island: the notch pill, shown at once, and the
+// hidden list panel it toggles.
+//
+// Events: the pill's page emits at:island-toggle when the pill is clicked;
+// the list's page emits at:island-hide to dismiss itself (Escape, or after
+// app.open, with {focusMain: true} when the main window should come forward).
+// The shell emits at:island-shown each time the panel appears, and the page
+// refreshes then, like the launcher.
+func installIsland(app *application.App, main *application.WebviewWindow, mode overlayMode) *island {
+	if runtime.GOOS != "darwin" || mode != overlayAttached {
+		return nil
+	}
+
+	// The pill: usable webview area Wails wraps in the native black housing
+	// shape. All geometry, panel recipe and window level are Wails' own (see
+	// NewNotchWindow); nothing here may fight them. The window stays up even
+	// when quiet: WebKit suspends the page of a hidden window (see overlay.go),
+	// so a hidden pill could not wake itself when something needs you. Idle
+	// content goes quiet instead.
+	pill := app.Window.NewNotchWindow(application.NotchWindowOptions{
+		Width:    islandPillWidth,
+		Height:   islandPillHeight,
+		Animated: true,
+		WindowOptions: application.WebviewWindowOptions{
+			Name: "island",
+			URL:  islandPillURL,
+		},
+	})
+
+	// The list panel: the launcher's recipe — a transparent frameless panel
+	// that floats over every space and never activates the app — just
+	// narrower and hung under the notch instead of centered.
+	list := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:           "island-list",
+		Title:          "AgentTunnel",
+		Width:          islandListWidth,
+		Height:         islandListHeight,
+		Frameless:      true,
+		AlwaysOnTop:    true,
+		Hidden:         true,
+		DisableResize:  true,
+		BackgroundType: application.BackgroundTypeTransparent,
+		URL:            islandListURL,
+		Mac: application.MacWindow{
+			Backdrop:    application.MacBackdropTransparent,
+			WindowClass: application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel: true,
+				NonActivating: true,
+			},
+			// Show over whatever space (including a full-screen app) is active.
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+		Windows: application.WindowsWindow{HiddenOnTaskbar: true},
+	})
+
+	i := &island{app: app, pill: pill, list: list, mainWin: main}
+
+	// Closing the panel (Cmd+W) only dismisses it: the pill must keep working.
+	list.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		e.Cancel()
+		i.hide()
+	})
+
+	// Losing key focus dismisses the panel and stamps the time, so a pill
+	// click inside the grace window reads as the close it is and not as a
+	// fresh open. (HideOnFocusLost cannot be told apart from a user hide, so
+	// focus loss is handled here instead.)
+	list.RegisterHook(events.Mac.WindowDidResignKey, func(*application.WindowEvent) {
+		i.mu.Lock()
+		i.blurHide = time.Now()
+		i.mu.Unlock()
+		i.list.Hide()
+	})
+
+	app.Event.On("at:island-toggle", func(*application.CustomEvent) {
+		i.toggle()
+	})
+	app.Event.On("at:island-hide", func(e *application.CustomEvent) {
+		data, _ := e.Data.(map[string]any)
+		focusMain, _ := data["focusMain"].(bool)
+		i.hide()
+		if focusMain && i.mainWin != nil {
+			// Show also reopens a main window hidden under keep-running.
+			i.mainWin.Show()
+			i.mainWin.Focus()
+		}
+	})
+	return i
+}
+
+// toggle shows the list under the pill, or dismisses it when it is up. The
+// window's own visibility is the truth: focus loss hides it without asking
+// this side, so no shadow state can go stale.
+func (i *island) toggle() {
+	if i.list.IsVisible() {
+		i.hide()
+		return
+	}
+	i.mu.Lock()
+	recent := time.Since(i.blurHide) < blurGrace
+	i.mu.Unlock()
+	if recent {
+		return
+	}
+	i.show()
+}
+
+// show reveals the list panel under the notch pill and tells its page.
+func (i *island) show() {
+	// The notch window targets the primary display; the list hangs below the
+	// same display's pill, centered under it and clear of its frame.
+	if s := i.primaryScreen(); s != nil {
+		i.list.SetPosition(s.X+s.Size.Width/2-islandListWidth/2, s.Y+islandDropY)
+	}
+	i.list.Show()
+	// The panel is non-activating, so showing only orders it front; taking
+	// key focus is what makes Escape work and focus loss dismiss.
+	i.list.Focus()
+	i.app.Event.Emit("at:island-shown", nil)
+}
+
+// hide dismisses the list panel; the pill stays.
+func (i *island) hide() {
+	i.list.Hide()
+}
+
+// primaryScreen is the display the notch pill lives on. A nil means placement
+// falls back to wherever the window manager puts the panel.
+func (i *island) primaryScreen() *application.Screen {
+	for _, s := range i.app.Screen.GetAll() {
+		if s.IsPrimary {
+			return s
+		}
+	}
+	return nil
+}

@@ -85,7 +85,15 @@ export function PaneLayout({
   const cell = (leaf: PaneLeaf, key: string, isFocused: boolean, body: ReactNode) => {
     const r = rects.get(leaf.id);
     const summary = leaf.threadId ? byId.get(leaf.threadId) : undefined;
-    const status = summary ? threadStatus({ ...summary, unseen: isFocused ? false : summary.unseen }) : null;
+    // A focused pane is being read, so the unread legs of the folded decisions
+    // count are discharged there; questions still read "asking" on their own.
+    const status = summary
+      ? threadStatus({
+          ...summary,
+          unseen: isFocused ? false : summary.unseen,
+          decisions: isFocused ? 0 : summary.decisions,
+        })
+      : null;
     return (
       <div
         key={key}

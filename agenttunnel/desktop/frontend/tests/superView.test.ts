@@ -1,7 +1,8 @@
-// The all-threads view starts a new thread in the project the user is working in.
+// The all-threads view starts a new thread in the project the user is working in,
+// and groups threads by the one honest status.
 import { expect, test } from "bun:test";
-import type { Project } from "../src/App";
-import { defaultNewThreadProject } from "../src/components/SuperView";
+import type { Project, ThreadSummary } from "../src/App";
+import { defaultNewThreadProject, groupSuperThreads } from "../src/components/SuperView";
 
 const projects: Project[] = [
   { id: "p1", name: "one", path: "/one", threads: 0 },
@@ -19,4 +20,27 @@ test("a missing or unknown current project falls back to the first project", () 
 
 test("no projects means no default", () => {
   expect(defaultNewThreadProject([], "p1")).toBeNull();
+});
+
+const row = (o: Partial<ThreadSummary>): ThreadSummary => ({
+  id: "t",
+  title: "T",
+  messages: 3,
+  autoMode: false,
+  ...o,
+});
+
+test("groups follow the one honest status, including folded decisions", () => {
+  const g = groupSuperThreads([
+    row({ id: "question", decisions: 1 }),
+    row({ id: "ask-legacy", pendingQuestions: 1 }),
+    row({ id: "running", runningAgents: 1 }),
+    row({ id: "unseen", unseen: true }),
+    row({ id: "quiet" }),
+    row({ id: "gone", archived: true, decisions: 1 }),
+  ]);
+  expect(g.attention.map((t) => t.id)).toEqual(["question", "ask-legacy"]);
+  expect(g.running.map((t) => t.id)).toEqual(["running"]);
+  expect(g.unseen.map((t) => t.id)).toEqual(["unseen"]);
+  expect(g.quiet.map((t) => t.id)).toEqual(["quiet"]);
 });

@@ -2,19 +2,23 @@
 // sends. The sidebar, the breadcrumb and the palette all read it, so a thread
 // never says "working" in one place and "idle" in another.
 
-export type ThreadStatus = "running" | "asking" | "scheduled" | "unseen" | "draft" | "new" | "idle";
+export type ThreadStatus = "deciding" | "running" | "asking" | "scheduled" | "unseen" | "draft" | "new" | "idle";
 
 type StatusFields = {
   runningAgents?: number;
   pendingQuestions?: number;
+  decisions?: number;
   waiting?: unknown;
   unseen?: boolean;
   draft?: boolean;
   messages: number;
 };
 
-/** Most urgent first: a question waiting on the human outranks a running turn. */
+/** Most urgent first: something waiting on the human outranks a running turn. */
 export function threadStatus(t: StatusFields): ThreadStatus {
+  // decisions folds questions, verdicts and approvals into one count; rows
+  // from a daemon without the field (or nothing waiting) still read asking.
+  if ((t.decisions ?? 0) > 0) return "deciding";
   if ((t.pendingQuestions ?? 0) > 0) return "asking";
   if ((t.runningAgents ?? 0) > 0) return "running";
   if (t.waiting) return "scheduled";
@@ -26,6 +30,7 @@ export function threadStatus(t: StatusFields): ThreadStatus {
 
 /** The short label a status pill shows; idle and new threads show none. */
 export const STATUS_LABEL: Record<ThreadStatus, string> = {
+  deciding: "Needs you",
   asking: "Needs you",
   running: "Working",
   scheduled: "Scheduled",
@@ -37,5 +42,5 @@ export const STATUS_LABEL: Record<ThreadStatus, string> = {
 
 /** Statuses that ask for the user's eyes: the row is marked and counted. */
 export function needsAttention(s: ThreadStatus): boolean {
-  return s === "asking" || s === "unseen";
+  return s === "deciding" || s === "asking" || s === "unseen";
 }

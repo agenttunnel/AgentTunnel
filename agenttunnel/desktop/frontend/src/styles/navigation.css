@@ -118,7 +118,8 @@
   border-color: var(--ok-line);
   background: var(--ok-soft);
 }
-.status-chip.asking {
+.status-chip.asking,
+.status-chip.deciding {
   color: var(--warn);
   border-color: var(--warn-line);
   background: var(--warn-soft);
