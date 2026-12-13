@@ -68,3 +68,18 @@ test("a code block keeps its language label and no button", async () => {
   expect(html).toContain('<span class="md-code-lang">ts</span>');
   expect(html).not.toContain("<button");
 });
+
+test("the page is dressed: mast, gold-accented dark palette, and a colophon that counts", async () => {
+  const html = await exportDesignHtml(
+    "# Plan\n\n```mermaid\nflowchart LR\n  a --> b\n```\n\n```mermaid\nflowchart TD\n  c --> d\n```\n",
+    "Plan",
+  );
+  expect(html).toContain('<header class="mast">');
+  expect(html).toContain('<footer class="colophon">');
+  // The dark base and the gold section accent, so the redesign is observable.
+  expect(html).toContain("background: #050714");
+  expect(html).toContain("#ffd60a");
+  expect(html).toContain("@media print");
+  expect(html).toContain("2 diagrams");
+  expect(html).toMatch(/diagrams? · exported .* with AgentTunnel/);
+});

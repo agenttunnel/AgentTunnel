@@ -283,6 +283,77 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* The zoomed diagram: full screen, the wheel zooms, a drag pans. */
+.dg-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  flex-direction: column;
+  background: var(--overlay);
+}
+.dg-zoom-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 44px;
+  padding: 0 var(--sp-2) 0 var(--sp-4);
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.dg-zoom-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-md);
+}
+.dg-zoom-stats {
+  min-width: 48px;
+  text-align: right;
+  font: var(--fs-mono-sm) var(--mono);
+  color: var(--dim);
+}
+.dg-zoom-actions {
+  display: flex;
+  gap: var(--sp-1);
+}
+.dg-zoom-actions button {
+  min-width: 30px;
+}
+.dg-zoom-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.dg-zoom-stage:active {
+  cursor: grabbing;
+}
+.dg-zoom-canvas {
+  padding: var(--sp-4);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2xl);
+  will-change: transform;
+}
+/* At full size, not squeezed to a card's width. */
+.dg-zoom-canvas .md-mermaid {
+  overflow: visible;
+}
+.dg-zoom-canvas .md-mermaid svg {
+  max-width: none !important;
+  height: auto;
+}
+/* Cards' figures name what a click does. */
+.dg-figure[role="button"] {
+  cursor: zoom-in;
+}
 .dg-form {
   display: flex;
   flex-direction: column;

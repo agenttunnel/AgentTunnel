@@ -4,6 +4,7 @@ import { addDiagram, DIAGRAM_KINDS, diagramsOf, replaceDiagram, type Diagram } f
 import { useEscapeClose } from "../lib/escape";
 import type { Rpc } from "../lib/rpc";
 import { DesignExport } from "./DesignExport";
+import { DiagramZoom } from "./DiagramZoom";
 import { Markdown, MermaidDiagram } from "./Markdown";
 
 // Excalidraw is large: the canvas loads when a diagram is first drawn, not with the board.
@@ -233,6 +234,10 @@ export function DiagramCard({
   labels?: { ask: string; save: string };
 }) {
   const kind = diagram.source.trimStart().split(/\s/, 1)[0];
+  // The zoomed view: kept here so both boards get it without wiring.
+  const [zoomed, setZoomed] = useState(false);
+  // What the zoom shows: the draft while editing, the saved source otherwise.
+  const shown = open?.kind === "edit" ? open.draft : diagram.source;
   return (
     <article className={`dg-card${open?.kind === "edit" ? " editing" : ""}`}>
       <header>
@@ -269,7 +274,7 @@ export function DiagramCard({
             onChange={(e) => onOpen({ kind: "edit", draft: e.target.value })}
             aria-label={`Mermaid source of ${diagram.title}`}
           />
-          <div className="dg-figure">
+          <div className="dg-figure" role="button" title="Expand" onClick={() => setZoomed(true)}>
             <MermaidDiagram source={open.draft} />
           </div>
           <footer>
@@ -287,7 +292,7 @@ export function DiagramCard({
           </footer>
         </div>
       ) : (
-        <div className="dg-figure">
+        <div className="dg-figure" role="button" title="Expand" onClick={() => setZoomed(true)}>
           <MermaidDiagram source={diagram.source} />
         </div>
       )}
@@ -319,6 +324,7 @@ export function DiagramCard({
           </div>
         </form>
       )}
+      {zoomed && <DiagramZoom source={shown} title={diagram.title} onClose={() => setZoomed(false)} />}
     </article>
   );
 }
