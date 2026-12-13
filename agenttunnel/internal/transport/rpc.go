@@ -455,6 +455,8 @@ type ThreadSummary struct {
 	Harness  contracts.Harness `json:"harness,omitempty"`
 	AutoMode bool              `json:"autoMode"`
 	Archived bool              `json:"archived"`
+	// Group is the group label the sidebar clusters threads under; empty means ungrouped.
+	Group string `json:"group,omitempty"`
 	// ParentThreadID marks a subthread and names the thread that started it.
 	ParentThreadID contracts.ThreadID `json:"parentThreadId,omitempty"`
 	// PipelineFrom names the previous pipeline stage (the plan a build
@@ -1409,7 +1411,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					ID: id, Title: st.Title, ProjectID: st.ProjectID, General: st.General, UpdatedAt: st.UpdatedAt,
 					FirstPrompt: firstUserPrompt(st),
 					Messages:    len(st.Messages), Agents: len(st.Agents), Harness: soleHarness(st),
-					AutoMode: st.AutoMode, Archived: st.Archived,
+					AutoMode: st.AutoMode, Archived: st.Archived, Group: st.Group,
 					ParentThreadID: st.ParentThreadID, PipelineFrom: st.PipelineFrom, WorkflowFrom: st.WorkflowFrom, Mode: st.Mode(),
 					Owner: st.Owner, Worktree: st.Worktree,
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
@@ -2000,6 +2002,21 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		if err := d.setArchived(ctx, p.ThreadID, p.Enabled); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.setGroup":
+		var p struct {
+			ThreadID contracts.ThreadID `json:"threadId"`
+			Group    string             `json:"group"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdGroupSet, ThreadID: p.ThreadID, Group: p.Group,
+		}); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil

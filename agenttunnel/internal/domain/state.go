@@ -97,7 +97,10 @@ type ThreadState struct {
 	// thread is gone from listings and refuses further commands.
 	Deleted bool `json:"deleted"`
 	// Archived is set by the user; it moves the thread to the board's Archived column.
-	Archived  bool   `json:"archived"`
+	Archived bool `json:"archived"`
+	// Group labels the thread with the group it sits in. Threads sharing a label
+	// are one group; empty means ungrouped.
+	Group     string `json:"group,omitempty"`
 	Title     string `json:"title"`
 	ProjectID string `json:"projectId,omitempty"`
 	// General is a thread with no project: no worktree, working directory at

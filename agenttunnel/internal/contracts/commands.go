@@ -22,6 +22,7 @@ const (
 	CmdAutoModeSet          CommandType = "thread.automode.set"
 	CmdAutoModelsSet        CommandType = "thread.auto-approved-models.set"
 	CmdArchiveSet           CommandType = "thread.archive.set"
+	CmdGroupSet             CommandType = "thread.group.set"
 	CmdThreadSeen           CommandType = "thread.seen"
 	CmdStatusPeriodSet      CommandType = "thread.status-period.set"
 	CmdPeerMailboxSet       CommandType = "thread.peer-mailbox.set"
@@ -123,6 +124,7 @@ type Command struct {
 	Text            string                     `json:"text,omitempty"`
 	Title           string                     `json:"title,omitempty"`
 	Description     string                     `json:"description,omitempty"`
+	Group           string                     `json:"group,omitempty"`
 	Draft           bool                       `json:"draft,omitempty"`
 	Issue           *IssueRef                  `json:"issue,omitempty"`
 	ProjectID       string                     `json:"projectId,omitempty"`

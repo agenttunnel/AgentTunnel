@@ -156,6 +156,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.ArchiveSet:
 		s.Archived = p.Archived
 
+	case contracts.GroupSet:
+		s.Group = p.Group
+
 	case contracts.ThreadSeen:
 		// Copy the stamp to a local before taking its address: e.At belongs to
 		// the shared event envelope and must not be aliased into the state.

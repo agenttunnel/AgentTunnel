@@ -140,6 +140,8 @@ export type ThreadSummary = {
   id: string;
   title: string;
   projectId?: string;
+  /** The group label; threads with the same label are one group. Absent means ungrouped. */
+  group?: string;
   /** A General thread: no project, no worktree. Absent means it has a project. */
   general?: boolean;
   /** The first human message, truncated by the daemon for list search. */

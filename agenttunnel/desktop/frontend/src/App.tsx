@@ -180,6 +180,7 @@ import { InheritedPanel } from "./components/InheritedPanel";
 import { InheritedPage } from "./components/InheritedPage";
 import { CouncilPanel, councilSetup, councilTopic } from "./components/CouncilPanel";
 import { RenameDialog } from "./components/RenameDialog";
+import { GroupDialog } from "./components/GroupDialog";
 import {
   SettingsSheet,
   fillSettingsForm,
@@ -475,6 +476,7 @@ export default function App() {
     y: number;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ThreadSummary | null>(null);
+  const [groupTarget, setGroupTarget] = useState<ThreadSummary | null>(null);
   // Browser fallback for the Add Project flow: no native folder picker there,
   // so the path is typed into a small sheet instead.
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -1100,6 +1102,29 @@ export default function App() {
     [confirmRename],
   );
   const cancelRename = useCallback(() => setRenameTarget(null), []);
+
+  const confirmGroup = useLatestCallback(async (group: string) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !groupTarget) return;
+    try {
+      await rpc.call("thread.setGroup", { threadId: groupTarget.id, group });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    setGroupTarget(null);
+    await reloadThreads();
+  });
+  const saveGroup = useCallback(
+    (group: string) => void confirmGroup(group).catch(() => undefined),
+    [confirmGroup],
+  );
+  const cancelGroup = useCallback(() => setGroupTarget(null), []);
+  // Every group label in use, offered as completions in the group sheet.
+  const threadGroups = useMemo(
+    () => [...new Set(threads.map((t) => t.group).filter((g): g is string => !!g))].sort(),
+    [threads],
+  );
 
   /** Archives or restores several threads in one go. A failure stops the batch
    * and reports the first error; threads already changed stay changed. */
@@ -3326,6 +3351,7 @@ export default function App() {
   const menuItems: MenuItem[] = threadMenu
     ? [
         { label: "Rename…", onSelect: () => beginRename(threadMenu.thread) },
+        { label: "Group…", onSelect: () => setGroupTarget(threadMenu.thread) },
         {
           label: "Details…",
           onSelect: () => setInfoTarget({ id: threadMenu.thread.id, tab: "details" }),
@@ -3383,6 +3409,15 @@ export default function App() {
           initial={renameTarget.title}
           onRename={renameThread}
           onCancel={cancelRename}
+        />
+      )}
+      {groupTarget && (
+        <GroupDialog
+          key={groupTarget.id}
+          initial={groupTarget.group ?? ""}
+          groups={threadGroups}
+          onSave={saveGroup}
+          onCancel={cancelGroup}
         />
       )}
       {deleteTarget && (
