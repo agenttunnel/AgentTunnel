@@ -62,9 +62,11 @@ type BtwNote = { question: string; answer: string | null; error: string | null }
 const RELOAD_MS = 250;
 
 /** hide asks the shell to dismiss the launcher, optionally bringing the main window forward. */
-function hide(focusMain = false) {
+function hide(focusMain = false, threadId?: string) {
   try {
-    Promise.resolve(Events.Emit("at:overlay-hide", { focusMain })).catch(() => undefined);
+    Promise.resolve(
+      Events.Emit("at:overlay-hide", { focusMain, ...(threadId ? { threadId } : {}) }),
+    ).catch(() => undefined);
   } catch {
     /* not running under the desktop shell */
   }
@@ -422,7 +424,10 @@ export default function Overlay() {
   const openInApp = (id: string | undefined) =>
     run(async (rpc) => {
       await rpc.call("app.open", id ? { threadId: id } : {});
-      hide(true);
+      // The thread rides the hide: when keep-running destroyed the main
+      // window, app.open's broadcast has no page to receive it, and only the
+      // shell's recreation path can still land the choice.
+      hide(true, id);
     });
 
   /** openInWeb opens the thread in the browser. The page it loads reads the

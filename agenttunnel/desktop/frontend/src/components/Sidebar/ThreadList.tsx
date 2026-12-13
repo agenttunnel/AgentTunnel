@@ -139,7 +139,7 @@ export const ThreadList = memo(function ThreadList({
           return (
           <div
             key={t.id}
-            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${run ? " wf-row" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
+            className={`thread-row ${t.id === activeId ? "active" : ""}${t.stale ? " stale" : ""}${t.waiting ? " scheduled" : ""}${attn ? " attn" : ""}${run ? " wf-row" : ""}${t.workflow ? " workflow" : ""}${t.harness ? ` solo-identity ${soloHue(t.id)}` : ""}`}
             style={t.depth ? { marginLeft: t.depth * 16 } : undefined}
             {...clickable(() => onSelect(t.id))}
             title={rowTitle(t, label, run)}
@@ -161,6 +161,11 @@ export const ThreadList = memo(function ThreadList({
                 <span className={`row-wf ${run.status}`} title={`${run.def.name} — ${run.status}`}>
                   <WfGlyph />
                   {steps.done}/{steps.total}
+                </span>
+              )}
+              {!run && (t.workflow || t.workflowRun) && (
+                <span className="workflow-chip" title="Workflow: its stages run as threads under it">
+                  Workflow
                 </span>
               )}
               {t.waiting && (

@@ -87,6 +87,8 @@ export type ThreadState = {
   reviewFixes?: ReviewFixLink[] | null;
   /** The workflow run this thread shows; the run itself is read via workflow.runGet. */
   workflowRun?: string;
+  /** The thread showing the workflow run that opened this stage. */
+  workflowFrom?: string;
   /** Findings posted as comments on the request, by finding key. */
   reviewPublished?: { key: string; url: string }[] | null;
   /** The first review of a multi-request batch; absent for a single review. */
@@ -167,6 +169,9 @@ export type ThreadSummary = {
   unseen?: boolean;
   /** Agent questions still waiting on the human. */
   pendingQuestions?: number;
+  /** Everything waiting on the human: questions, unread review verdicts and
+   * — when the caller opted in to the approvals leg — PR review decisions. */
+  decisions?: number;
   /** The thread's own worktree; its branch is what a PR is opened from. */
   worktree?: { path: string; branch: string; base: string } | null;
   /** The pull or merge request a review opened on. */

@@ -24,6 +24,8 @@ type Props = {
  *
  * Keyboard: number keys pick options, arrows move between them, Enter sends
  * (Shift+Enter is a newline in the text box), the same as the composer.
+ * Escape never leaves the card: the answer being typed is real work, and
+ * every host above treats a raw Escape as cancel.
  */
 export function QuestionCard({ question: q, askedBy, onAnswer, onDismiss, onSettled }: Props) {
   const [selected, setSelected] = useState<string[]>([]);
@@ -97,6 +99,16 @@ export function QuestionCard({ question: q, askedBy, onAnswer, onDismiss, onSett
     optionsRef.current?.querySelectorAll<HTMLInputElement>("input")[i]?.focus();
 
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    // Escape belongs to the card while it holds the keys: every host above
+    // treats a raw Escape as cancel — the island collapses the row carrying
+    // this card, the launcher dismisses its panel — and the answer being
+    // typed here is real work. preventDefault lets the window-level escape
+    // stack yield (it defers and checks), stopPropagation stops React hosts.
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // Buttons keep their own Enter; IME confirmation must not send.
     if (e.nativeEvent.isComposing || e.keyCode === 229 || busy) return;
     if (e.target instanceof HTMLButtonElement) return;
