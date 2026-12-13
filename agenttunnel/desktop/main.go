@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -403,6 +404,76 @@ func daemonProxy(base, token string) http.Handler {
 // mode overlayResident is `--launcher`: the same panel with no main window, but
 // built hidden and kept, so each press is only a show. It quits when atd closes
 // its stdin.
+// newMainWindow creates the app's main window with its close policy wired.
+// Extracted so a keep-running close can be followed by a real recreation:
+// Wails will not revive a destroyed window (Show falls through to Run, which
+// no-ops while the old impl pointer is set), so the only path back is a fresh
+// window with this same recipe.
+func newMainWindow(app *application.App, background bool, onWindowClosing func(*application.App)) *application.WebviewWindow {
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "AgentTunnel",
+		Width:            1320,
+		Height:           860,
+		MinWidth:         960,
+		MinHeight:        620,
+		BackgroundColour: application.NewRGB(9, 10, 16),
+		Mac: application.MacWindow{
+			InvisibleTitleBarHeight: 44,
+			Backdrop:                application.MacBackdropTranslucent,
+			TitleBar:                application.MacTitleBarHiddenInset,
+		},
+		URL:    "/",
+		Hidden: background,
+	})
+	if background {
+		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			e.Cancel()
+			win.Hide()
+		})
+		return win
+	}
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		onWindowClosing(app)
+	})
+	return win
+}
+
+// The app's main window, and how to rebuild it. Everything that focuses the
+// main window — the launcher's focus-back, the Dock reopen, the status island
+// — goes through showMainWindow, so a window destroyed under keep-running is
+// replaced once, in one place, and every holder of the old reference is
+// served the new one on its next ask.
+var (
+	mainWinMu      sync.Mutex
+	mainWinRef     *application.WebviewWindow
+	mainWinBuilder func() *application.WebviewWindow // nil in launcher shapes
+)
+
+// showMainWindow brings the main window forward, recreating it first when
+// keep-running destroyed the original. pendingThread names a thread the fresh
+// page must open: app.open's broadcast died with the old page, so the thread
+// rides the new page's connection instead (see openOnConnect). A no-op in
+// launcher shapes with no main window.
+func showMainWindow(pendingThread string) {
+	mainWinMu.Lock()
+	defer mainWinMu.Unlock()
+	if mainWinBuilder == nil {
+		return
+	}
+	if windowClosed.Load() {
+		windowClosed.Store(false)
+		if pendingThread != "" {
+			openOnConnect.Store(pendingThread)
+		}
+		mainWinRef = mainWinBuilder()
+	}
+	if mainWinRef == nil {
+		return
+	}
+	mainWinRef.Show()
+	mainWinRef.Focus()
+}
+
 func newApp(conn shellConn, state string, background bool, mode overlayMode, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
@@ -418,36 +489,14 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 		},
 	})
 
-	var win *application.WebviewWindow
 	if mode == overlayAttached {
-		win = app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Title:            "AgentTunnel",
-			Width:            1320,
-			Height:           860,
-			MinWidth:         960,
-			MinHeight:        620,
-			BackgroundColour: application.NewRGB(9, 10, 16),
-			Mac: application.MacWindow{
-				InvisibleTitleBarHeight: 44,
-				Backdrop:                application.MacBackdropTranslucent,
-				TitleBar:                application.MacTitleBarHiddenInset,
-			},
-			URL:    "/",
-			Hidden: background,
-		})
-		if background {
-			win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-				e.Cancel()
-				win.Hide()
-			})
-		} else {
-			if onWindowClosing == nil {
-				onWindowClosing = func(a *application.App) { go a.Quit() }
-			}
-			win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
-				onWindowClosing(app)
-			})
+		// The close policy is resolved once and reused by every recreation.
+		closing := onWindowClosing
+		if closing == nil {
+			closing = func(a *application.App) { go a.Quit() }
 		}
+		mainWinRef = newMainWindow(app, background, closing)
+		mainWinBuilder = func() *application.WebviewWindow { return newMainWindow(app, false, closing) }
 	}
 
 	installShellEvents(app, conn, state)
@@ -455,8 +504,8 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	installAttention(app)
 	// An owned daemon has no standalone atd to hold the chord, so this process
 	// does. An attached app leaves it to the daemon it talks to.
-	launcher := installOverlay(app, win, mode)
-	installIsland(app, win, mode)
+	launcher := installOverlay(app, mode)
+	installIsland(app, mode)
 	if mode == overlaySpawned {
 		// The daemon started this process for a press that has already happened:
 		// show the panel once the event loop is up, then it dismisses as usual.
@@ -480,9 +529,12 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 	app.Event.On("at:request", func(*application.CustomEvent) {
 		payload := conn.payload()
 		// The island's recreated main window picks its thread up here; the
-		// swap spends it, so later windows never re-open the same thread.
+		// swap spends it, so later windows never re-open the same thread. A
+		// launch directory would win over it in the page's startup logic, so
+		// it is dropped for the handoff.
 		if pending, ok := openOnConnect.Swap("").(string); ok && pending != "" {
 			payload["launchThread"] = pending
+			delete(payload, "launchDir")
 		}
 		app.Event.Emit("at:connection", payload)
 	})
@@ -530,6 +582,7 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 			payload := conn.payload()
 			if pending, ok := openOnConnect.Load().(string); ok && pending != "" {
 				payload["launchThread"] = pending
+				delete(payload, "launchDir")
 			}
 			app.Event.Emit("at:connection", payload)
 			time.Sleep(250 * time.Millisecond)

@@ -128,8 +128,10 @@ type overlay struct {
 // Events: the shell emits at:overlay-shown each time it appears (the UI resets
 // and refreshes then); the UI emits at:overlay-hide to dismiss it, with
 // {focusMain: true} when the main window should come forward (the UI has already
-// asked the daemon to open a thread there via app.open).
-func installOverlay(app *application.App, main *application.WebviewWindow, mode overlayMode) *overlay {
+// asked the daemon to open a thread there via app.open). The main window is
+// reached through showMainWindow, so a window keep-running destroyed is
+// recreated rather than silently missing.
+func installOverlay(app *application.App, mode overlayMode) *overlay {
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:            "overlay",
 		Title:           "AgentTunnel",
@@ -212,11 +214,12 @@ func installOverlay(app *application.App, main *application.WebviewWindow, mode 
 	// runs hidden) brings back the main window. Wails' default would show every
 	// hidden window, the launcher included, so this hook replaces it. Without a
 	// main window (a spawned panel) there is nothing to reopen.
-	if main != nil {
+	if mode == overlayAttached {
 		app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
 			e.Cancel()
-			main.Show()
-			main.Focus()
+			// showMainWindow recreates the window under keep-running, where a
+			// plain Show on the destroyed original would do nothing.
+			showMainWindow("")
 		})
 	}
 
@@ -235,10 +238,9 @@ func installOverlay(app *application.App, main *application.WebviewWindow, mode 
 			go app.Quit()
 			return
 		}
-		if focusMain && main != nil {
-			// Show also reopens a main window closed under keep-running.
-			main.Show()
-			main.Focus()
+		// Show also reopens a main window closed under keep-running.
+		if focusMain {
+			showMainWindow("")
 		}
 	})
 	return o

@@ -54,16 +54,29 @@ const (
 // islandDropY hangs the list just below the pill's frame.
 const islandDropY = pillFrameHeight + 4
 
+// hoverBlurWindow is how close a list blur-hide must be to the pill's hover
+// event for the hover to have caused it. The native mouseEntered takes key
+// focus — dismissing the list — the instant the pointer crosses the pill,
+// while the page's at:island-hover event arrives only after a round trip
+// through JavaScript, so the blur stamp is always a few milliseconds EARLIER
+// and an ordering test between the two can never work. Causation — did a blur
+// land within this window of the hover event — is the test instead, and 50ms
+// is far beyond the round trip yet no human moves off a click-target and into
+// the pill that fast.
+const hoverBlurWindow = 50 * time.Millisecond
+
 // island is the notch pill and its list panel.
 type island struct {
-	app     *application.App
-	pill    *application.NotchWindow
-	list    *application.WebviewWindow
-	mainWin *application.WebviewWindow
+	app  *application.App
+	pill *application.NotchWindow
+	list *application.WebviewWindow
 
 	mu       sync.Mutex
 	blurHide time.Time // when focus loss last hid the panel
-	hoverAt  time.Time // when the pointer last entered the pill
+	// hoverHide records that the latest pill hover dismissed the list itself
+	// (by taking key focus), so the click that follows is that dismissal's
+	// second half, not a fresh open.
+	hoverHide bool
 }
 
 // installIsland adds the status island: the notch pill, shown at once, and the
@@ -74,7 +87,7 @@ type island struct {
 // to dismiss itself (Escape, or after app.open, with {focusMain: true} when
 // the main window should come forward). The shell emits at:island-shown each
 // time the panel appears, and the page refreshes then, like the launcher.
-func installIsland(app *application.App, main *application.WebviewWindow, mode overlayMode) *island {
+func installIsland(app *application.App, mode overlayMode) *island {
 	if runtime.GOOS != "darwin" || mode != overlayAttached {
 		return nil
 	}
@@ -123,7 +136,7 @@ func installIsland(app *application.App, main *application.WebviewWindow, mode o
 		Windows: application.WindowsWindow{HiddenOnTaskbar: true},
 	})
 
-	i := &island{app: app, pill: pill, list: list, mainWin: main}
+	i := &island{app: app, pill: pill, list: list}
 
 	// Closing the panel (Cmd+W) only dismisses it: the pill must keep working.
 	list.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -141,11 +154,15 @@ func installIsland(app *application.App, main *application.WebviewWindow, mode o
 		i.list.Hide()
 	})
 
-	// The pill's hover tell. Entering the pill takes key focus first, which
-	// hides the list; the click that follows is that dismissal's second half.
+	// The pill's hover tell. Entering the pill takes key focus immediately
+	// (the native window does it), and the list's blur-hide stamp lands in Go
+	// before this event's round trip through the page does — so a blur that
+	// recent was this hover's doing: the click that follows closes, however
+	// much later it comes. A hover with no recent blur clears the flag, so
+	// moving away and returning leaves a normal open click.
 	app.Event.On("at:island-hover", func(*application.CustomEvent) {
 		i.mu.Lock()
-		i.hoverAt = time.Now()
+		i.hoverHide = time.Since(i.blurHide) < hoverBlurWindow
 		i.mu.Unlock()
 	})
 
@@ -157,28 +174,10 @@ func installIsland(app *application.App, main *application.WebviewWindow, mode o
 		focusMain, _ := data["focusMain"].(bool)
 		threadID, _ := data["threadId"].(string)
 		i.hide()
-		if !focusMain {
-			return
-		}
-		if windowClosed.Load() && i.mainWin != nil {
-			// Keep-running destroyed the main window, and with it the page
-			// that would have answered app.open. Recreate the window (Show
-			// re-runs a destroyed one) and hand the clicked thread to the
-			// fresh page through its connection, exactly as a launch thread.
-			// A live main window exists again, so later opens take the quick
-			// path below.
-			if threadID != "" {
-				openOnConnect.Store(threadID)
-			}
-			windowClosed.Store(false)
-			i.mainWin.Show()
-			i.mainWin.Focus()
-			return
-		}
-		if i.mainWin != nil {
-			// Show also reopens a main window hidden under keep-running.
-			i.mainWin.Show()
-			i.mainWin.Focus()
+		if focusMain {
+			// Recreates the main window under keep-running and hands the
+			// clicked thread to the fresh page; a no-op in launcher shapes.
+			showMainWindow(threadID)
 		}
 	})
 	return i
@@ -193,11 +192,10 @@ func (i *island) toggle() {
 		return
 	}
 	i.mu.Lock()
-	// A pill click always follows a pill hover, and the hover itself hides
-	// the list by taking key focus. When the list was hidden after the latest
-	// hover began, this click is the close of that hover, not a fresh open —
-	// however long the pointer rested on the pill before clicking.
-	suppress := i.blurHide.After(i.hoverAt)
+	// A click whose own hover dismissed the list is that dismissal's second
+	// half; the flag is spent on it either way.
+	suppress := i.hoverHide
+	i.hoverHide = false
 	i.mu.Unlock()
 	if suppress {
 		return
