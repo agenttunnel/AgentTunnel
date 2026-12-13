@@ -54,15 +54,16 @@ const (
 // islandDropY hangs the list just below the pill's frame.
 const islandDropY = pillFrameHeight + 4
 
-// hoverBlurWindow is how close a list blur-hide must be to the pill's hover
-// event for the hover to have caused it. The native mouseEntered takes key
-// focus — dismissing the list — the instant the pointer crosses the pill,
-// while the page's at:island-hover event arrives only after a round trip
-// through JavaScript, so the blur stamp is always a few milliseconds EARLIER
-// and an ordering test between the two can never work. Causation — did a blur
-// land within this window of the hover event — is the test instead, and 50ms
-// is far beyond the round trip yet no human moves off a click-target and into
-// the pill that fast.
+// hoverBlurWindow is how close a blur-hide must be to the interaction that
+// caused it. The native mouseEntered takes key focus — dismissing the list —
+// the instant the pointer crosses the pill, while the page's at:island-hover
+// event arrives only after a round trip through JavaScript, so the blur stamp
+// is always a few milliseconds EARLIER and an ordering test between the two
+// can never work. Causation — did a blur land within this window of the hover
+// event — is the test instead. The same window judges a toggle event: a click
+// on the pill takes key from the list the same way, and its blur-hide is
+// stamped just before the click event makes it to Go. 50ms is far beyond
+// either round trip yet no human moves between targets that fast.
 const hoverBlurWindow = 50 * time.Millisecond
 
 // island is the notch pill and its list panel.
@@ -192,9 +193,14 @@ func (i *island) toggle() {
 		return
 	}
 	i.mu.Lock()
-	// A click whose own hover dismissed the list is that dismissal's second
-	// half; the flag is spent on it either way.
-	suppress := i.hoverHide
+	// Two ways this click's own interaction has already dismissed the list,
+	// leaving nothing to open. The pill's hover took key focus (the hover
+	// handler flags that causation). And a click on the pill takes key from
+	// the list in turn: with the pointer still on the pill no new hover
+	// fires, but the blur-hide the mouse-down just stamped arrives here only
+	// milliseconds later, so a blur that fresh was this click, not history.
+	// Either way the flag is spent on the click.
+	suppress := i.hoverHide || time.Since(i.blurHide) < hoverBlurWindow
 	i.hoverHide = false
 	i.mu.Unlock()
 	if suppress {
