@@ -186,7 +186,7 @@ func init() {
 			return tuiWorktreesOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "select"}, {"x", "remove"}, {"P", "prune"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"↑/↓", "select"}, {"x", "remove"}, {"P", "prune"}, {"r", "reload"}, {"esc", "threads"},
 		},
 	})
 }

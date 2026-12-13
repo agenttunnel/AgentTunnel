@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +86,7 @@ func TestTUIViewTabsCycleAndRender(t *testing.T) {
 	if !strings.Contains(frame, " Notes ") || !strings.Contains(frame, "notes body") {
 		t.Fatalf("notes tab not drawn:\n%s", frame)
 	}
-	if !strings.Contains(frame, "←/→ tabs") {
+	if !strings.Contains(frame, "ctrl+t go to") {
 		t.Fatalf("view footer missing the tab hint:\n%s", frame)
 	}
 
@@ -95,6 +97,203 @@ func TestTUIViewTabsCycleAndRender(t *testing.T) {
 	m.cycleView(-1)
 	if m.view != "notes" {
 		t.Fatalf("cycle back: view = %q, want notes", m.view)
+	}
+}
+
+// bodyView is a registered tab that paints one line, so a routing test can
+// see which tab is on screen.
+func bodyView(id string, order int, body string) tuiView {
+	return tuiView{
+		ID:    id,
+		Title: id,
+		Order: order,
+		Render: func(m *tuiModel, cols, rows int) []tuiRow {
+			return []tuiRow{tuiText(body, tuiInk{})}
+		},
+	}
+}
+
+// Digit jumps and h/l stepping, routed through the real session loop: digits
+// name tabs by bar position (0 the thread list), h/l step one tab either way
+// from both the list and a tab, and a digit typed into a filter stays in the
+// query.
+func TestTUIViewDigitJumpsAndHLStep(t *testing.T) {
+	tuiTestRegistry(t,
+		bodyView("alpha", 10, "alpha body"),
+		bodyView("beta", 20, "beta body"),
+		bodyView("gamma", 30, "gamma body"),
+	)
+	r := startRoutingSession(t, newTuiModel(time.Now()))
+	r.term.waitNextDraw(t, containsLine("the tui job"))
+
+	// Digits jump from the list and from a tab; 0 comes back to the list.
+	r.keys <- tuiKey{Kind: keyRune, Rune: '1'}
+	r.term.waitNextDraw(t, containsLine("alpha body"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: '2'}
+	r.term.waitNextDraw(t, containsLine("beta body"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: '0'}
+	r.term.waitNextDraw(t, containsLine("the tui job"))
+
+	// l steps forward, h back; h from the list wraps to the last tab.
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
+	r.term.waitNextDraw(t, containsLine("alpha body"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
+	r.term.waitNextDraw(t, containsLine("beta body"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'h'}
+	r.term.waitNextDraw(t, containsLine("alpha body"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: '0'}
+	r.term.waitNextDraw(t, containsLine("the tui job"))
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'h'}
+	r.term.waitNextDraw(t, containsLine("gamma body"))
+	r.keys <- tuiKey{Kind: keyEsc}
+	r.term.waitNextDraw(t, containsLine("the tui job"))
+
+	// While a filter is being typed, a digit is query text, not a jump.
+	r.keys <- tuiKey{Kind: keyRune, Rune: '/'}
+	r.keys <- tuiKey{Kind: keyRune, Rune: '7'}
+	r.term.waitNextDraw(t, containsLine("/7"))
+	r.keys <- tuiKey{Kind: keyEsc}
+	r.term.waitNextDraw(t, containsLine("the tui job"))
+	r.keys <- tuiKey{Kind: keyCtrlC}
+	r.waitExit(t)
+}
+
+// Bare 'l' still steps off the PR tab — that is the key's job now — but the
+// first one waves back with where pull went, on the footer of the tab it lands
+// on; any later key clears the note, and later bare l's step in silence.
+func TestTUIPRBareLStepsAndSaysWherePullWent(t *testing.T) {
+	order := tuiViewOrder()
+	usageAt := slices.Index(order, tuiViewUsage)
+	if usageAt < 1 || usageAt > 9 || order[usageAt-1] != tuiViewPR {
+		t.Fatalf("usage must be a digit tab right after pr; order = %q", order)
+	}
+	usage := fmt.Sprintf(" %d Usage ", usageAt)
+	m := newTuiModel(time.Now())
+	m.view = tuiViewPR // entered with no focused thread, so the view loads nothing
+	r := startRoutingSession(t, m)
+	r.term.waitNextDraw(t, containsLine("L pull"))
+
+	// The first bare l steps to usage and posts the note once.
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
+	frame := r.term.waitNextDraw(t, containsLine("pull moved to L"))
+	if !strings.Contains(frame, usage) {
+		t.Fatalf("bare l should step to usage:\n%s", frame)
+	}
+
+	// The note is a flash, not a fixture: the next key clears it.
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'j'}
+	r.term.waitNextDraw(t, func(f string) bool {
+		return strings.Contains(f, usage) && !strings.Contains(f, "pull moved to L")
+	})
+
+	// A second bare l off the PR tab stays silent.
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'h'}
+	r.term.waitNextDraw(t, func(f string) bool {
+		return strings.Contains(f, "L pull") && !strings.Contains(f, "pull moved to L")
+	})
+	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
+	r.term.waitNextDraw(t, func(f string) bool {
+		return strings.Contains(f, usage) && !strings.Contains(f, "pull moved to L")
+	})
+
+	r.keys <- tuiKey{Kind: keyCtrlC}
+	r.waitExit(t)
+}
+
+// The digits name tabs by bar position: 0 the thread list (vim's line
+// start), then the registered tabs in tuiViewOrder's order. A letter is not
+// a jump.
+func TestTUIViewJumpNamesTabsByBarPosition(t *testing.T) {
+	order := tuiViewOrder()
+	if len(order) < 10 {
+		t.Fatalf("want at least ten tabs for the digits, got %q", order)
+	}
+	m := newTuiModel(tuiTestClock())
+	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '9'}) || m.view != order[9] {
+		t.Fatalf("9 should jump to the tenth tab %q; view = %q", order[9], m.view)
+	}
+	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '0'}) || m.view != tuiThreadsViewID {
+		t.Fatalf("0 should jump back to the thread list; view = %q", m.view)
+	}
+	if m.viewJump(tuiKey{Kind: keyRune, Rune: 'x'}) {
+		t.Fatal("a letter is not a jump key")
+	}
+}
+
+// The bar carries a jump digit only on the active tab: the bar stays as
+// narrow as it was before digits were added, while the chooser and the
+// palette name the full mapping.
+func TestTUIBarCarriesOnlyTheActiveTabDigit(t *testing.T) {
+	tuiTestRegistry(t, bodyView("alpha", 10, "alpha body"))
+	m := newTuiModel(tuiTestClock())
+	m.rows = []psRow{{thread: threadListRow{ID: "th_1", Title: "api work"}}}
+
+	list := tuiPlain(render(m, 80, 12))
+	if !strings.Contains(list, " 0 Threads ") || !strings.Contains(list, " alpha ") {
+		t.Fatalf("the list lost its tab labels:\n%s", list)
+	}
+	if strings.Contains(list, " 1 alpha ") {
+		t.Fatalf("a resting tab carries a digit:\n%s", list)
+	}
+
+	m.view = "alpha"
+	tab := tuiPlain(render(m, 80, 12))
+	if !strings.Contains(tab, " 1 alpha ") {
+		t.Fatalf("the active tab lost its digit:\n%s", tab)
+	}
+	if strings.Contains(tab, " 0 Threads ") {
+		t.Fatalf("the resting thread list still carries a digit:\n%s", tab)
+	}
+}
+
+// Digits past the bar have no tab to name and fall through unconsumed, so a
+// small registry keeps them inert.
+func TestTUIViewJumpSkipsDigitsPastTheBar(t *testing.T) {
+	tuiTestRegistry(t, notesView())
+	m := newTuiModel(tuiTestClock())
+	for _, d := range "23456789" {
+		if m.viewJump(tuiKey{Kind: keyRune, Rune: d}) {
+			t.Fatalf("digit %c jumped with no tab to name", d)
+		}
+		if m.view != tuiThreadsViewID {
+			t.Fatalf("digit %c moved the view to %q", d, m.view)
+		}
+	}
+	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '1'}) || m.view != "notes" {
+		t.Fatalf("1 should name the only registered tab; view = %q", m.view)
+	}
+	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '0'}) || m.view != tuiThreadsViewID {
+		t.Fatalf("0 should name the thread list; view = %q", m.view)
+	}
+}
+
+// The palette's "Show X" entries hint the digit that jumps there directly, so
+// the palette teaches the keys the bar only carries for the active tab; tabs
+// past the ninth hint nothing, and the chooser names them.
+func TestTUIPaletteHintsNameTheJumpKeys(t *testing.T) {
+	m := tuiViewModel()
+	actions := m.allActions()
+	for i, id := range tuiViewOrder() {
+		title := "Threads: show list"
+		if id != tuiThreadsViewID {
+			title = "Show " + tuiTabTitle(id)
+		}
+		var found *tuiAction
+		for j := range actions {
+			if actions[j].Title == title {
+				found = &actions[j]
+			}
+		}
+		if found == nil {
+			t.Fatalf("no palette entry for tab %q", id)
+		}
+		want := ""
+		if i <= 9 {
+			want = fmt.Sprintf("%d", i)
+		}
+		if found.Hint != want {
+			t.Errorf("%s hints %q, want %q", title, found.Hint, want)
+		}
 	}
 }
 

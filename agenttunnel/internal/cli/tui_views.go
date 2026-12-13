@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -124,6 +125,22 @@ func tuiTabTitle(id string) string {
 	return id
 }
 
+// tabBarLabels labels each tab in bar order: the active tab carries the digit
+// that jumps back to it, the resting ones are title-only so the bar keeps its
+// width — the chooser (ctrl+t) and the palette name every digit. The digits
+// are bar positions (0 the thread list, vim's line start), so inserting a
+// view shifts every later digit.
+func tabBarLabels(order []string, active string) map[string]string {
+	labels := make(map[string]string, len(order))
+	for i, id := range order {
+		labels[id] = tuiTabTitle(id)
+		if id == active && i <= 9 {
+			labels[id] = fmt.Sprintf("%d %s", i, labels[id])
+		}
+	}
+	return labels
+}
+
 // switchView makes id the active tab. An open thread stays open underneath:
 // its files, diff and request are tabs of the conversation, and Esc from any
 // of them comes back to it with the transcript and the draft as they were.
@@ -145,6 +162,21 @@ func (m *tuiModel) cycleView(delta int) {
 	}
 	next := (idx + delta + len(order)) % len(order)
 	m.switchView(order[next])
+}
+
+// viewJump switches to the tab a digit names and reports whether k was one:
+// 0 the thread list (vim's line start), 1-9 the registered tabs in bar order.
+// Tabs past the ninth have no digit; h/l and the palette reach them.
+func (m *tuiModel) viewJump(k tuiKey) bool {
+	if k.Kind != keyRune || k.Rune < '0' || k.Rune > '9' {
+		return false
+	}
+	order := tuiViewOrder()
+	if i := int(k.Rune - '0'); i < len(order) {
+		m.switchView(order[i])
+		return true
+	}
+	return false
 }
 
 // tuiPalette is the open command palette: a typed filter over the actions and
@@ -192,8 +224,15 @@ func (m *tuiModel) openPalette() {
 // thread commands, and one "Open thread" entry per listed thread. Each section
 // is contiguous, so its heading shows once in the unfiltered list.
 func (m *tuiModel) allActions() []tuiAction {
+	// Key 0 returns to the Threads tab and keeps an open thread under it; the
+	// palette command closes the thread, so its hint names the key only where
+	// the two agree. The chooser labels row 0 "Thread" in that state.
+	threadsHint := "0"
+	if m.screen == tuiScreenThread {
+		threadsHint = ""
+	}
 	actions := []tuiAction{
-		{Title: "Threads: show list", Section: "Threads", Run: func(m *tuiModel) {
+		{Title: "Threads: show list", Section: "Threads", Hint: threadsHint, Run: func(m *tuiModel) {
 			m.switchView(tuiThreadsViewID)
 			if m.screen == tuiScreenThread {
 				m.closeThread()
@@ -203,14 +242,22 @@ func (m *tuiModel) allActions() []tuiAction {
 		{Title: "Help: keyboard shortcuts", Hint: "?", Run: func(m *tuiModel) { m.help = &tuiHelp{} }},
 		{Title: "Quit", Hint: "q", Run: func(m *tuiModel) { m.quit = true }},
 	}
-	for _, id := range tuiViewOrder()[1:] {
+	for i, id := range tuiViewOrder()[1:] {
 		v, ok := tuiViewByID(id)
 		if !ok {
 			continue
 		}
+		// The hint names the digit that jumps to the view directly, so the
+		// palette teaches the keys the tab bar only carries for the active
+		// tab. Tabs past the ninth have no digit; the chooser (ctrl+t) does.
+		hint := ""
+		if i+1 <= 9 {
+			hint = fmt.Sprintf("%d", i+1)
+		}
 		actions = append(actions, tuiAction{
 			Title:   "Show " + v.Title,
 			Section: "Views",
+			Hint:    hint,
 			Run:     func(m *tuiModel) { m.switchView(id) },
 		})
 	}

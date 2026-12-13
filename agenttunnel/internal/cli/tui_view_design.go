@@ -264,7 +264,7 @@ func init() {
 			return tuiDesignOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"g", "edit in $EDITOR"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"g", "edit in $EDITOR"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
 		},
 	})
 }

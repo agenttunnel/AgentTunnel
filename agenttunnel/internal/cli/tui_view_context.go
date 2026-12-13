@@ -359,7 +359,7 @@ func init() {
 			return tuiContextOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"enter", "edit entry"}, {"a", "add entry"}, {"d/u", "delete/undo"}, {"g/l/i", "inherited"}, {"n/x", "rule"}, {"r", "reload"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "edit entry"}, {"a", "add entry"}, {"d/u", "delete/undo"}, {"g/l/i", "inherited"}, {"n/x", "rule"}, {"r", "reload"},
 		},
 	})
 }

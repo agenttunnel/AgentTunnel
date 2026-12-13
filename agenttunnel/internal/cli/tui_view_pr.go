@@ -206,7 +206,7 @@ func (st *tuiPRState) key(m *tuiModel, k tuiKey) bool {
 		st.ed.open("request title", "")
 	case k.Kind == keyRune && k.Rune == 'p':
 		st.action("pushing", "pr.push", map[string]any{"threadId": st.threadID}, "pushed")
-	case k.Kind == keyRune && k.Rune == 'l':
+	case k.Kind == keyRune && k.Rune == 'L':
 		st.action("pulling", "pr.pull", map[string]any{"threadId": st.threadID}, "pulled")
 	case k.Kind == keyRune && k.Rune == 'd':
 		st.action("marking ready", "pr.ready", map[string]any{"threadId": st.threadID}, "marked ready")
@@ -263,8 +263,8 @@ func init() {
 			return tuiPROf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"c", "commit"}, {"p", "push"}, {"l", "pull"}, {"n", "open request"},
-			{"d", "ready"}, {"M", "merge"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"c", "commit"}, {"p", "push"}, {"L", "pull"}, {"n", "open request"},
+			{"d", "ready"}, {"M", "merge"}, {"r", "reload"}, {"esc", "threads"},
 		},
 	})
 }

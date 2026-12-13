@@ -225,7 +225,7 @@ func init() {
 			return tuiUsageOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "scroll"}, {"r", "refresh limits"}, {"←/→", "tabs"}, {"esc", "threads"}, {"q", "quit"},
+			{"ctrl+t", "go to"}, {"↑/↓", "scroll"}, {"r", "refresh limits"}, {"esc", "threads"}, {"q", "quit"},
 		},
 	})
 }

@@ -284,7 +284,7 @@ func init() {
 			return tuiKnowledgeOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"enter", "expand node"}, {"n", "notes thread"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "expand node"}, {"n", "notes thread"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
 		},
 	})
 }
@@ -454,7 +454,7 @@ func init() {
 			return tuiDeliverablesOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"enter", "read"}, {"esc", "back"}, {"r", "reload"}, {"←/→", "tabs"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "read"}, {"esc", "back"}, {"r", "reload"}, {"←/→", "tabs"},
 		},
 	})
 }

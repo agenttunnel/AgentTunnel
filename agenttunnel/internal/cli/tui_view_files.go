@@ -306,7 +306,9 @@ func (st *tuiFilesState) key(m *tuiModel, k tuiKey) bool {
 			st.scroll = max(st.scroll+step, 0)
 			return true
 		}
-		if k.Kind == keyEsc || k.Kind == keyEnter || (k.Kind == keyRune && k.Rune == 'h') {
+		// h and l both close the preview: l is the global next-tab step, and
+		// a reader pressing it here must not land on the next tab.
+		if k.Kind == keyEsc || k.Kind == keyEnter || (k.Kind == keyRune && (k.Rune == 'h' || k.Rune == 'l')) {
 			st.preview = nil
 			st.gen++
 			return true
@@ -409,8 +411,8 @@ func init() {
 			return tuiFilesOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"enter", "open"}, {"h", "collapse"}, {"/", "search"},
-			{"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "open"}, {"h", "collapse"}, {"/", "search"},
+			{"r", "reload"}, {"esc", "threads"},
 		},
 	})
 }

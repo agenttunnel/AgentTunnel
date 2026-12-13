@@ -40,6 +40,8 @@ type tuiModel struct {
 	viewState map[string]any
 	// palette is the open command palette, or nil.
 	palette *tuiPalette
+	// chooser is the open tab chooser (ctrl+t), or nil.
+	chooser *tuiChooser
 	// help is the open keyboard-shortcut overlay, or nil. recent is the titles
 	// of the palette commands run last, newest first, for the palette's Recent group.
 	help   *tuiHelp
@@ -61,8 +63,12 @@ type tuiModel struct {
 	jobs []tuiJob
 	// catalog is the harness catalog, fetched once a runtime menu needs it.
 	catalog *tuiCatalog
-	// flash is a one-line note shown on the thread list; any key clears it.
+	// flash is a one-line note shown on the thread list's heading and, over
+	// a tab, on that view's footer line; any key clears it.
 	flash string
+	// prPullNoted has shown the pull-moved note once — pull lived on 'l'
+	// until tab stepping took the letter. A one-release migration aid.
+	prPullNoted bool
 
 	screen tuiScreen
 
@@ -439,6 +445,10 @@ func render(m *tuiModel, cols, rows int) string {
 		if box, width := m.paletteBox(cols, bodyRows); box != nil {
 			body = tuiPaintModal(body, cols, box, width)
 		}
+	} else if m.chooser != nil {
+		if box, width := m.chooserBox(cols, bodyRows); box != nil {
+			body = tuiPaintModal(body, cols, box, width)
+		}
 	} else if m.dialog != nil {
 		if box, width := m.dialogBox(cols, bodyRows); box != nil {
 			body = tuiPaintModal(body, cols, box, width)
@@ -450,7 +460,14 @@ func render(m *tuiModel, cols, rows int) string {
 	}
 	lines = append(lines, body...)
 	if hasFooter {
-		lines = append(lines, tuiFooter(cols, m.hints(cols, bodyRows)))
+		hints := m.hints(cols, bodyRows)
+		if m.flash != "" && m.view != tuiThreadsViewID {
+			// The thread list prints the flash in its own heading; over a
+			// tab the footer is the one line every view shares, so the note
+			// follows the user across the step that raised it.
+			hints = append(hints, tuiHint{"", m.flash})
+		}
+		lines = append(lines, tuiFooter(cols, hints))
 	}
 	out := make([]string, len(lines))
 	for i, row := range lines {
@@ -539,7 +556,9 @@ func (m *tuiModel) daemonRow(withVersion bool) tuiRow {
 // when the row cannot hold all three with at least one blank before the label.
 func (m *tuiModel) headerTabs(mark, right tuiRow, cols int) tuiRow {
 	bar := tuiInk{bg: tuiColBar}
-	ids, leftCut, rightCut := tuiWindowTabs(tuiViewOrder(), m.view, cols-mark.width()-right.width()-1, m.tabBadge)
+	order := tuiViewOrder()
+	labels := tabBarLabels(order, m.view)
+	ids, leftCut, rightCut := tuiWindowTabs(order, labels, m.view, cols-mark.width()-right.width()-1, m.tabBadge)
 	row := mark
 	if leftCut {
 		row = row.join(tuiText("…", tuiInk{fg: tuiColFaint, bg: tuiColBar}), tuiText(" ", bar))
@@ -549,7 +568,7 @@ func (m *tuiModel) headerTabs(mark, right tuiRow, cols int) tuiRow {
 		if id == m.view {
 			ink = tuiInk{fg: tuiColInk, bg: tuiColSelect, bold: true}
 		}
-		row = row.join(tuiText(" "+tuiTabTitle(id)+" ", ink))
+		row = row.join(tuiText(" "+labels[id]+" ", ink))
 		if badge := m.tabBadge(id); badge != "" {
 			row = row.join(tuiText(badge+" ", tuiInk{fg: tuiColAccent, bg: tuiColBar, bold: true}))
 		}
@@ -566,9 +585,9 @@ func (m *tuiModel) headerTabs(mark, right tuiRow, cols int) tuiRow {
 }
 
 // tuiTabCells is one tab's width in the header: a space of padding each side
-// of the title plus the separator space after it.
-func tuiTabCells(id, badge string) int {
-	cells := stringCells(tuiTabTitle(id)) + 3
+// of the label plus the separator space after it.
+func tuiTabCells(label, badge string) int {
+	cells := stringCells(label) + 3
 	if badge != "" {
 		cells += stringCells(badge) + 1
 	}
@@ -601,11 +620,11 @@ func (m *tuiModel) tabBadge(id string) string {
 // a window around the active one, with an ellipsis standing for each hidden
 // run. Two cells per possible ellipsis are reserved before fitting tabs, so
 // the markers never steal the daemon label's space.
-func tuiWindowTabs(order []string, active string, budget int, badge func(string) string) (ids []string, leftCut, rightCut bool) {
+func tuiWindowTabs(order []string, labels map[string]string, active string, budget int, badge func(string) string) (ids []string, leftCut, rightCut bool) {
 	widths := make([]int, len(order))
 	total := 0
 	for i, id := range order {
-		widths[i] = tuiTabCells(id, badge(id))
+		widths[i] = tuiTabCells(labels[id], badge(id))
 		total += widths[i]
 	}
 	if total <= budget {
@@ -649,6 +668,9 @@ func tuiWindowTabs(order []string, active string, budget int, badge func(string)
 // toggle is named only while the sidebar is hidden, since that is when the
 // user needs to be told it exists.
 func (m *tuiModel) hints(cols, rows int) []tuiHint {
+	if m.chooser != nil {
+		return []tuiHint{{"0-9", "jump"}, {"h / l", "step"}, {"esc", "close"}}
+	}
 	if m.palette != nil {
 		return []tuiHint{{"enter", "run"}, {"↑/↓", "move"}, {"esc", "close"}}
 	}
@@ -662,16 +684,17 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 		if len(v.Hints) > 0 {
 			return v.Hints
 		}
-		return []tuiHint{{"←/→", "tabs"}, {"esc", "threads"}, {"ctrl+k", "commands"}, {"q", "quit"}}
+		return []tuiHint{{"ctrl+t", "go to"}, {"esc", "threads"}, {"ctrl+k", "commands"}, {"q", "quit"}}
 	}
 	if m.pane != nil && m.screen == tuiScreenThread {
-		return []tuiHint{{"pgup/pgdn", "scroll"}, {"←/→", "tabs"}, {"esc", "close"}}
+		return []tuiHint{{"pgup/pgdn", "scroll"}, {"ctrl+t", "go to"}, {"esc", "close"}}
 	}
 	if m.screen == tuiScreenThread {
-		hints := []tuiHint{{"enter", "send"}, {"alt+enter", "newline"}, {"tab", "views"}, {"esc", "back"}}
-		if m.input.empty() {
-			hints[2] = tuiHint{"←/→", "tabs"}
-		}
+		// The composer types every rune, so '?' cannot open help from here:
+		// the footer is the one place a typing user learns the tabs are one
+		// chord away, and it sits early, where narrow-terminal tail clipping
+		// cannot reach it.
+		hints := []tuiHint{{"enter", "send"}, {"alt+enter", "newline"}, {"ctrl+t", "go to"}, {"esc", "back"}}
 		if m.sideFits(rows) && !m.sideShown(cols, rows) {
 			hints = append(hints, tuiHint{"ctrl+b", "sidebar"})
 		}
@@ -680,14 +703,16 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 	if m.filtering() {
 		return []tuiHint{{"enter", "keep filter"}, {"esc", "clear"}}
 	}
-	hints := []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"s", "new solo"}, {"/", "filter"}, {"←/→", "tabs"}}
+	hints := []tuiHint{{"↑/↓", "select"}, {"enter", "open"}, {"n", "new"}, {"s", "new solo"}, {"/", "filter"}, {"ctrl+t", "go to"}}
 	if len(m.rows) > 0 && m.sideFits(rows) && cols >= tuiPreviewMinCols {
 		hints = append(hints, tuiHint{"ctrl+b", "preview"})
 	}
 	hints = append(hints, tuiHint{"?", "keys"}, tuiHint{"ctrl+k", "commands"}, tuiHint{"q", "quit"})
 	// Optional hints drop first, in this order, until the row fits. Once it fits
 	// in 75 cells, ? keys, ctrl+k and q quit all show; narrower than that,
-	// tuiFooter clips the tail like any other row.
+	// tuiFooter clips the tail like any other row. The chooser hint drops last:
+	// it points at the fastest way around, so it shows on any row wide enough
+	// to keep the pinned trio beside it.
 	// Widths are measured on the plain strings tuiFooter draws (key, then " "+label,
 	// 2 cells between hints, 1 leading space), so they match the rendered row exactly.
 	cells := func(hs []tuiHint) int {
@@ -700,7 +725,11 @@ func (m *tuiModel) hints(cols, rows int) []tuiHint {
 		}
 		return n
 	}
-	for _, drop := range []string{"←/→", "/", "ctrl+b"} {
+	// Optional hints drop first, in this order, until the row fits: the
+	// filter, the preview, then the cursor hint — the chooser hint drops only
+	// after those, because it is how a new user finds the tabs. An 80-column
+	// row keeps it beside the pinned trio once ↑/↓ has gone (77 cells).
+	for _, drop := range []string{"/", "ctrl+b", "↑/↓", "ctrl+t"} {
 		if cells(hints) <= cols {
 			break
 		}

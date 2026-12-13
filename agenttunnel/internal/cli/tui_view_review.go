@@ -758,7 +758,7 @@ func init() {
 			return tuiReviewOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"↑/↓", "move"}, {"o", "open PR"}, {"f", "fix finding"}, {" ", "mark"}, {"c", "comment"}, {"s", "submit"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"o", "open PR"}, {"f", "fix finding"}, {" ", "mark"}, {"c", "comment"}, {"s", "submit"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
 		},
 	})
 }
