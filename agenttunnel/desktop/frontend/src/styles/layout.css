@@ -270,8 +270,7 @@
   .screen-actions {
     flex-wrap: wrap;
   }
-  .new-card,
-  .project-card {
+  .new-card {
     min-height: 112px;
   }
 

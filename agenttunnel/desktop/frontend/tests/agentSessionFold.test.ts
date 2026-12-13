@@ -34,3 +34,17 @@ test("a session for an unknown agent asks for a refetch", () => {
   });
   expect(res.kind).toBe("refetch");
 });
+
+test("the run set on a thread shows without a refetch", () => {
+  const state = { version: 2, messages: [] } as unknown as State;
+  const res = foldThreadEvent(state, {
+    seq: 3,
+    threadId: "t1",
+    type: "thread.workflow-set",
+    at: "2026-12-12T10:00:00Z",
+    payload: { runId: "run-7" },
+  });
+  expect(res.kind).toBe("applied");
+  if (res.kind !== "applied") return;
+  expect((res.state as { workflowRun?: string }).workflowRun).toBe("run-7");
+});

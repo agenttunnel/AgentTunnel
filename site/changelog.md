@@ -9,89 +9,451 @@ Tagged releases (`vX.Y.Z`) are the stable builds. `main-<sha>` prereleases are n
 
 ## Unreleased
 
+No unreleased changes. `v0.81.0` is the latest tag.
+
+## v0.81.0 (2026-12-12)
+
 ### Features
 
-- core: checkpoints capture each turn and revert the workspace [(#261)](https://github.com/agenttunnel/AgentTunnel/pull/261)
-- core: solo threads can start subthreads [(#262)](https://github.com/agenttunnel/AgentTunnel/pull/262)
-- core: steering reaches solo agents between tool calls [(#266)](https://github.com/agenttunnel/AgentTunnel/pull/266)
-- core: the shared notebook survives daemon restarts [(#272)](https://github.com/agenttunnel/AgentTunnel/pull/272)
-- core: executor and tester prompts ask for a done report [(#274)](https://github.com/agenttunnel/AgentTunnel/pull/274)
-- core: a closing pass reads the results before the final report [(#278)](https://github.com/agenttunnel/AgentTunnel/pull/278)
-- core: subagents see the user request and the lead sets acceptance checks [(#279)](https://github.com/agenttunnel/AgentTunnel/pull/279)
-- desktop: undo and redo for rename, archive, and mode changes [(#271)](https://github.com/agenttunnel/AgentTunnel/pull/271)
-- desktop: solo threads take an identity color [(#268)](https://github.com/agenttunnel/AgentTunnel/pull/268)
-- tui: solo threads are visible and startable, and arrows cycle tabs [(#283)](https://github.com/agenttunnel/AgentTunnel/pull/283)
-- desktop: delete threads from the sidebar row [(#284)](https://github.com/agenttunnel/AgentTunnel/pull/284)
-- core: agents resume in their harness CLI [(#286)](https://github.com/agenttunnel/AgentTunnel/pull/286)
-- core: the thread context is viewable and editable [(#288)](https://github.com/agenttunnel/AgentTunnel/pull/288)
-- core: threads explain their work with Mermaid diagrams [(#289)](https://github.com/agenttunnel/AgentTunnel/pull/289)
-- cli: the TUI gets tool cards, highlighting, help, and a palette [(#293)](https://github.com/agenttunnel/AgentTunnel/pull/293)
-- desktop: context is a center tab and the collapsed pane shows the thread at a glance [(#294)](https://github.com/agenttunnel/AgentTunnel/pull/294)
-- core: orchestrators start subthreads for separable work [(#296)](https://github.com/agenttunnel/AgentTunnel/pull/296)
-- core: agents attach the pull requests they open to the thread [(#297)](https://github.com/agenttunnel/AgentTunnel/pull/297)
-- core: PR interview threads let you question a branch's author [(#298)](https://github.com/agenttunnel/AgentTunnel/pull/298)
-- core: review mode opens a PR/MR link on its own review screen [(#299)](https://github.com/agenttunnel/AgentTunnel/pull/299)
-- core: leads and revived agents resume their provider session [(#300)](https://github.com/agenttunnel/AgentTunnel/pull/300)
-- desktop: detail panels share the thread pane [(#301)](https://github.com/agenttunnel/AgentTunnel/pull/301)
-- desktop: drag a thread onto the view to split it into panes [(#302)](https://github.com/agenttunnel/AgentTunnel/pull/302)
-- desktop: review tab shows live agent activity and keeps the diff current [(#309)](https://github.com/agenttunnel/AgentTunnel/pull/309)
-- core: every thread plans first, and the plan sits on the composer [(#310)](https://github.com/agenttunnel/AgentTunnel/pull/310)
-- core: plan threads draft and revise plans, solo or multi-model [(#311)](https://github.com/agenttunnel/AgentTunnel/pull/311)
-- core: context cards agents save and the user composes into a turn [(#312)](https://github.com/agenttunnel/AgentTunnel/pull/312)
-- core: agent.spawn records the prompt size [(#315)](https://github.com/agenttunnel/AgentTunnel/pull/315)
-- desktop: minimal mode hides non-essential UI behind opt-in modules [(#317)](https://github.com/agenttunnel/AgentTunnel/pull/317)
-- desktop: add Matte Black, Tokyo Night, Gruvbox Dark, Dracula and Catppuccin Latte themes [(#318)](https://github.com/agenttunnel/AgentTunnel/pull/318)
-- core: plan, build and review threads form a pipeline [(#319)](https://github.com/agenttunnel/AgentTunnel/pull/319)
-- core: a knowledge graph shared across projects [(#320)](https://github.com/agenttunnel/AgentTunnel/pull/320)
-- core: meeting notes become requirements explored across projects [(#321)](https://github.com/agenttunnel/AgentTunnel/pull/321)
-- desktop: one place to watch a running turn, and a calmer thread view [(#322)](https://github.com/agenttunnel/AgentTunnel/pull/322)
-- desktop: ⌥T launcher over any app, with a login item from the installer [(#323)](https://github.com/agenttunnel/AgentTunnel/pull/323)
-- desktop: the ⌥T launcher fills its panel, previews a highlighted thread's progress and team, and opens it in the app or the browser
-- desktop: the inherited context gets its own page, with a suggested-improvements ledger the orchestrators fill in with `tool improve`
-- desktop: a Deliverables page lists each thread's turn output as markdown, with a button back to the thread that issued it
-- core: design threads run a read-only designer that answers with mermaid diagrams
-- desktop: a Design tab shows each diagram as a card, redrawable on an Excalidraw canvas that saves back to mermaid
-- desktop: a design hands off to a plan or an implement thread
+- desktop: remove undo and redo
+- autopilot: the daemon can serve the decision model itself
+- review: multi-PR review reads every pull request together in one thread
+- core: review.publish posts a review finding as a comment on the PR/MR
+- desktop: each review finding can be published to the PR/MR
+- desktop: the composer picks harness, model and reasoning level in one picker
+- desktop: a pull requests page for one project or all of them
+- desktop: context cards open to read and edit
+- workflows: a saved workflow can run on a cron schedule
+- cli: run saved workflows headlessly with workflow commands
+- domain: snapshot-first replay for thread event logs
+- tui: session plumbing for view editors and event-driven refresh
+- tui: pipeline and thread-knob slash commands
+- cli: pipeline and thread-knob leaf commands
+- tui: design and plan surfaces
+- cli: design and plan leaf commands
+- tui,cli: the review desk catches up with the desktop
+- tui,cli: shared and inherited context surfaces
+- tui: the agent graph tab
+- tui,cli: knowledge, deliverables, and notes surfaces
+- tui,cli: environment riders — deps, harness updates, team stats
+- workflows: a running workflow shows on its own thread
 
 ### Fixes
 
-- core: auto-mode settings persist, and threads pick their own models [(#257)](https://github.com/agenttunnel/AgentTunnel/pull/257)
-- core: review tab shows files an agent created but never committed [(#260)](https://github.com/agenttunnel/AgentTunnel/pull/260)
-- core: failed subagents and unmet dependencies reach the lead [(#273)](https://github.com/agenttunnel/AgentTunnel/pull/273)
-- core: council marks positions kept from a failed member as stale [(#275)](https://github.com/agenttunnel/AgentTunnel/pull/275)
-- core: clipped thread results say they were clipped [(#277)](https://github.com/agenttunnel/AgentTunnel/pull/277)
-- providers: command code tool calls show as cards [(#264)](https://github.com/agenttunnel/AgentTunnel/pull/264)
-- providers: cursor agent turns no longer stop at workspace trust [(#265)](https://github.com/agenttunnel/AgentTunnel/pull/265)
-- providers: oversized harness output line fails the run explicitly [(#276)](https://github.com/agenttunnel/AgentTunnel/pull/276)
-- desktop: compact mode fills the window with the thread [(#267)](https://github.com/agenttunnel/AgentTunnel/pull/267)
-- desktop: @ menu shows up to 50 file matches [(#269)](https://github.com/agenttunnel/AgentTunnel/pull/269)
-- stats: global stats show the model that actually ran [(#263)](https://github.com/agenttunnel/AgentTunnel/pull/263)
-- installer: uninstall removes files from a CLI that predates the service [(#259)](https://github.com/agenttunnel/AgentTunnel/pull/259)
-- desktop: chat stays put when you send while scrolled up [(#280)](https://github.com/agenttunnel/AgentTunnel/pull/280)
-- desktop: composer spans the full window width on wide screens [(#281)](https://github.com/agenttunnel/AgentTunnel/pull/281)
-- providers: command code tool cards show their arguments [(#282)](https://github.com/agenttunnel/AgentTunnel/pull/282)
-- desktop: image attachments upload from the desktop window [(#285)](https://github.com/agenttunnel/AgentTunnel/pull/285)
-- core: a cancelled curator run no longer hangs the turn [(#287)](https://github.com/agenttunnel/AgentTunnel/pull/287)
-- desktop: Option+1 through Option+6 no longer switch tabs [(#290)](https://github.com/agenttunnel/AgentTunnel/pull/290)
-- core: @ search lists every match, current level first [(#291)](https://github.com/agenttunnel/AgentTunnel/pull/291)
-- desktop: undo/redo covers every thread and role setting [(#292)](https://github.com/agenttunnel/AgentTunnel/pull/292)
-- core: worktrees are named from the first prompt, not "new-thread" [(#295)](https://github.com/agenttunnel/AgentTunnel/pull/295)
+- core: publishing a finding can't run GitLab commands or land on the wrong line
+- workflows: the run notifier is installed under the runner lock
+- cli,tui: address the self-review findings on the terminal catch-up
+
+### Other
+
+- daemon: drop the RPC surface that only served undo
+- drop undo and redo from the desktop guide
+- cli: the terminal catch-up surfaces in the CLI README
+- desktop: the window stand-ins carry no-op timers
+
+## v0.80.0 (2026-12-11)
+
+### Features
+
+- desktop: older turns fold into a one-line summary [(#391)](https://github.com/agenttunnel/AgentTunnel/pull/391)
+
+### Fixes
+
+- providers: loaded skill text no longer leaks into the transcript [(#393)](https://github.com/agenttunnel/AgentTunnel/pull/393)
+
+### Other
+
+- desktop: split App.tsx into modules, no behavior change [(#392)](https://github.com/agenttunnel/AgentTunnel/pull/392)
+
+## v0.79.0 (2026-12-11)
+
+### Features
+
+- desktop: Mission Control home with inline answers [(#388)](https://github.com/agenttunnel/AgentTunnel/pull/388)
+- desktop: tool calls group into steps [(#389)](https://github.com/agenttunnel/AgentTunnel/pull/389)
+- desktop: rewind a thread to any turn, with or without its files [(#390)](https://github.com/agenttunnel/AgentTunnel/pull/390)
+
+## v0.78.0 (2026-12-10)
+
+### Features
+
+- desktop: the app icon shows when agents are working [(#386)](https://github.com/agenttunnel/AgentTunnel/pull/386)
+
+### Fixes
+
+- desktop: ! commands stay in the prompt history, and copy splits command from output [(#387)](https://github.com/agenttunnel/AgentTunnel/pull/387)
+
+## v0.77.0 (2026-12-10)
+
+### Features
+
+- desktop: drag knowledge and deliverable cards onto a workflow as context [(#383)](https://github.com/agenttunnel/AgentTunnel/pull/383)
+- desktop: the new-thread wizard picks a saved workflow and links to defining one [(#381)](https://github.com/agenttunnel/AgentTunnel/pull/381)
+- desktop: workflows get a list page, a full-width editor, per-step models, and a step modal [(#384)](https://github.com/agenttunnel/AgentTunnel/pull/384)
+- desktop: the all-threads composer runs the thread inside All threads [(#385)](https://github.com/agenttunnel/AgentTunnel/pull/385)
+
+### Fixes
+
+- desktop: all threads header starts a new thread like the project screen [(#382)](https://github.com/agenttunnel/AgentTunnel/pull/382)
+
+## v0.76.0 (2026-12-10)
+
+### Features
+
+- desktop: composer shows the solo model beside its harness [(#375)](https://github.com/agenttunnel/AgentTunnel/pull/375)
+
+## v0.75.0 (2026-12-10)
+
+### Features
+
+- desktop: the home page uses the full width and animates in [(#376)](https://github.com/agenttunnel/AgentTunnel/pull/376)
+- desktop: the all-threads page starts a thread from its composer [(#377)](https://github.com/agenttunnel/AgentTunnel/pull/377)
+- desktop: pasted text stays in a tray at the composer's bottom right [(#379)](https://github.com/agenttunnel/AgentTunnel/pull/379)
+- workflows: experimental visual workflow builder [(#380)](https://github.com/agenttunnel/AgentTunnel/pull/380)
+- desktop: the home page opens with the orchestrator's summary of this business week [(#378)](https://github.com/agenttunnel/AgentTunnel/pull/378)
+
+## v0.74.0 (2026-12-09)
+
+### Features
+
+- desktop: an all-threads page and a Home page join the header [(#369)](https://github.com/agenttunnel/AgentTunnel/pull/369)
+- core: switching harness forks the thread onto the new one [(#371)](https://github.com/agenttunnel/AgentTunnel/pull/371)
+- knowledge: turns file their output as summarized cards [(#373)](https://github.com/agenttunnel/AgentTunnel/pull/373)
+- desktop: solo threads can resume their session in the harness CLI [(#368)](https://github.com/agenttunnel/AgentTunnel/pull/368)
+- desktop: thread info shows the harness, model, and thinking level [(#370)](https://github.com/agenttunnel/AgentTunnel/pull/370)
+
+### Fixes
+
+- desktop: the diagram canvas's save preview takes clicks again [(#372)](https://github.com/agenttunnel/AgentTunnel/pull/372)
+- review: the review desk stays current and says what it is doing [(#374)](https://github.com/agenttunnel/AgentTunnel/pull/374)
+
+## v0.73.1 (2026-12-09)
+
+### Fixes
+
+- providers: opencode turns with a thinking level no longer fail on start [(#367)](https://github.com/agenttunnel/AgentTunnel/pull/367)
+
+## v0.73.0 (2026-12-09)
+
+### Features
+
+- desktop: approved models show a switch instead of a checkbox [(#359)](https://github.com/agenttunnel/AgentTunnel/pull/359)
+- desktop: settings and prefs sync across every open client [(#360)](https://github.com/agenttunnel/AgentTunnel/pull/360)
+- orchestrator: a team thread switched to solo hands the agent the team's context [(#361)](https://github.com/agenttunnel/AgentTunnel/pull/361)
+- desktop: the all-threads view starts a new thread in any project [(#362)](https://github.com/agenttunnel/AgentTunnel/pull/362)
+- desktop: a deliverables page shows each thread's turn output [(#363)](https://github.com/agenttunnel/AgentTunnel/pull/363)
+- solo: ralph loop re-runs a solo request until it reports done [(#364)](https://github.com/agenttunnel/AgentTunnel/pull/364)
+- switching a thread's harness keeps its turns [(#366)](https://github.com/agenttunnel/AgentTunnel/pull/366)
+
+### Fixes
+
+- launcher: one start-thread row, then pick the project [(#357)](https://github.com/agenttunnel/AgentTunnel/pull/357)
+- desktop: image uploads keep their bytes through the window proxy [(#358)](https://github.com/agenttunnel/AgentTunnel/pull/358)
+- desktop: settings clicks join undo and redo [(#365)](https://github.com/agenttunnel/AgentTunnel/pull/365)
+
+## v0.72.0 (2026-12-08)
+
+### Features
+
+- desktop: use the full window width and polish design mode [(#345)](https://github.com/agenttunnel/AgentTunnel/pull/345)
+- launcher: start a thread with its model config, and /start to do it [(#346)](https://github.com/agenttunnel/AgentTunnel/pull/346)
+- orchestrator: fluid UI is enforced in the closing report [(#350)](https://github.com/agenttunnel/AgentTunnel/pull/350)
+- review: review several merge requests at once, with parallel reviewers [(#351)](https://github.com/agenttunnel/AgentTunnel/pull/351)
+- core: General threads with no project or worktree [(#347)](https://github.com/agenttunnel/AgentTunnel/pull/347)
+- experimental Autopilot picks flow and model with a decision model and recovers failed runs [(#355)](https://github.com/agenttunnel/AgentTunnel/pull/355)
+
+### Fixes
+
+- desktop: the tasks board shows the plan, linked to the agents running it [(#352)](https://github.com/agenttunnel/AgentTunnel/pull/352)
+- desktop: image attachments reach the daemon from the desktop app [(#353)](https://github.com/agenttunnel/AgentTunnel/pull/353)
+- desktop: expanded thread pictures fill the window again [(#354)](https://github.com/agenttunnel/AgentTunnel/pull/354)
+- desktop: merged worktree pruning runs in the background [(#349)](https://github.com/agenttunnel/AgentTunnel/pull/349)
+- desktop: undo and redo cover every reversible change [(#356)](https://github.com/agenttunnel/AgentTunnel/pull/356)
+- desktop: mermaid never loads without a DOM
+- desktop: larger mode picker and a connected one-page thread setup [(#348)](https://github.com/agenttunnel/AgentTunnel/pull/348)
+
+## v0.71.0 (2026-12-07)
+
+### Features
+
+- design mode draws mermaid diagrams on a canvas and hands off to plan or implement [(#336)](https://github.com/agenttunnel/AgentTunnel/pull/336)
+- core: every turn records when each agent and subagent ran
+- desktop: experimental fluid UI lets agents answer with live HTML
+- review: expandable columns, grouped fixes, review rules and fix traceability
+- orchestrator: the lead files architecture decisions in the knowledge graph
+- core: subthreads get their own worktree stacked on the parent's branch
+
+### Fixes
+
+- orchestrator: failed lead passes and subagent runs are retried instead of ending the turn
+- desktop: turn deliverables are written inside the worktree
+- desktop: clicking a thread no longer folds its subthreads
+
+## v0.70.0 (2026-12-06)
+
+### Features
+
+- launcher: slash commands, thread controls and the master orchestrator [(#335)](https://github.com/agenttunnel/AgentTunnel/pull/335)
+
+### Fixes
+
+- desktop: the selected thread stands out in the sidebar [(#334)](https://github.com/agenttunnel/AgentTunnel/pull/334)
+
+## v0.69.0 (2026-12-06)
+
+### Features
+
+- launcher: keep the launcher panel warm so Option+T opens instantly [(#332)](https://github.com/agenttunnel/AgentTunnel/pull/332)
+- desktop: the inherited context gets its own page and a harness-improvements ledger [(#331)](https://github.com/agenttunnel/AgentTunnel/pull/331)
+- desktop: markdown documents auto-open in a multi-pane reader [(#330)](https://github.com/agenttunnel/AgentTunnel/pull/330)
+
+### Fixes
+
+- providers: command code runs are no longer cut off at the CLI turn cap [(#333)](https://github.com/agenttunnel/AgentTunnel/pull/333)
+
+## v0.68.1 (2026-12-06)
+
+### Fixes
+
+- launcher: dispatch Carbon events so Option+T presses reach the handler [(#329)](https://github.com/agenttunnel/AgentTunnel/pull/329)
+
+## v0.68.0 (2026-12-06)
+
+### Fixes
+
+- launcher: bind Option+T on the main thread so the shortcut fires [(#328)](https://github.com/agenttunnel/AgentTunnel/pull/328)
+
+## v0.67.0 (2026-12-06)
+
+### Features
+
+- launcher: the daemon owns ⌥T so the shortcut works with the app closed [(#327)](https://github.com/agenttunnel/AgentTunnel/pull/327)
+
+## v0.66.0 (2026-12-05)
+
+### Fixes
+
+- desktop: the launcher fills its panel and previews work in progress [(#326)](https://github.com/agenttunnel/AgentTunnel/pull/326)
+
+## v0.65.0 (2026-12-05)
+
+### Other
+
+- site: cover new features and add an architecture page [(#325)](https://github.com/agenttunnel/AgentTunnel/pull/325)
+
+## v0.64.0 (2026-12-05)
+
+### Features
+
+- desktop: Option+T launcher overlay [(#323)](https://github.com/agenttunnel/AgentTunnel/pull/323)
+
+### Fixes
+
+- desktop: running agent ring keeps its arc under reduced motion [(#324)](https://github.com/agenttunnel/AgentTunnel/pull/324)
+
+## v0.63.0 (2026-12-05)
+
+### Features
+
+- desktop: minimal mode hides non-essential UI behind opt-in modules [(#317)](https://github.com/agenttunnel/AgentTunnel/pull/317)
+
+## v0.62.0 (2026-12-05)
+
+### Features
+
+- core: a knowledge graph shared across projects [(#320)](https://github.com/agenttunnel/AgentTunnel/pull/320)
+- core: meeting notes become requirements explored across projects [(#321)](https://github.com/agenttunnel/AgentTunnel/pull/321)
+- desktop: one place to watch a running turn, and a calmer thread view [(#322)](https://github.com/agenttunnel/AgentTunnel/pull/322)
+
+## v0.61.0 (2026-12-05)
+
+### Features
+
+- core: plan, build and review threads form a pipeline [(#319)](https://github.com/agenttunnel/AgentTunnel/pull/319)
+- desktop: add Matte Black, Tokyo Night, Gruvbox Dark, Dracula and Catppuccin Latte themes [(#318)](https://github.com/agenttunnel/AgentTunnel/pull/318)
+
+## v0.60.0 (2026-12-04)
+
+### Features
+
+- core: agent.spawn records the prompt size [(#315)](https://github.com/agenttunnel/AgentTunnel/pull/315)
+
+### Fixes
+
+- cli: TUI selects text by drag and Enter completes a partial /command [(#313)](https://github.com/agenttunnel/AgentTunnel/pull/313)
+- core: the learnings log stays within a prompt budget [(#314)](https://github.com/agenttunnel/AgentTunnel/pull/314)
+
+### Other
+
+- core: remove the unused ThreadStore [(#316)](https://github.com/agenttunnel/AgentTunnel/pull/316)
+
+## v0.59.0 (2026-12-03)
+
+### Features
+
+- desktop: review tab shows live agent activity and keeps the diff current [(#309)](https://github.com/agenttunnel/AgentTunnel/pull/309)
+- core: context cards agents save and the user composes into a turn [(#312)](https://github.com/agenttunnel/AgentTunnel/pull/312)
+- core: every thread plans first, and the plan sits on the composer [(#310)](https://github.com/agenttunnel/AgentTunnel/pull/310)
+- core: plan threads draft and revise plans, solo or multi-model [(#311)](https://github.com/agenttunnel/AgentTunnel/pull/311)
+
+### Fixes
+
 - core: tasks start when their dependencies finish and names resolve [(#303)](https://github.com/agenttunnel/AgentTunnel/pull/303)
 - core: clipped context keeps its tail and the notebook section is bounded [(#304)](https://github.com/agenttunnel/AgentTunnel/pull/304)
 - core: a turn's leftovers and a stale request no longer reach later work [(#305)](https://github.com/agenttunnel/AgentTunnel/pull/305)
 - core: the lead's prompt carries its task list and no longer asks for unread outcomes [(#306)](https://github.com/agenttunnel/AgentTunnel/pull/306)
 - core: an agent a restart cut off leaves a result and the lead is told to check it [(#308)](https://github.com/agenttunnel/AgentTunnel/pull/308)
-- cli: TUI selects text by drag and Enter completes a partial /command [(#313)](https://github.com/agenttunnel/AgentTunnel/pull/313)
-- core: the learnings log stays within a prompt budget [(#314)](https://github.com/agenttunnel/AgentTunnel/pull/314)
-- desktop: running agent ring keeps its arc under reduced motion [(#324)](https://github.com/agenttunnel/AgentTunnel/pull/324)
+- core: a lock reaper removes only a lock record it judged stale
+
+### Performance
+
+- core: usage recording reads the turn counter without cloning thread state [(#307)](https://github.com/agenttunnel/AgentTunnel/pull/307)
+
+## v0.58.0 (2026-12-02)
+
+### Features
+
+- desktop: detail panels share the thread pane [(#301)](https://github.com/agenttunnel/AgentTunnel/pull/301)
+- desktop: drag a thread onto the view to split it into panes [(#302)](https://github.com/agenttunnel/AgentTunnel/pull/302)
+
+## v0.57.0 (2026-12-02)
+
+### Features
+
+- core: leads and revived agents resume their provider session [(#300)](https://github.com/agenttunnel/AgentTunnel/pull/300)
+
+## v0.56.0 (2026-12-01)
+
+### Features
+
+- core: review mode opens a PR/MR link on its own review screen [(#299)](https://github.com/agenttunnel/AgentTunnel/pull/299)
+
+## v0.55.0 (2026-12-01)
+
+### Features
+
+- core: PR interview threads let you question a branch's author [(#298)](https://github.com/agenttunnel/AgentTunnel/pull/298)
+
+## v0.54.0 (2026-12-01)
+
+### Features
+
+- core: orchestrators start subthreads for separable work [(#296)](https://github.com/agenttunnel/AgentTunnel/pull/296)
+- core: agents attach the pull requests they open to the thread [(#297)](https://github.com/agenttunnel/AgentTunnel/pull/297)
+
+### Fixes
+
+- core: worktrees are named from the first prompt, not "new-thread" [(#295)](https://github.com/agenttunnel/AgentTunnel/pull/295)
+
+## v0.53.0 (2026-11-29)
+
+### Features
+
+- desktop: context is a center tab and the collapsed pane shows the thread at a glance [(#294)](https://github.com/agenttunnel/AgentTunnel/pull/294)
+
+## v0.52.0 (2026-11-29)
+
+### Features
+
+- cli: modernize the TUI with tool cards, highlighting, help and palette [(#293)](https://github.com/agenttunnel/AgentTunnel/pull/293)
+
+### Fixes
+
+- desktop: undo/redo covers every thread and role setting [(#292)](https://github.com/agenttunnel/AgentTunnel/pull/292)
+
+## v0.51.0 (2026-11-25)
+
+### Features
+
+- core: the thread context is viewable and editable [(#288)](https://github.com/agenttunnel/AgentTunnel/pull/288)
+- core: threads explain their work with Mermaid diagrams [(#289)](https://github.com/agenttunnel/AgentTunnel/pull/289)
+
+### Fixes
+
+- core: cancelled curator run no longer hangs the turn [(#287)](https://github.com/agenttunnel/AgentTunnel/pull/287)
+- desktop: Option+1 through Option+6 no longer switch tabs [(#290)](https://github.com/agenttunnel/AgentTunnel/pull/290)
+- core: @ search lists every match, current level first [(#291)](https://github.com/agenttunnel/AgentTunnel/pull/291)
+
+## v0.50.0 (2026-11-25)
+
+### Features
+
+- tui: solo threads are visible and startable, arrows cycle tabs [(#283)](https://github.com/agenttunnel/AgentTunnel/pull/283)
+- desktop: delete threads from the sidebar row [(#284)](https://github.com/agenttunnel/AgentTunnel/pull/284)
+- core: agents resume in their harness CLI [(#286)](https://github.com/agenttunnel/AgentTunnel/pull/286)
+
+### Fixes
+
+- desktop: chat stays put when you send while scrolled up [(#280)](https://github.com/agenttunnel/AgentTunnel/pull/280)
+- desktop: composer spans the full window width on wide screens [(#281)](https://github.com/agenttunnel/AgentTunnel/pull/281)
+- providers: command code tool cards show their arguments [(#282)](https://github.com/agenttunnel/AgentTunnel/pull/282)
+- desktop: image attachments upload from the desktop window [(#285)](https://github.com/agenttunnel/AgentTunnel/pull/285)
+
+## v0.49.0 (2026-11-24)
+
+### Features
+
+- desktop: undo and redo for rename, archive, and mode changes [(#271)](https://github.com/agenttunnel/AgentTunnel/pull/271)
+- core: the shared notebook survives daemon restarts [(#272)](https://github.com/agenttunnel/AgentTunnel/pull/272)
+- core: executor and tester prompts ask for a done report [(#274)](https://github.com/agenttunnel/AgentTunnel/pull/274)
+- core: a closing pass reads the results before the final report [(#278)](https://github.com/agenttunnel/AgentTunnel/pull/278)
+- core: subagents see the user request and the lead sets acceptance checks [(#279)](https://github.com/agenttunnel/AgentTunnel/pull/279)
+
+### Fixes
+
+- core: failed subagents and unmet dependencies reach the lead [(#273)](https://github.com/agenttunnel/AgentTunnel/pull/273)
+- core: council marks positions kept from a failed member as stale [(#275)](https://github.com/agenttunnel/AgentTunnel/pull/275)
+- providers: oversized harness output line fails the run explicitly [(#276)](https://github.com/agenttunnel/AgentTunnel/pull/276)
+- core: clipped thread results say they were clipped [(#277)](https://github.com/agenttunnel/AgentTunnel/pull/277)
 
 ### Other
 
-- docs: public docs site and changelog on GitHub Pages [(#258)](https://github.com/agenttunnel/AgentTunnel/pull/258)
-- docs(site): restyle docs to follow the OpenCode docs layout [(#270)](https://github.com/agenttunnel/AgentTunnel/pull/270)
-- perf(core): usage recording reads the turn counter without cloning thread state [(#307)](https://github.com/agenttunnel/AgentTunnel/pull/307)
-- refactor(core): remove the unused ThreadStore [(#316)](https://github.com/agenttunnel/AgentTunnel/pull/316)
-- docs(site): cover new features and add an architecture page [(#325)](https://github.com/agenttunnel/AgentTunnel/pull/325)
+- site: restyle docs to follow the OpenCode docs layout [(#270)](https://github.com/agenttunnel/AgentTunnel/pull/270)
+
+## v0.48.0 (2026-11-23)
+
+### Features
+
+- desktop: solo threads take an identity color [(#268)](https://github.com/agenttunnel/AgentTunnel/pull/268)
+
+### Fixes
+
+- desktop: compact mode fills the window with the thread [(#267)](https://github.com/agenttunnel/AgentTunnel/pull/267)
+- desktop: @ menu shows up to 50 file matches [(#269)](https://github.com/agenttunnel/AgentTunnel/pull/269)
+
+## v0.47.0 (2026-11-23)
+
+### Features
+
+- core: steering reaches solo agents between tool calls [(#266)](https://github.com/agenttunnel/AgentTunnel/pull/266)
+
+## v0.46.0 (2026-11-23)
+
+### Features
+
+- core: checkpoints capture each turn and revert the workspace [(#261)](https://github.com/agenttunnel/AgentTunnel/pull/261)
+
+### Fixes
+
+- providers: cursor agent turns no longer stop at workspace trust [(#265)](https://github.com/agenttunnel/AgentTunnel/pull/265)
+
+## v0.45.0 (2026-11-23)
+
+### Features
+
+- core: solo threads can start subthreads [(#262)](https://github.com/agenttunnel/AgentTunnel/pull/262)
+- providers: command code tool calls show as cards [(#264)](https://github.com/agenttunnel/AgentTunnel/pull/264)
+
+### Fixes
+
+- installer: uninstall removes files from a CLI that predates the service [(#259)](https://github.com/agenttunnel/AgentTunnel/pull/259)
+- core: auto-mode settings persist, and threads pick their own models [(#257)](https://github.com/agenttunnel/AgentTunnel/pull/257)
+- core: review tab shows files an agent created but never committed [(#260)](https://github.com/agenttunnel/AgentTunnel/pull/260)
+- stats: global stats show the model that actually ran [(#263)](https://github.com/agenttunnel/AgentTunnel/pull/263)
+
+### Other
+
+- public docs site and changelog on GitHub Pages [(#258)](https://github.com/agenttunnel/AgentTunnel/pull/258)
 
 ## v0.44.0 (2026-11-23)
 
