@@ -101,31 +101,3 @@ func (r *Runner) SyncCard(ctx context.Context, threadID contracts.ThreadID, key 
 		SharedContext: &set,
 	})
 }
-
-// RestoreCard shares a card again after an undo put its notebook entries back.
-// The card takes its text and owner from the notebook's last entry, as SyncCard
-// does, and a card whose text already matches is left alone.
-func (r *Runner) RestoreCard(ctx context.Context, threadID contracts.ThreadID, key string) error {
-	entries := r.notebookFor(threadID).Get(key)
-	if len(entries) == 0 {
-		return nil
-	}
-	last := entries[len(entries)-1]
-	st, err := r.engine.State(ctx, threadID)
-	if err != nil {
-		return err
-	}
-	if current, ok := st.Shared[key]; ok && current == last.Value {
-		return nil
-	}
-	author := contracts.AgentID(last.Author)
-	if last.Author == contextstore.UserAuthor {
-		author = orchestratorAgentID
-	}
-	return r.engine.Dispatch(ctx, contracts.Command{
-		ID:            r.nextID(),
-		Type:          contracts.CmdSharedContextSet,
-		ThreadID:      threadID,
-		SharedContext: &contracts.SharedContextSet{Key: key, Value: last.Value, AuthorID: author},
-	})
-}

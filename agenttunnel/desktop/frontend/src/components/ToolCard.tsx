@@ -8,6 +8,7 @@ import {
   type ToolDiffLine,
   type ToolFields,
 } from "../lib/toolCalls";
+import { diffStats } from "../lib/toolSteps";
 
 export type ToolLine = { kind: string; text: string } & ToolFields;
 
@@ -15,15 +16,23 @@ type Props = {
   line: ToolLine;
   /** The agent's run is over, so a call still marked running never finished. */
   stopped: boolean;
+  /** Owned by the row that holds the card, so the choice survives the card
+   *  becoming part of a step. */
+  open: boolean;
+  onToggle: (id: string, next: boolean) => void;
 };
 
+/** Whether a card starts open: while it runs, or once it has failed. */
+export function cardOpenByDefault(line: ToolLine, stopped: boolean): boolean {
+  const status = line.tool?.status === "running" && stopped ? "stopped" : line.tool?.status;
+  return status === "running" || status === "failed";
+}
+
 /** One structured tool call: a one-line summary that expands to its
- *  arguments, diff, and output. Finished successful calls start collapsed. */
-function ToolCardView({ line, stopped }: Props) {
+ *  arguments, diff, and output. */
+function ToolCardView({ line, stopped, open, onToggle }: Props) {
   const tool = line.tool!;
   const status = tool.status === "running" && stopped ? "stopped" : tool.status;
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? (status === "running" || status === "failed");
 
   // A "tool" line's text is the call as the harness prints it: summary first,
   // then remaining arguments. A result-only card falls back to the tool name.
@@ -49,12 +58,12 @@ function ToolCardView({ line, stopped }: Props) {
         tabIndex={0}
         aria-expanded={open}
         title={first}
-        onClick={() => setUserOpen(!open)}
+        onClick={() => onToggle(tool.id, !open)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            setUserOpen(!open);
+            onToggle(tool.id, !open);
           }
         }}
       >
@@ -100,31 +109,27 @@ function ToolCardView({ line, stopped }: Props) {
   );
 }
 
-function diffStats(diff: string): { add: number; del: number } {
-  let add = 0;
-  let del = 0;
-  for (const l of parseToolDiff(diff)) {
-    if (l.kind === "add") add++;
-    else if (l.kind === "delete") del++;
-  }
-  return { add, del };
-}
-
 /** Logs are refetched wholesale, so lines are compared by content. */
-function same(a: Props, b: Props): boolean {
-  const x = a.line;
-  const y = b.line;
+export function sameToolLine(x: ToolLine, y: ToolLine): boolean {
   return (
-    a.stopped === b.stopped &&
     x.kind === y.kind &&
     x.text === y.text &&
     x.output === y.output &&
     x.startedAt === y.startedAt &&
     x.endedAt === y.endedAt &&
+    x.tool?.name === y.tool?.name &&
+    x.tool?.command === y.tool?.command &&
+    x.tool?.path === y.tool?.path &&
     x.tool?.status === y.tool?.status &&
     x.tool?.exitCode === y.tool?.exitCode &&
     x.tool?.durationMs === y.tool?.durationMs &&
     x.tool?.diff === y.tool?.diff
+  );
+}
+
+function same(a: Props, b: Props): boolean {
+  return (
+    a.stopped === b.stopped && a.open === b.open && a.onToggle === b.onToggle && sameToolLine(a.line, b.line)
   );
 }
 

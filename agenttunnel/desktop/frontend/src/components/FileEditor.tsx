@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Rpc } from "../lib/rpc";
+import { glyphOf } from "../lib/editorLangs";
+import { CodeEditor } from "./CodeEditor";
 import { PathText } from "./PathText";
 
 // Mirrors internal/fileedit: one directory level per fs.list call, and text
@@ -34,6 +36,10 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function baseName(path: string): string {
+  return path.split("/").pop() || path;
+}
+
 function Chevron({ open }: { open: boolean }) {
   return (
     <svg
@@ -50,6 +56,16 @@ function Chevron({ open }: { open: boolean }) {
     >
       <polyline points="9 6 15 12 9 18" />
     </svg>
+  );
+}
+
+/** FileGlyph is a file's small colored badge; every file gets one. */
+function FileGlyph({ path }: { path: string }) {
+  const g = glyphOf(path);
+  return (
+    <span className={`fi fi-${g.kind}`} aria-hidden="true">
+      {g.text}
+    </span>
   );
 }
 
@@ -113,7 +129,7 @@ const FileTree = memo(function FileTree({
             role="treeitem"
             onClick={() => onOpen(e.path)}
           >
-            <span className="tree-spacer" />
+            <FileGlyph path={e.path} />
             <span className="tree-name">{e.name}</span>
           </div>
         );
@@ -122,103 +138,12 @@ const FileTree = memo(function FileTree({
   );
 });
 
-/**
- * CodeEditor is a lazily loaded CodeMirror 6 instance. The packages come in
- * through dynamic import so they stay out of the initial bundle. Mounted per
- * file (the parent keys it), so `initial` is read once.
- */
-function CodeEditor({
-  initial,
-  onChange,
-  onSave,
-}: {
-  initial: string;
-  onChange: (text: string) => void;
-  onSave: () => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const changeRef = useRef(onChange);
-  const saveRef = useRef(onSave);
-  changeRef.current = onChange;
-  saveRef.current = onSave;
-  // The buffer is owned by CodeMirror after mount; `initial` changes on every
-  // keystroke, so it must be captured once rather than used as an effect dep.
-  const [start] = useState(initial);
-  const [fallback, setFallback] = useState(false);
-
-  useEffect(() => {
-    let view: { destroy: () => void } | undefined;
-    let cancelled = false;
-    Promise.all([import("codemirror"), import("@codemirror/view")])
-      .then(([cm, cmView]) => {
-        if (cancelled || !host.current) return;
-        const { EditorView, keymap } = cmView;
-        view = new EditorView({
-          doc: start,
-          parent: host.current,
-          extensions: [
-            cm.basicSetup,
-            EditorView.theme(
-              {
-                "&": { height: "100%", fontSize: "12px", backgroundColor: "var(--surface-1)", color: "var(--text)" },
-                ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.55" },
-                ".cm-gutters": { backgroundColor: "var(--surface-1)", color: "var(--faint)", border: "none" },
-                ".cm-activeLine": { backgroundColor: "var(--panel)" },
-                ".cm-activeLineGutter": { backgroundColor: "transparent" },
-                ".cm-cursor": { borderLeftColor: "var(--accent)" },
-                "&.cm-focused": { outline: "none" },
-                "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
-                  backgroundColor: "var(--accent-soft)",
-                },
-              },
-              { dark: true },
-            ),
-            keymap.of([
-              {
-                key: "Mod-s",
-                preventDefault: true,
-                run: () => {
-                  saveRef.current();
-                  return true;
-                },
-              },
-            ]),
-            EditorView.updateListener.of((u) => {
-              if (u.docChanged) changeRef.current(u.state.doc.toString());
-            }),
-          ],
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setFallback(true);
-      });
-    return () => {
-      cancelled = true;
-      view?.destroy();
-    };
-  }, [start]);
-
-  if (fallback) {
-    return (
-      <textarea
-        className="files-fallback"
-        defaultValue={start}
-        spellCheck={false}
-        onChange={(e) => changeRef.current(e.target.value)}
-      />
-    );
-  }
-  return <div className="files-editor-host" ref={host} />;
-}
-
-/**
- * FileEditor is the Files view: a lazily expanded tree on the left and one
- * text editor on the right. It stays mounted while another center tab is up
- * so unsaved edits survive a tab switch; `active` gates the first load.
- */
 /** Each thread's place in the Files tab, kept for the session: the editor
  * remounts per thread, and coming back should land where you were. */
-const places = new Map<string, { expanded: string[]; selected: string | null; scroll: number }>();
+const places = new Map<
+  string,
+  { expanded: string[]; selected: string | null; order: string[]; scroll: number }
+>();
 
 /** The folders above a path: "a/b/c.ts" gives "a" and "a/b". */
 function ancestors(path: string): string[] {
@@ -243,8 +168,12 @@ export function FileEditor({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(place?.expanded));
   const [selected, setSelected] = useState<string | null>(place?.selected ?? null);
   const [open, setOpen] = useState<Record<string, OpenFile>>({});
+  // order is the tab bar: the files opened, in the order they were opened.
+  const [order, setOrder] = useState<string[]>(() => place?.order ?? []);
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  // A dirty tab's ✕ asks once, then discards: the click is not lost over it.
+  const [confirmClose, setConfirmClose] = useState<string | null>(null);
   // shown is how many entries each folder renders; absent means PAGE.
   const [shown, setShown] = useState<Record<string, number>>({});
   // Ref mirrors let async callbacks and the editor's key handler read the
@@ -320,7 +249,9 @@ export function FileEditor({
   const openFile = useCallback(
     async (path: string) => {
       setSelected(path);
+      setConfirmClose(null);
       setOpenError(null);
+      setOrder((prev) => (prev.includes(path) ? prev : [...prev, path]));
       if (openRef.current[path] || !rpc || inFlight.current.has(path)) return;
       inFlight.current.add(path);
       setOpening(path);
@@ -335,6 +266,30 @@ export function FileEditor({
       }
     },
     [rpc, threadId],
+  );
+
+  // Closing picks the neighbor tab; a dirty buffer asks once before discarding.
+  const closeTab = useCallback(
+    (path: string) => {
+      const file = openRef.current[path];
+      if (file && file.text !== file.doc.text && confirmClose !== path) {
+        setConfirmClose(path);
+        return;
+      }
+      setConfirmClose((cur) => (cur === path ? null : cur));
+      setOpen((prev) => {
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      });
+      setOrder((prev) => {
+        const i = prev.indexOf(path);
+        const next = prev.filter((p) => p !== path);
+        setSelected((sel) => (sel === path ? next[Math.min(i, next.length - 1)] ?? null : sel));
+        return next;
+      });
+    },
+    [confirmClose],
   );
 
   const setText = useCallback((path: string, text: string) => {
@@ -379,18 +334,18 @@ export function FileEditor({
     [rpc, threadId],
   );
 
-  // Remember the place; reopen the file it had open and the tree's scroll.
+  // Remember the place; reopen the files it had open and the tree's scroll.
   const treeRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef(place?.scroll ?? 0);
   useEffect(() => {
-    places.set(threadId, { expanded: [...expanded], selected, scroll: scrollRef.current });
-  }, [threadId, expanded, selected]);
+    places.set(threadId, { expanded: [...expanded], selected, order, scroll: scrollRef.current });
+  }, [threadId, expanded, selected, order]);
   const restored = useRef(false);
   useEffect(() => {
     if (!active || restored.current) return;
     restored.current = true;
-    if (selected) openFile(selected);
-  }, [active, selected, openFile]);
+    for (const path of order) void openFile(path);
+  }, [active, order, openFile]);
   useEffect(() => {
     const el = treeRef.current;
     if (active && el && scrollRef.current > 0 && el.scrollTop === 0) el.scrollTop = scrollRef.current;
@@ -404,13 +359,13 @@ export function FileEditor({
       const up = ancestors(reveal.path).filter((d) => !prev.has(d));
       return up.length ? new Set([...prev, ...up]) : prev;
     });
-    openFile(reveal.path);
+    void openFile(reveal.path);
   }, [reveal, openFile]);
 
   const refresh = useCallback(() => setDirs({}), []);
 
   const saveSelected = useCallback(() => {
-    if (selected) saveFile(selected);
+    if (selected) void saveFile(selected);
   }, [selected, saveFile]);
 
   // Cmd/Ctrl+S from the tree or toolbar. The editor's own Mod-s binding runs
@@ -424,7 +379,10 @@ export function FileEditor({
   };
 
   const cur = selected ? open[selected] : undefined;
-  const dirty = !!cur && cur.text !== cur.doc.text;
+  const dirty = (path: string) => {
+    const f = open[path];
+    return !!f && f.text !== f.doc.text;
+  };
 
   return (
     <div className="files-view" onKeyDown={onKeyDown}>
@@ -441,7 +399,7 @@ export function FileEditor({
           ref={treeRef}
           onScroll={(e) => {
             scrollRef.current = e.currentTarget.scrollTop;
-            places.set(threadId, { expanded: [...expanded], selected, scroll: scrollRef.current });
+            places.set(threadId, { expanded: [...expanded], selected, order, scroll: scrollRef.current });
           }}
         >
           <FileTree
@@ -455,6 +413,40 @@ export function FileEditor({
         </div>
       </div>
       <div className="files-editor-pane">
+        {order.length > 0 && (
+          <div className="files-tabs" role="tablist" aria-label="Open files">
+            {order.map((p) => {
+              const isDirty = dirty(p);
+              const asking = confirmClose === p;
+              return (
+                <div
+                  key={p}
+                  role="tab"
+                  aria-selected={p === selected}
+                  className={`file-tab${p === selected ? " on" : ""}`}
+                  onClick={() => setSelected(p)}
+                  title={p}
+                >
+                  <FileGlyph path={p} />
+                  <span className="file-tab-name">{baseName(p)}</span>
+                  {isDirty && <span className="file-tab-dirty" title="Unsaved changes">●</span>}
+                  <button
+                    type="button"
+                    className={`file-tab-x${asking ? " ask" : ""}`}
+                    aria-label={asking ? "Discard changes and close" : `Close ${p}`}
+                    title={asking ? "Unsaved changes — click again to discard" : "Close"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(p);
+                    }}
+                  >
+                    {asking ? "!" : "✕"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {!cur && (
           <p className={`hint${openError ? " err-text" : ""}`}>
             {opening ? `Opening ${opening}…` : openError ?? "Select a file to edit. Cmd/Ctrl+S saves."}
@@ -466,13 +458,17 @@ export function FileEditor({
               <span className="path" title={selected}>
                 <PathText text={selected} />
               </span>
-              {dirty && <span className="files-dirty" title="Unsaved changes">● unsaved</span>}
+              {dirty(selected) && (
+                <span className="files-dirty" title="Unsaved changes">
+                  ● unsaved
+                </span>
+              )}
               {cur.saving && <span className="hint">Saving…</span>}
               <span className="files-editor-actions">
                 <button onClick={() => revertFile(selected)} disabled={cur.saving}>
                   Revert
                 </button>
-                <button onClick={() => saveFile(selected)} disabled={!dirty || cur.saving}>
+                <button onClick={() => void saveFile(selected)} disabled={!dirty(selected) || cur.saving}>
                   Save
                 </button>
               </span>
@@ -482,6 +478,7 @@ export function FileEditor({
             <CodeEditor
               key={`${selected}:${cur.rev}`}
               initial={cur.text}
+              path={selected}
               onChange={(text) => setText(selected, text)}
               onSave={saveSelected}
             />

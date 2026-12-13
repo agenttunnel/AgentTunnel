@@ -6,7 +6,7 @@
 // splits it on the side the pointer is nearest.
 
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { droppedThreadId, endThreadDrag, isThreadDrag } from "../lib/threadDrag";
 import { leaves, nearestSide, paneRects, type PaneLayout as Layout, type PaneLeaf, type Side } from "../lib/panes";
@@ -85,7 +85,15 @@ export function PaneLayout({
   const cell = (leaf: PaneLeaf, key: string, isFocused: boolean, body: ReactNode) => {
     const r = rects.get(leaf.id);
     const summary = leaf.threadId ? byId.get(leaf.threadId) : undefined;
-    const status = summary ? threadStatus({ ...summary, unseen: isFocused ? false : summary.unseen }) : null;
+    // A focused pane is being read, so the unread legs of the folded decisions
+    // count are discharged there; questions still read "asking" on their own.
+    const status = summary
+      ? threadStatus({
+          ...summary,
+          unseen: isFocused ? false : summary.unseen,
+          decisions: isFocused ? 0 : summary.decisions,
+        })
+      : null;
     return (
       <div
         key={key}

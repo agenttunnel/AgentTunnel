@@ -1,7 +1,7 @@
 // What the Home page says about the environment, derived from the thread list
 // the app already polls. Pure, so it is testable without React.
 
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "./appTypes";
 import { placeOf } from "./threads";
 import { groupSuperThreads } from "../components/SuperView";
 

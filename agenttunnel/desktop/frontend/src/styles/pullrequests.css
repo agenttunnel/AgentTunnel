@@ -1,0 +1,328 @@
+/* The Pull requests page: the list on the left, the chosen request beside it.
+   Each column scrolls on its own. */
+.screen-body.prs-screen {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+.prs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.prs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.prs-toolbar .prs-search {
+  flex: 1;
+  min-width: 180px;
+}
+.prs-drafts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+}
+.prs-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr);
+  grid-template-rows: minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.prs-list,
+.prs-detail {
+  min-width: 0;
+  overflow: auto;
+}
+.prs-list {
+  border-right: 1px solid var(--border);
+  padding: var(--sp-2);
+}
+.prs-list ul,
+.prs-check-list,
+.prs-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.prs-list li {
+  /* Rows off screen are not laid out or painted: a few projects make hundreds. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+.prs-group {
+  display: flex;
+  gap: 8px;
+  padding: 10px 10px 4px;
+  color: var(--faint);
+  font-size: var(--fs-mono-sm);
+}
+.prs-none {
+  padding: 12px;
+}
+.prs-problem {
+  margin: 0 0 var(--sp-2);
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-soft);
+}
+.prs-list button.prs-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+.prs-list button.prs-row:hover {
+  background: var(--hover);
+}
+.prs-list button.prs-row.on {
+  background: var(--surface-3);
+  border-color: var(--border);
+}
+.prs-row-title,
+.prs-row-meta,
+.prs-who,
+.prs-where,
+.prs-files button > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prs-num,
+.prs-row-time,
+.prs-row-meta,
+.prs-byline,
+.prs-branches {
+  color: var(--faint);
+}
+.prs-num {
+  font-family: var(--mono);
+}
+.prs-row-facts {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  font-size: var(--fs-mono-sm);
+  font-family: var(--mono);
+}
+.prs-row-meta {
+  grid-column: 2;
+  display: flex;
+  gap: 8px;
+  font-size: var(--fs-mono-sm);
+}
+.prs-row-time {
+  text-align: right;
+  font-size: var(--fs-mono-sm);
+}
+.prs-label {
+  display: inline-block;
+  padding: 0 6px;
+  margin-right: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.prs-add,
+.prs-check.passing,
+.prs-approved,
+.prs-reviewer.approved,
+.prs-state.open {
+  color: var(--ok);
+}
+.prs-del,
+.prs-check.failing,
+.prs-reviewer.changes_requested,
+.prs-state.closed {
+  color: var(--err);
+}
+.prs-check.pending {
+  color: var(--warn);
+}
+.prs-check.none,
+.prs-state.draft {
+  color: var(--faint);
+}
+.prs-state.merged {
+  color: var(--accent);
+}
+.prs-state {
+  flex: none;
+}
+
+.prs-pr {
+  padding: 14px 20px 32px;
+}
+.prs-head,
+.prs-byline,
+.prs-branches,
+.prs-tabs,
+.prs-actions,
+.prs-merge-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.prs-actions,
+.prs-size,
+.prs-checks-verdict {
+  margin-left: auto;
+}
+.prs-size {
+  display: inline-flex;
+  gap: 8px;
+}
+.prs-back {
+  display: none;
+}
+.prs-title {
+  margin: 10px 0 6px;
+  font-size: var(--fs-xl, 18px);
+  overflow-wrap: anywhere;
+}
+.prs-byline,
+.prs-branches {
+  margin: 0 0 8px;
+}
+.prs-branches code {
+  overflow-wrap: anywhere;
+}
+.prs-pr button.prs-command {
+  margin-left: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+}
+.prs-tabs {
+  padding: 10px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.prs-facts {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 16px;
+}
+.prs-facts > div {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+}
+.prs-facts dt {
+  color: var(--faint);
+}
+.prs-facts dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.prs-reviewer small {
+  color: var(--faint);
+}
+.prs-section {
+  margin-bottom: 16px;
+}
+.prs-section > summary {
+  cursor: pointer;
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+.prs-check-list li {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+}
+.prs-comment {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 80px;
+}
+.prs-comment > header {
+  display: flex;
+  gap: 8px;
+  color: var(--faint);
+}
+.prs-comment > header strong {
+  color: var(--text);
+}
+.prs-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--border);
+}
+.prs-timeline > li {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.prs-timeline time {
+  color: var(--faint);
+}
+.prs-files {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+.prs-files button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+}
+.prs-files button.on {
+  background: var(--surface-3);
+}
+/* The review desk's diff, set in a box of its own instead of the desk. */
+.rv.prs-diff {
+  display: block;
+  flex: none;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  container: none;
+}
+
+/* A narrow page shows the list or the request, not both. */
+@media (max-width: 900px) {
+  .prs-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .prs-split:not(.has-detail) .prs-detail,
+  .prs-split.has-detail .prs-list {
+    display: none;
+  }
+  .prs-back {
+    display: inline-block;
+  }
+}
