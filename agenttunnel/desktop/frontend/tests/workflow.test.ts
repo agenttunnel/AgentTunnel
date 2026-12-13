@@ -6,6 +6,7 @@ import {
   connectionError,
   contextNode,
   edgePath,
+  fitView,
   newNode,
   parseDragged,
   runOfThread,
@@ -129,4 +130,27 @@ test("parseDragged accepts knowledge and deliverable cards only", () => {
   expect(parseDragged(JSON.stringify({ source: { type: "url", ref: "x" }, label: "A" }))).toBeNull();
   expect(parseDragged("")).toBeNull();
   expect(parseDragged("not json")).toBeNull();
+});
+
+test("fitView frames every node in the box without zooming past 1:1", () => {
+  // Nothing to frame, or no box yet: the origin view.
+  expect(fitView([], 800, 400)).toEqual({ x: 40, y: 40, k: 1 });
+  expect(fitView([{ x: 0, y: 0 }], 0, 400)).toEqual({ x: 40, y: 40, k: 1 });
+
+  // A small graph keeps its size and sits centred.
+  const one = fitView([{ x: 0, y: 0 }], 800, 400);
+  expect(one.k).toBe(1);
+  expect(one.x).toBeCloseTo((800 - 168) / 2);
+  expect(one.y).toBeCloseTo((400 - 64) / 2);
+
+  // A wide graph scales down until its left edge sits on the margin and the right
+  // edge stays inside the box.
+  const wide = fitView([{ x: 0, y: 0 }, { x: 1000, y: 0 }], 600, 400);
+  const w = 1000 + 168;
+  expect(wide.k).toBeCloseTo((600 - 48) / w);
+  expect(wide.x).toBeCloseTo(24);
+  expect(wide.x + w * wide.k).toBeCloseTo(600 - 24);
+
+  // Zoom never drops below the canvas floor.
+  expect(fitView([{ x: 0, y: 0 }, { x: 10000, y: 0 }], 300, 300).k).toBe(0.3);
 });

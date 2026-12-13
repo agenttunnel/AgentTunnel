@@ -367,9 +367,20 @@
   overflow: hidden;
 }
 
-/* A run's canvas, with the selected node's status beside it. */
+/* A run's canvas takes the whole box. The node panel floats over its top-right
+ * corner, so the graph keeps the full width and nothing reflows on selection. */
 .wf-body-run {
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr);
+  position: relative;
+}
+.wf-body-run .wf-inspector {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 260px;
+  max-height: calc(100% - 20px);
+  background: var(--panel, var(--bg));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 .wf-modal {
   width: min(460px, 92vw);
@@ -380,8 +391,8 @@
 }
 /* A run shown inside its thread, as the stream's last block above the
  * composer: the same run view the Workflows page shows, framed like a card so
- * it reads as one piece of the conversation. The canvas is shorter here —
- * the thread column is narrower than the Workflows page. */
+ * it reads as one piece of the conversation. The canvas scales with the window
+ * height, since the stream is a scroll area and has no height to fill. */
 .stream-wf {
   margin: 10px 0 4px;
   padding: 10px 12px 12px;
@@ -396,6 +407,7 @@
   min-height: 0;
 }
 .stream-wf .wf-canvas {
-  min-height: 300px;
+  height: clamp(320px, 62vh, 720px);
+  min-height: 0;
 }
 
