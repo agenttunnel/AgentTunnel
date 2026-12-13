@@ -30,10 +30,14 @@ export function groupSuperThreads(
     // threadStatus is the one honest status, so the super view groups a
     // thread exactly where the sidebar and island would flag it — including
     // a review verdict or approval waiting under the folded decisions count.
+    // Unseen output is checked on the thread row itself beneath that: a
+    // scheduled thread whose finished turn was never read stays in the
+    // unseen group ("Finished, not seen yet"), where it sat before, instead
+    // of dropping into Quiet because threadStatus ranks waiting higher.
     const s = threadStatus(t);
     if (s === "deciding" || s === "asking") out.attention.push(t);
     else if (s === "running") out.running.push(t);
-    else if (s === "unseen") out.unseen.push(t);
+    else if (t.unseen) out.unseen.push(t);
     else out.quiet.push(t);
   }
   if (!preserveOrder) {

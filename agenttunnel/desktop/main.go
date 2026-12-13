@@ -57,6 +57,18 @@ var keepRunning atomic.Bool
 // launch thread. Spent by the first page that asks for its connection.
 var openOnConnect atomic.Value // string
 
+// islandLive records that this process shows the status island's pill: while
+// the pill is up, the app can always bring a main window back, so the launch
+// lock must stay too — a fresh `agenttunnel` forwards to the pill (recreating
+// the window) instead of attaching as a second app that would stack a second
+// pill on the same housing.
+var islandLive atomic.Bool
+
+// relock, set by the app that owns the launch lock (only runOwned), rewrites
+// it after a keep-running close dropped it: while this process can show a
+// window again, a fresh agenttunnel must forward here, not attach.
+var relock func()
+
 // windowClosed records that keep-running let the main window close (only the
 // desktop-owned app sets it): the window is destroyed, so a plain Show would
 // have to recreate it. The status island resets it when it does.
@@ -248,15 +260,28 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 	app := newApp(conn, state, background, overlayAttached, func(a *application.App) {
 		windowClosed.Store(true)
 		if keepRunning.Load() {
-			// The daemon stays; drop this window's launch lock so a fresh
-			// `agenttunnel` attaches to the daemon instead of forwarding into a
-			// window that no longer exists. daemon.json stays for `agenttunnel`.
-			_ = os.Remove(lockPath(state))
+			// The daemon stays. While the island's pill can bring a window
+			// back, the launch lock stays too: a fresh `agenttunnel` forwards
+			// to the pill (which recreates this window) instead of attaching
+			// as a second app — and a second pill on the same notch. Without
+			// the island (other platforms), the old behaviour stands: drop
+			// the lock so a fresh start attaches and gets a window.
+			if !islandLive.Load() {
+				_ = os.Remove(lockPath(state))
+			}
 			return
 		}
 		go a.Quit()
 	}, d.Prefs.Snapshot)
 	appRef.Store(app)
+	// The island's window recreation rewrites the launch lock the close may
+	// have dropped, so a fresh `agenttunnel` forwards here again. Only this
+	// process owns the lock; an attached app writes nothing.
+	relock = func() {
+		if err := writeLock(state, launchLock{WsURL: conn.wsURL, Token: conn.token}); err != nil {
+			log.Printf("agenttunnel-desktop: rewrite launch lock: %v", err)
+		}
+	}
 	// Cmd+Q terminates the app outright; only a bare window close is the
 	// "leave it running" case, so remember the difference.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationWillTerminate, func(*application.ApplicationEvent) {
@@ -474,6 +499,12 @@ func showMainWindow(pendingThread string) {
 		// The launch arguments were consumed by the first page; the fresh one
 		// starts wherever the user left it, not wherever the process launched.
 		mainWinRecreated.Store(true)
+		// A keep-running close may have dropped the launch lock; a live window
+		// that forwards is better than a second app attaching alongside. No-op
+		// where nothing was dropped.
+		if relock != nil {
+			relock()
+		}
 		mainWinRef = mainWinBuilder()
 	}
 	if mainWinRef == nil {

@@ -44,3 +44,14 @@ test("groups follow the one honest status, including folded decisions", () => {
   expect(g.unseen.map((t) => t.id)).toEqual(["unseen"]);
   expect(g.quiet.map((t) => t.id)).toEqual(["quiet"]);
 });
+
+test("a scheduled thread with unread output stays in the unseen group", () => {
+  const g = groupSuperThreads([
+    // threadStatus ranks scheduled above unseen, but the row itself says
+    // its finished turn was never seen: "Finished, not seen yet" still fits.
+    row({ id: "armed-and-unread", waiting: { dependsOn: [] }, unseen: true }),
+    row({ id: "armed-and-read", waiting: { dependsOn: [] } }),
+  ]);
+  expect(g.unseen.map((t) => t.id)).toEqual(["armed-and-unread"]);
+  expect(g.quiet.map((t) => t.id)).toEqual(["armed-and-read"]);
+});

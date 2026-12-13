@@ -77,6 +77,13 @@ function IslandPill() {
         rpc = new Rpc(conn, rediscover);
         rpc.onStatus((s) => setOnline(s === "online"));
         rpc.onReconnect(() => load().catch(() => undefined));
+        rpc.onAppOpen(({ threadId }) => {
+          // While the main window is away under keep-running, this page is
+          // the forward target the launch lock points at: `agenttunnel <dir>`
+          // arrives here as an app.open push, and only the shell can answer
+          // it by raising (or recreating) the main window.
+          void openMain(threadId);
+        });
         rpc.onNotification(({ method, params }) => {
           if (method === "prefs.changed") {
             applyRemotePrefs(params as Record<string, string | null>);
@@ -110,6 +117,15 @@ function IslandPill() {
   // Another window saved a theme: repaint to match.
   useEffect(() => onRemoteTheme(paintTheme), []);
 
+  // An island thread was opened elsewhere in the app (the list's hide
+  // nudge): recount without waiting out the poll.
+  useEffect(() => {
+    const off = Events.On("at:island-changed", () => load().catch(() => undefined));
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, [load]);
+
   const state = islandState(threads);
   const open = () => {
     try {
@@ -118,12 +134,32 @@ function IslandPill() {
       /* not running under the desktop shell */
     }
   };
-  // The shell ties hover to blur: moving over the pill takes key focus, which
-  // dismisses the list; the click that follows is that dismissal's second
-  // half, not a fresh open. Only the shell can sequence the two.
+  // The press half of a click, reported at mouse-DOWN: its own key-steal
+  // hides the list before the click event runs, and the shell needs to know
+  // the list stood open where the pointer went down (see at:island-press).
+  const press = () => {
+    try {
+      Promise.resolve(Events.Emit("at:island-press", null)).catch(() => undefined);
+    } catch {
+      /* not running under the desktop shell */
+    }
+  };
+  // The pill's hover tell. The shell ties hover to blur: moving over the
+  // pill takes key focus, which dismisses the list; the click that follows
+  // is that dismissal's second half, not a fresh open.
   const hover = () => {
     try {
       Promise.resolve(Events.Emit("at:island-hover", null)).catch(() => undefined);
+    } catch {
+      /* not running under the desktop shell */
+    }
+  };
+  /** Raises (or recreates) the main window on a forwarded open. */
+  const openMain = (threadId?: string) => {
+    try {
+      Promise.resolve(
+        Events.Emit("at:island-open-main", { threadId: threadId ?? "" }),
+      ).catch(() => undefined);
     } catch {
       /* not running under the desktop shell */
     }
@@ -142,6 +178,7 @@ function IslandPill() {
       type="button"
       className={`island-pill ${state.phase}${online ? "" : " offline"}`}
       onClick={open}
+      onMouseDown={press}
       onMouseEnter={hover}
       aria-label={`Thread status: ${label.toLowerCase()}`}
     >
@@ -271,6 +308,10 @@ function IslandList() {
     const rpc = rpcRef.current;
     if (!rpc) return;
     try {
+      // Opening the thread from the island is itself the acknowledgement of
+      // its waiting decisions: app.open for a thread the main window already
+      // shows changes nothing there, so markSeen comes from here.
+      await rpc.call("thread.markSeen", { threadId: id });
       await rpc.call("app.open", { threadId: id });
       // app.open tells the daemon; bringing the window forward is the shell's
       // half, and the main page may be suspended when hidden — or destroyed,

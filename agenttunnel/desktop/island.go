@@ -78,6 +78,11 @@ type island struct {
 	// (by taking key focus), so the click that follows is that dismissal's
 	// second half, not a fresh open.
 	hoverHide bool
+	// pressSawOpen records, from the pill press itself, that the list was
+	// open when the mouse-down began — its own key-steal hides the list a
+	// mouse-up later, and that toggle must read as the close it is and not
+	// reopen what it just dismissed.
+	pressSawOpen bool
 }
 
 // installIsland adds the status island: the notch pill, shown at once, and the
@@ -138,6 +143,10 @@ func installIsland(app *application.App, mode overlayMode) *island {
 	})
 
 	i := &island{app: app, pill: pill, list: list}
+	// The pill is up: runOwned keeps the launch lock through a keep-running
+	// close on this say-so, because this process can always show a window
+	// again (see at:island-open-main below).
+	islandLive.Store(true)
 
 	// Closing the panel (Cmd+W) only dismisses it: the pill must keep working.
 	list.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -167,6 +176,29 @@ func installIsland(app *application.App, mode overlayMode) *island {
 		i.mu.Unlock()
 	})
 
+	// The pill's press tell. A click opens or closes by toggle below, but the
+	// mouse-DOWN half carries the information the toggle needs: whether the
+	// list was open when the press started, before this press's own key-steal
+	// blurred and hid it. The fresh-blur arm covers the race where the native
+	// hide beats the event here — a blur that close to the press is the same
+	// gesture, not history. Every click is preceded by its own press, so the
+	// record is always current when the toggle reads it.
+	app.Event.On("at:island-press", func(*application.CustomEvent) {
+		i.mu.Lock()
+		i.pressSawOpen = i.list.IsVisible() || time.Since(i.blurHide) < hoverBlurWindow
+		i.mu.Unlock()
+	})
+
+	// A forwarded open while the main window is away. The launch lock points
+	// here as long as the pill lives, so `agenttunnel <dir>` sent app.open to
+	// the daemon, the daemon notified every client, and this page is the one
+	// that can answer: recreate (or just raise) the main window with it.
+	app.Event.On("at:island-open-main", func(e *application.CustomEvent) {
+		data, _ := e.Data.(map[string]any)
+		threadID, _ := data["threadId"].(string)
+		showMainWindow(threadID)
+	})
+
 	app.Event.On("at:island-toggle", func(*application.CustomEvent) {
 		i.toggle()
 	})
@@ -179,6 +211,13 @@ func installIsland(app *application.App, mode overlayMode) *island {
 			// Recreates the main window under keep-running and hands the
 			// clicked thread to the fresh page; a no-op in launcher shapes.
 			showMainWindow(threadID)
+		}
+		if threadID != "" {
+			// Opening a thread acks its waiting decisions (thread.markSeen is
+			// in the same click), but the turn-based stamp may emit no engine
+			// event — no thread.changed, no coalesced refetch. Nudge the pill
+			// page: the badge should fall off now, not at the next 20s poll.
+			app.Event.Emit("at:island-changed", nil)
 		}
 	})
 	return i
@@ -194,14 +233,13 @@ func (i *island) toggle() {
 	}
 	i.mu.Lock()
 	// Two ways this click's own interaction has already dismissed the list,
-	// leaving nothing to open. The pill's hover took key focus (the hover
-	// handler flags that causation). And a click on the pill takes key from
-	// the list in turn: with the pointer still on the pill no new hover
-	// fires, but the blur-hide the mouse-down just stamped arrives here only
-	// milliseconds later, so a blur that fresh was this click, not history.
-	// Either way the flag is spent on the click.
-	suppress := i.hoverHide || time.Since(i.blurHide) < hoverBlurWindow
+	// leaving nothing to open: the pill's hover took key focus (the hover
+	// handler flags that causation), or the press's mouse-down took it in
+	// turn (the press handler recorded the list standing open where the
+	// pointer went down). Either way the flags are spent on this click.
+	suppress := i.hoverHide || i.pressSawOpen
 	i.hoverHide = false
+	i.pressSawOpen = false
 	i.mu.Unlock()
 	if suppress {
 		return

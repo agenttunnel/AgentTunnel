@@ -233,14 +233,17 @@ func installOverlay(app *application.App, mode overlayMode) *overlay {
 	app.Event.On("at:overlay-hide", func(e *application.CustomEvent) {
 		data, _ := e.Data.(map[string]any)
 		focusMain, _ := data["focusMain"].(bool)
+		threadID, _ := data["threadId"].(string)
 		win.Hide()
 		if o.lastWindow {
 			go app.Quit()
 			return
 		}
-		// Show also reopens a main window closed under keep-running.
+		// Show also reopens a main window closed under keep-running; the
+		// thread rides the handoff when there is one, so a recreation keeps
+		// the launcher's choice.
 		if focusMain {
-			showMainWindow("")
+			showMainWindow(threadID)
 		}
 	})
 	return o
