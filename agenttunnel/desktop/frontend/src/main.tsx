@@ -8,6 +8,7 @@ import "./styles/layout.css";
 import "./styles/review.css";
 import "./styles/pipeline.css";
 import "./styles/overlay.css";
+import "./styles/home-art.css";
 import { inDesktopShell, installExternalLinks } from "./lib/rpc";
 
 installExternalLinks();

@@ -4,6 +4,7 @@ import { homeInsights } from "../lib/home";
 import { GENERAL_ID, GENERAL_PROJECT, placeOf } from "../lib/threads";
 import { MOD } from "../lib/navKeys";
 import { defaultNewThreadProject } from "./SuperView";
+import { HomeArt } from "./HomeArt";
 
 type HomeRowProps = { t: ThreadSummary; project?: string; onOpen: (t: ThreadSummary) => void };
 
@@ -75,7 +76,7 @@ export const HomePage = memo(function HomePage({
   if (projects.length === 0 && threads.length === 0) {
     return (
       <div className="first-run">
-        <img src="/brand-mark.svg" alt="" />
+        <HomeArt />
         <h2>Welcome to AgentTunnel</h2>
         <p>
           Point it at a folder and direct a team of coding agents. Each thread gets its own worktree
@@ -112,6 +113,7 @@ export const HomePage = memo(function HomePage({
 
   return (
     <div className="home-page">
+      <HomeArt />
       <div className="home-tiles">
         {[
           { n: insight.needsYou.length, label: "Need you", tone: "ask" },

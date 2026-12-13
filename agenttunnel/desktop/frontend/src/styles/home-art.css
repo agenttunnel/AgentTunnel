@@ -1,0 +1,133 @@
+/* The Home wordmark. Looping animations touch transform and opacity only, so
+ * the compositor runs them without repainting. */
+.home-art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  container-type: inline-size;
+}
+.home-art h1 {
+  width: 100%;
+  margin: 0;
+}
+.home-art button.art-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 160px;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.art-stage > * {
+  grid-area: 1 / 1;
+}
+.art-word {
+  font: 800 clamp(28px, 11cqi, 84px) / 1.2 var(--sans);
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+.art-stage svg {
+  width: min(100%, 640px);
+  overflow: visible;
+}
+
+/* Tunnel: outlines of the word fly out from the far end. */
+.art-echo {
+  color: transparent;
+  -webkit-text-stroke: 1px var(--accent);
+  opacity: 0;
+  animation: art-echo 8s cubic-bezier(0.5, 0, 0.9, 0.6) infinite;
+  animation-delay: calc(var(--i) * -2s);
+}
+@keyframes art-echo {
+  0% { transform: scale(0.15); opacity: 0; }
+  35% { opacity: 0.6; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+/* Signal: a pulse travels through the letters. */
+.art-letter {
+  position: relative;
+  display: inline-block;
+  animation: art-hop 4s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.11s);
+}
+.art-letter::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  color: var(--accent);
+  text-shadow: 0 0 18px var(--accent);
+  opacity: 0;
+  animation: art-glow 4s ease-in-out infinite;
+  animation-delay: inherit;
+}
+@keyframes art-hop {
+  0%, 24%, 100% { transform: none; }
+  12% { transform: translateY(-9px); }
+}
+@keyframes art-glow {
+  0%, 30%, 100% { opacity: 0; }
+  12% { opacity: 1; }
+}
+
+/* Trace: the outline draws itself once, then fills. */
+.art-trace text {
+  font: 800 92px var(--sans);
+  fill: var(--text);
+  stroke: var(--accent);
+  stroke-width: 1.4px;
+  stroke-dasharray: 520;
+  animation: art-draw 3s ease-in-out both;
+}
+@keyframes art-draw {
+  0% { stroke-dashoffset: 520; fill-opacity: 0; }
+  65% { fill-opacity: 0; }
+  100% { stroke-dashoffset: 0; fill-opacity: 1; }
+}
+
+/* Pixel: block letters drop into place once, column by column. */
+.art-pixel rect {
+  fill: color-mix(in srgb, var(--accent), var(--agent) calc(var(--i) * 1.55%));
+  animation: art-drop 0.5s cubic-bezier(0.2, 0.8, 0.3, 1.3) backwards;
+  animation-delay: calc(var(--i) * 18ms);
+}
+@keyframes art-drop {
+  from { opacity: 0; transform: translateY(-5px); }
+}
+
+.home-art[data-paused] .art-stage * ,
+.home-art[data-paused] .art-stage *::after {
+  animation-play-state: paused;
+}
+
+.art-picker {
+  display: flex;
+  gap: 2px;
+  opacity: 0.45;
+  transition: opacity var(--dur);
+}
+.home-art:hover .art-picker,
+.art-picker:focus-within {
+  opacity: 1;
+}
+.art-picker button {
+  height: auto;
+  padding: 2px 8px;
+  background: none;
+  border: none;
+  color: var(--faint);
+  font-size: 11px;
+}
+.art-picker button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.first-run .home-art {
+  width: min(100%, 640px);
+}
