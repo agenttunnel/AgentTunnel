@@ -123,7 +123,8 @@ function flush(): void {
   });
 }
 
-window.addEventListener("pagehide", () => {
+// Tests import this module without a DOM, where there is no window to hear.
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
   if (timer !== undefined) {
     clearTimeout(timer);
     timer = undefined;
