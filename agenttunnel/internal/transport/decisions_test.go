@@ -207,10 +207,12 @@ func TestThreadListApprovals(t *testing.T) {
 	}
 
 	// With the param: the first peek fires one fetch per watched worktree,
-	// and the values land once each refresh finishes. The deadline is created
-	// once, outside the loop: a per-pass timer would be reset every iteration
-	// and could never fire, letting a failing run spin to the go test timeout.
-	// A passing run returns as soon as the cache answers.
+	// and the values land once each refresh finishes. Each pass waits for the
+	// next fetch to report — the typed signal — instead of a clock cadence.
+	// The deadline is created once, outside the loop: a per-pass timer would
+	// be reset every iteration and could never fire, letting a failing run
+	// spin to the go test timeout. A passing run returns as soon as the cache
+	// answers.
 	f.listApprovals()
 	fetched := map[string]bool{}
 	pollDeadline := time.After(10 * time.Second)
@@ -233,9 +235,10 @@ func TestThreadListApprovals(t *testing.T) {
 				rows["t1"].Decisions, rows["t2"].Decisions, rows["t7"].Decisions)
 		}
 		select {
+		case dir := <-ran:
+			fetched[dir] = true
 		case <-pollDeadline:
 			t.Fatalf("approvals never landed after %v", mapKeys(fetched))
-		case <-time.After(time.Millisecond):
 		}
 	}
 
