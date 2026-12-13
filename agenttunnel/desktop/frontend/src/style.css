@@ -2083,40 +2083,60 @@ body.is-resizing * {
 }
 /* Image drafts: a local preview chip next to the file chips until the turn is
  * sent. The thumbnail is an objectURL of the pasted or dropped bytes. */
+/* Draft images: one chip per image, the thumbnail on the left and its name
+   and state beside it. Same row height and corners as the file chips above. */
 .img-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
   margin-bottom: 6px;
 }
 .img-chip {
-  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 3px 4px 3px 3px;
   height: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text);
 }
 .img-chip img {
   display: block;
-  width: 44px;
-  height: 44px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   object-fit: cover;
-  border-radius: 3px;
-  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-3, var(--surface-1));
 }
 .img-chip-meta {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  max-width: 150px;
+  flex: 1;
 }
 .img-chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
 }
 .img-chip-state {
-  font-size: 10px;
+  font: 10px/1.2 var(--mono);
   color: var(--faint);
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.img-chip .attach-remove {
+  flex: none;
+  align-self: flex-start;
+  margin-left: 2px;
 }
 .img-chip.failed {
   border-color: var(--err);

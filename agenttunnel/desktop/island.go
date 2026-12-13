@@ -54,6 +54,11 @@ const (
 // islandDropY hangs the list just below the pill's frame.
 const islandDropY = pillFrameHeight + 4
 
+// hoverLeaveDelay is how long a hover-opened panel waits after the pointer
+// leaves before it closes, so a pointer crossing the gap between pill and
+// panel does not flicker the list.
+const hoverLeaveDelay = 250 * time.Millisecond
+
 // hoverBlurWindow is how close a blur-hide must be to the interaction that
 // caused it. The native mouseEntered takes key focus — dismissing the list —
 // the instant the pointer crosses the pill, while the page's at:island-hover
@@ -74,10 +79,15 @@ type island struct {
 
 	mu       sync.Mutex
 	blurHide time.Time // when focus loss last hid the panel
-	// hoverHide records that the latest pill hover dismissed the list itself
-	// (by taking key focus), so the click that follows is that dismissal's
-	// second half, not a fresh open.
-	hoverHide bool
+	// hoverOpened records that the panel is up because the pointer rested on
+	// the pill, not because it was clicked. Only such a panel closes when the
+	// pointer leaves both the pill and the panel.
+	hoverOpened bool
+	// listHover records that the pointer is over the panel itself.
+	listHover bool
+	// leaveTimer is the pending hover-open dismissal, cancelled when the
+	// pointer comes back to the pill or the panel.
+	leaveTimer *time.Timer
 	// pressSawOpen records, from the pill press itself, that the list was
 	// open when the mouse-down began — its own key-steal hides the list a
 	// mouse-up later, and that toggle must read as the close it is and not
@@ -164,15 +174,39 @@ func installIsland(app *application.App, mode overlayMode) {
 		i.list.Hide()
 	})
 
-	// The pill's hover tell. Entering the pill takes key focus immediately
-	// (the native window does it), and the list's blur-hide stamp lands in Go
-	// before this event's round trip through the page does — so a blur that
-	// recent was this hover's doing: the click that follows closes, however
-	// much later it comes. A hover with no recent blur clears the flag, so
-	// moving away and returning leaves a normal open click.
+	// The pill's hover action: resting on the pill drops the panel down
+	// without taking key focus, so the pointer can move onto it. Leaving the
+	// pill (and then the panel) closes it again. A click on the pill toggles
+	// it as usual.
 	app.Event.On("at:island-hover", func(*application.CustomEvent) {
 		i.mu.Lock()
-		i.hoverHide = time.Since(i.blurHide) < hoverBlurWindow
+		i.cancelLeaveLocked()
+		open := i.list.IsVisible()
+		if !open {
+			i.hoverOpened = true
+		}
+		i.mu.Unlock()
+		if !open {
+			i.showQuiet()
+		}
+	})
+	app.Event.On("at:island-leave", func(*application.CustomEvent) {
+		i.mu.Lock()
+		i.scheduleLeaveLocked()
+		i.mu.Unlock()
+	})
+	// The panel's own pointer tells: a hover-opened panel stays while the
+	// pointer is over it, and closes once the pointer has left both.
+	app.Event.On("at:island-list-enter", func(*application.CustomEvent) {
+		i.mu.Lock()
+		i.listHover = true
+		i.cancelLeaveLocked()
+		i.mu.Unlock()
+	})
+	app.Event.On("at:island-list-leave", func(*application.CustomEvent) {
+		i.mu.Lock()
+		i.listHover = false
+		i.scheduleLeaveLocked()
 		i.mu.Unlock()
 	})
 
@@ -231,13 +265,11 @@ func (i *island) toggle() {
 		return
 	}
 	i.mu.Lock()
-	// Two ways this click's own interaction has already dismissed the list,
-	// leaving nothing to open: the pill's hover took key focus (the hover
-	// handler flags that causation), or the press's mouse-down took it in
-	// turn (the press handler recorded the list standing open where the
-	// pointer went down). Either way the flags are spent on this click.
-	suppress := i.hoverHide || i.pressSawOpen
-	i.hoverHide = false
+	// The press's mouse-down took key focus from the list and dismissed it
+	// (the press handler recorded the list standing open where the pointer
+	// went down). That dismissal is this click's first half, so the click
+	// must not reopen what it just closed.
+	suppress := i.pressSawOpen
 	i.pressSawOpen = false
 	i.mu.Unlock()
 	if suppress {
@@ -246,13 +278,56 @@ func (i *island) toggle() {
 	i.show()
 }
 
+// cancelLeaveLocked drops a pending hover-open dismissal. i.mu must be held.
+func (i *island) cancelLeaveLocked() {
+	if i.leaveTimer != nil {
+		i.leaveTimer.Stop()
+		i.leaveTimer = nil
+	}
+}
+
+// scheduleLeaveLocked closes a hover-opened panel after hoverLeaveDelay,
+// unless the pointer has come back by then. i.mu must be held.
+func (i *island) scheduleLeaveLocked() {
+	if !i.hoverOpened {
+		return
+	}
+	i.cancelLeaveLocked()
+	i.leaveTimer = time.AfterFunc(hoverLeaveDelay, func() {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		i.leaveTimer = nil
+		if i.hoverOpened && !i.listHover {
+			i.hoverOpened = false
+			i.list.Hide()
+		}
+	})
+}
+
+// showQuiet reveals the panel for a hover without taking key focus: the
+// pointer stays on the pill, and the page is told the panel is up.
+func (i *island) showQuiet() {
+	i.place()
+	i.list.Show()
+	i.app.Event.Emit("at:island-shown", nil)
+}
+
+// place hangs the panel under the notch pill, centered on the same display.
+func (i *island) place() {
+	if s := i.primaryScreen(); s != nil {
+		i.list.SetPosition(s.X+s.Size.Width/2-islandListWidth/2, s.Y+islandDropY)
+	}
+}
+
 // show reveals the list panel under the notch pill and tells its page.
 func (i *island) show() {
 	// The notch window targets the primary display; the list hangs below the
 	// same display's pill, centered under it and clear of its frame.
-	if s := i.primaryScreen(); s != nil {
-		i.list.SetPosition(s.X+s.Size.Width/2-islandListWidth/2, s.Y+islandDropY)
-	}
+	i.mu.Lock()
+	i.hoverOpened = false
+	i.cancelLeaveLocked()
+	i.mu.Unlock()
+	i.place()
 	i.list.Show()
 	// The panel is non-activating, so showing only orders it front; taking
 	// key focus is what makes Escape work and focus loss dismiss.
@@ -262,6 +337,10 @@ func (i *island) show() {
 
 // hide dismisses the list panel; the pill stays.
 func (i *island) hide() {
+	i.mu.Lock()
+	i.hoverOpened = false
+	i.cancelLeaveLocked()
+	i.mu.Unlock()
 	i.list.Hide()
 }
 

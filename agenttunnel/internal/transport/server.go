@@ -381,7 +381,7 @@ func badAttachmentStatus(err error) int {
 	switch {
 	case errors.Is(err, attachments.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, attachments.ErrUnsupportedMime), errors.Is(err, attachments.ErrInvalidID):
+	case errors.Is(err, attachments.ErrUnsupportedMime), errors.Is(err, attachments.ErrEmpty), errors.Is(err, attachments.ErrInvalidID):
 		return http.StatusBadRequest
 	case errors.Is(err, attachments.ErrNotFound):
 		return http.StatusNotFound

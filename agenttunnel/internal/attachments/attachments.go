@@ -28,6 +28,9 @@ import (
 var (
 	// ErrTooLarge is one image past contracts.MaxImageBytes.
 	ErrTooLarge = fmt.Errorf("image exceeds the %d MiB limit", contracts.MaxImageBytes>>20)
+	// ErrEmpty is an upload with no bytes. Sniffing empty input reports
+	// text/plain, so it needs its own error rather than reading as a bad type.
+	ErrEmpty = errors.New("image is empty")
 	// ErrUnsupportedMime is a sniffed type outside the accepted set.
 	ErrUnsupportedMime = errors.New("unsupported image type")
 	// ErrNotFound is an unknown thread/id pair.
@@ -68,6 +71,9 @@ func (s sidecar) ref(id string) contracts.ImageRef {
 func (st *Store) Save(threadID contracts.ThreadID, name string, data []byte) (contracts.ImageRef, error) {
 	if !st.validThread(threadID) {
 		return contracts.ImageRef{}, ErrInvalidID
+	}
+	if len(data) == 0 {
+		return contracts.ImageRef{}, ErrEmpty
 	}
 	if len(data) > contracts.MaxImageBytes {
 		return contracts.ImageRef{}, ErrTooLarge
