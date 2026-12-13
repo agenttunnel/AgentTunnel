@@ -3,7 +3,7 @@
 // refills them without holding them as state. Daemon settings and the
 // harness list stay with App, which other panels read too.
 
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type {
   DependencyView,
   HarnessInfo,
@@ -16,6 +16,7 @@ import { createStore, useStoreField } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, onRemoteTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
+import { setVimMode, useVimMode } from "../lib/vimMode";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { AutopilotSection } from "./AutopilotSection";
 import { BrowserNotifyToggle } from "./BrowserNotifyToggle";
@@ -119,6 +120,25 @@ export const SettingsSheet = memo(function SettingsSheet({
   const deps = useStoreField(settingsForm, "deps");
   const depsError = useStoreField(settingsForm, "depsError");
   const [depsBusy, setDepsBusy] = useState(false);
+  const vim = useVimMode();
+  const [query, setQuery] = useState("");
+  const [noMatch, setNoMatch] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // Sections the query does not match are hidden in place: each one keeps its
+  // own state, and React never re-renders them just to filter.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const needle = query.trim().toLowerCase();
+    let shown = 0;
+    for (const section of Array.from(body.querySelectorAll<HTMLElement>(":scope > section"))) {
+      const match = !needle || (section.textContent ?? "").toLowerCase().includes(needle);
+      section.hidden = !match;
+      if (match) shown++;
+    }
+    setNoMatch(shown === 0);
+  }, [query, settings]);
 
   const pickTheme = (id: ThemeId) => {
     setTheme(id);
@@ -234,7 +254,17 @@ export const SettingsSheet = memo(function SettingsSheet({
             <button onClick={onClose}>Close</button>
           </div>
         </div>
-        <div className="sheet-body">
+        <div className="set-search">
+          <input
+            type="search"
+            placeholder="Search settings"
+            aria-label="Search settings"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <div className="sheet-body" ref={bodyRef}>
+          {noMatch && <p className="hint set-none">No settings match “{query.trim()}”.</p>}
           <section className="set-section">
             <h4>Appearance</h4>
             <p className="hint">
@@ -259,6 +289,16 @@ export const SettingsSheet = memo(function SettingsSheet({
                   <span className="theme-note">{t.note}</span>
                 </button>
               ))}
+            </div>
+          </section>
+          <section className="set-section">
+            <h4>Editor</h4>
+            <p className="hint">
+              Vim keybindings in the code editor. Esc returns to normal mode, i inserts, and :w saves.
+              The Vim button in the editor's status bar changes the same setting.
+            </p>
+            <div className={`toggle ${vim ? "on" : ""}`} {...switchProps(vim, () => setVimMode(!vim))}>
+              <span className="sw" /> Vim keybindings
             </div>
           </section>
           <MinimalSection />
