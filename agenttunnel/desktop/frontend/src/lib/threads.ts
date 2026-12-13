@@ -1,13 +1,56 @@
 // Thread-list layout and search: pure data, no React. A subthread sits directly
-// under the thread that started it, one level deeper. The daemon already sorts
-// the list by submission time, newest first; this keeps that order among
-// siblings and only moves the subthreads.
+// under the thread that started it, one level deeper. A stage sits directly
+// under its workflow: the thread showing the run that opened it, or for a
+// hand-driven pipeline its first stage. The daemon
+// already sorts the list by submission time, newest first; this keeps that
+// order among siblings and only moves the subthreads and stages.
 
 import { fuzzyScore } from "./fuzzy";
 
-/** A thread row with its depth in the subthread tree (0 at the top level) and
- * how many subthreads it started directly. */
-export type ThreadRow<T> = T & { depth: number; subthreads: number };
+/** A thread row with its depth in the tree (0 at the top level), how many
+ * threads sit directly under it, and whether it is a workflow: the first stage
+ * of a pipeline that has stages under it. */
+export type ThreadRow<T> = T & { depth: number; subthreads: number; workflow: boolean };
+
+/**
+ * The thread showing the workflow run a thread's work belongs to: its own
+ * stage link, or the nearest one up its subthread and pipeline ancestors, so a
+ * stage's subthreads and hand-driven follow-ups lead back too. Null outside a
+ * workflow, or when that thread is not in the list.
+ */
+export function workflowOf<T extends Linked>(t: T, byId: ReadonlyMap<string, T>): T | null {
+  const seen = new Set<string>();
+  for (let cur: T | undefined = t; cur && !seen.has(cur.id); ) {
+    seen.add(cur.id);
+    if (cur.workflowFrom) {
+      const host = byId.get(cur.workflowFrom);
+      return host && host.id !== t.id ? host : null;
+    }
+    const up: string | undefined = cur.parentThreadId ?? cur.pipelineFrom;
+    cur = up ? byId.get(up) : undefined;
+  }
+  return null;
+}
+
+type Linked = { id: string; parentThreadId?: string; pipelineFrom?: string; workflowFrom?: string };
+
+/**
+ * The first stage of the pipeline a thread belongs to, walking back through
+ * pipelineFrom while the earlier stage is in the list. Null when the thread is
+ * that first stage, or its earlier stages are all outside the list.
+ */
+function pipelineRootOf<T extends { id: string; pipelineFrom?: string }>(t: T, byId: Map<string, T>): T | null {
+  let root: T | null = null;
+  const seen = new Set<string>([t.id]);
+  let cur = t;
+  while (cur.pipelineFrom) {
+    const prev = byId.get(cur.pipelineFrom);
+    if (!prev || seen.has(prev.id)) break;
+    seen.add(prev.id);
+    root = cur = prev;
+  }
+  return root;
+}
 
 /**
  * The rows the sidebar shows: a collapsed thread's subthreads, at any depth,
@@ -29,18 +72,25 @@ export function visibleThreadRows<T>(rows: ThreadRow<T>[], collapsed: ReadonlySe
 }
 
 /**
- * Orders threads so each subthread follows its parent, indented. A subthread
- * whose parent is not in the list (filtered out, or deleted) shows at the top
- * level, so no thread is ever hidden by the tree.
+ * Orders threads so each subthread follows its parent, indented, and each
+ * pipeline stage follows its workflow. A subthread whose parent is not in the
+ * list (filtered out, or deleted) shows at the top level, so no thread is ever
+ * hidden by the tree.
  */
-export function arrangeThreads<T extends { id: string; parentThreadId?: string }>(
+export function arrangeThreads<T extends Linked>(
   list: T[],
 ): ThreadRow<T>[] {
   const ids = new Set(list.map((t) => t.id));
+  const byId = new Map(list.map((t) => [t.id, t]));
   const children = new Map<string, T[]>();
+  const workflows = new Set<string>();
   const roots: T[] = [];
   for (const t of list) {
-    const parent = t.parentThreadId;
+    // A thread that started a subthread is that subthread's parent; a stage has
+    // no parent of its own, so it hangs under its workflow.
+    const stageOf = t.parentThreadId ? null : (workflowOf(t, byId) ?? pipelineRootOf(t, byId));
+    if (stageOf) workflows.add(stageOf.id);
+    const parent = t.parentThreadId ?? stageOf?.id;
     if (parent && parent !== t.id && ids.has(parent)) {
       const siblings = children.get(parent) ?? [];
       siblings.push(t);
@@ -55,7 +105,12 @@ export function arrangeThreads<T extends { id: string; parentThreadId?: string }
   const place = (t: T, depth: number) => {
     if (placed.has(t.id)) return;
     placed.add(t.id);
-    out.push({ ...t, depth, subthreads: children.get(t.id)?.length ?? 0 });
+    out.push({
+      ...t,
+      depth,
+      subthreads: children.get(t.id)?.length ?? 0,
+      workflow: workflows.has(t.id),
+    });
     for (const child of children.get(t.id) ?? []) place(child, depth + 1);
   };
   for (const t of roots) place(t, 0);

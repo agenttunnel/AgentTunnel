@@ -188,9 +188,7 @@ blockquote p:last-child { margin-bottom: 0; }
 
 hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 
-/* Page footer: edit link and previous/next */
-
-.edit { margin: 2.5rem 0 1.5rem; font-size: 0.9rem; }
+/* Page footer: previous/next */
 
 .pager {
   display: flex;

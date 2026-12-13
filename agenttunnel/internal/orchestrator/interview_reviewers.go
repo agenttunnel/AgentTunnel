@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
-	"github.com/agenttunnel/agenttunnel-go/internal/gitdiff"
 )
 
 // reviewLenses give each reviewer of a multi-agent review a different focus, so
@@ -36,7 +35,7 @@ type reviewerResult struct {
 // to the transcript; the notes they return are rendered for the solo agent's
 // ingestion prompt. A reviewer that fails costs only its own notes, so the
 // turn goes on with what came back.
-func (o *Orchestrator) runInterviewReviewers(ctx context.Context, threadID contracts.ThreadID, anchor contracts.AgentID, rt contracts.LeadRuntime, branch gitdiff.BranchView, n int, rules string) (string, error) {
+func (o *Orchestrator) runInterviewReviewers(ctx context.Context, threadID contracts.ThreadID, anchor contracts.AgentID, rt contracts.LeadRuntime, prs []pullRequest, n int, rules string) (string, error) {
 	n = min(n, contracts.MaxReviewAgents)
 	results := make([]reviewerResult, n)
 	tasks := make([]contracts.DispatchTask, n)
@@ -67,7 +66,7 @@ func (o *Orchestrator) runInterviewReviewers(ctx context.Context, threadID contr
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			prompt := buildReviewerPrompt(branch, results[i].Focus, rules)
+			prompt := buildReviewerPrompt(prs, results[i].Focus, rules)
 			results[i].Notes, results[i].Failure = o.runDraftAgent(ctx, threadID, tasks[i], rt, contracts.RoleReviewer, "notes", prompt, nil)
 		}()
 	}
@@ -79,23 +78,36 @@ func (o *Orchestrator) runInterviewReviewers(ctx context.Context, threadID contr
 }
 
 // buildReviewerPrompt frames one reviewer: the user's review rules, the pull
-// request, its focus, and what a note looks like. Reviewers report issues only;
-// the solo agent writes the review the human reads.
-func buildReviewerPrompt(branch gitdiff.BranchView, focus, rules string) string {
+// request or requests, its focus, and what a note looks like. Reviewers report
+// issues only; the solo agent writes the review the human reads.
+func buildReviewerPrompt(prs []pullRequest, focus, rules string) string {
+	multi := len(prs) > 1
 	var b strings.Builder
-	b.WriteString(`You are one of several reviewers reading this pull request in parallel. Each reviewer has a different focus. A solo agent merges your notes into the review a human reads, so report only what you can defend.
+	if multi {
+		b.WriteString(`You are one of several reviewers reading these pull requests together in parallel. They are one change split across several requests. Each reviewer has a different focus. A solo agent merges your notes into the review a human reads, so report only what you can defend.
+
+Ground rules:
+- Read only. Do not edit files, commit, or change git state. Running tests and read-only git commands is fine.
+- Cite every issue as PR number and file:line, with the file as it is in that request's checkout.`)
+	} else {
+		b.WriteString(`You are one of several reviewers reading this pull request in parallel. Each reviewer has a different focus. A solo agent merges your notes into the review a human reads, so report only what you can defend.
 
 Ground rules:
 - Read only. Do not edit files, commit, or change git state. Running tests and read-only git commands is fine.
 - Cite every issue as file:line in the branch's version of the file.`)
+	}
 	b.WriteString(reviewRulesSection(rules))
-	writePullRequest(&b, branch, true)
+	writePullRequests(&b, prs, true)
+	if multi {
+		b.WriteString(interviewTogether)
+	}
 	b.WriteString("\n## Your focus\n")
 	b.WriteString(focus)
-	b.WriteString(`
-
-## Report
-A short list of the real issues in your focus, one per item: severity (high, medium, low or nit), file:line, a short title, then what is wrong, why it matters and the fix you would make. If you find none, say "No issues in this focus." Do not write a summary.`)
+	b.WriteString("\n\n## Report\nA short list of the real issues in your focus, one per item: severity (high, medium, low or nit), file:line, a short title, then what is wrong, why it matters and the fix you would make.")
+	if multi {
+		b.WriteString(" Start each item with the PR number it is in, as PR #N.")
+	}
+	b.WriteString(" If you find none, say \"No issues in this focus.\" Do not write a summary.")
 	return b.String()
 }
 
