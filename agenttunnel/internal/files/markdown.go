@@ -1,10 +1,10 @@
 package files
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -26,11 +26,30 @@ type MarkdownFile struct {
 // is refused. root must be non-empty: an empty root would resolve to the
 // daemon's own working directory.
 func ReadMarkdown(root, rel string) (MarkdownFile, error) {
-	if root == "" {
-		return MarkdownFile{}, errors.New("markdown: no working directory for this thread")
-	}
 	if !isMarkdownName(rel) {
 		return MarkdownFile{}, fmt.Errorf("markdown: %q is not a .md or .markdown file", rel)
+	}
+	return readDocument(root, rel, isMarkdownName, "markdown")
+}
+
+// ReadDeliverable returns one document an agent left in a thread's deliverables
+// folder, markdown or html. rel must be that folder's own file: a path outside
+// it, or one nested deeper, is refused.
+func ReadDeliverable(root, threadID, rel string) (MarkdownFile, error) {
+	if root == "" || threadID == "" || threadID == "." || threadID == ".." || strings.ContainsAny(threadID, `/\`) {
+		return MarkdownFile{}, fmt.Errorf("deliverable: thread %q is not a valid id", threadID)
+	}
+	if path.Dir(path.Clean(filepath.ToSlash(rel))) != path.Join(DeliverablesDir, threadID) {
+		return MarkdownFile{}, fmt.Errorf("deliverable: %q is not a deliverable of thread %s", rel, threadID)
+	}
+	return readDocument(root, rel, isDeliverableName, "deliverable")
+}
+
+// readDocument reads one text document under root, which ok must accept, and
+// refuses anything that resolves outside root or to a symlink's escape.
+func readDocument(root, rel string, ok func(string) bool, kind string) (MarkdownFile, error) {
+	if root == "" {
+		return MarkdownFile{}, fmt.Errorf("%s: no working directory for this thread", kind)
 	}
 	base, err := filepath.Abs(root)
 	if err != nil {
@@ -43,7 +62,7 @@ func ReadMarkdown(root, rel string) (MarkdownFile, error) {
 	if filepath.IsAbs(rel) {
 		full = filepath.Clean(rel)
 	}
-	real, err := resolveInside(base, full, rel)
+	real, err := resolveInside(base, full, rel, ok, kind)
 	if err != nil {
 		return MarkdownFile{}, err
 	}
@@ -52,30 +71,30 @@ func ReadMarkdown(root, rel string) (MarkdownFile, error) {
 	// root; reading through the verified descriptor does not.
 	f, err := os.Open(real)
 	if err != nil {
-		return MarkdownFile{}, fmt.Errorf("markdown %q: %w", rel, err)
+		return MarkdownFile{}, fmt.Errorf("%s %q: %w", kind, rel, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return MarkdownFile{}, fmt.Errorf("markdown %q: %w", rel, err)
+		return MarkdownFile{}, fmt.Errorf("%s %q: %w", kind, rel, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return MarkdownFile{}, fmt.Errorf("markdown %q is not a file", rel)
+		return MarkdownFile{}, fmt.Errorf("%s %q is not a file", kind, rel)
 	}
 	if fi.Size() > MaxMarkdownBytes {
-		return MarkdownFile{}, fmt.Errorf("markdown %q is too large to view (%d bytes, max %d)", rel, fi.Size(), MaxMarkdownBytes)
+		return MarkdownFile{}, fmt.Errorf("%s %q is too large to view (%d bytes, max %d)", kind, rel, fi.Size(), MaxMarkdownBytes)
 	}
 	// The descriptor must be the file the path resolves to inside root right now.
-	again, err := resolveInside(base, full, rel)
+	again, err := resolveInside(base, full, rel, ok, kind)
 	if err != nil {
 		return MarkdownFile{}, err
 	}
 	ri, err := os.Stat(again)
 	if err != nil {
-		return MarkdownFile{}, fmt.Errorf("markdown %q: %w", rel, err)
+		return MarkdownFile{}, fmt.Errorf("%s %q: %w", kind, rel, err)
 	}
 	if !os.SameFile(fi, ri) {
-		return MarkdownFile{}, fmt.Errorf("markdown %q changed while it was being opened", rel)
+		return MarkdownFile{}, fmt.Errorf("%s %q changed while it was being opened", kind, rel)
 	}
 	// Bound the read too: the file may have grown since Stat.
 	data, err := io.ReadAll(io.LimitReader(f, MaxMarkdownBytes+1))
@@ -83,7 +102,7 @@ func ReadMarkdown(root, rel string) (MarkdownFile, error) {
 		return MarkdownFile{}, err
 	}
 	if len(data) > MaxMarkdownBytes {
-		return MarkdownFile{}, fmt.Errorf("markdown %q grew past %d bytes while reading", rel, MaxMarkdownBytes)
+		return MarkdownFile{}, fmt.Errorf("%s %q grew past %d bytes while reading", kind, rel, MaxMarkdownBytes)
 	}
 	relOut, err := filepath.Rel(base, again)
 	if err != nil {
@@ -93,19 +112,24 @@ func ReadMarkdown(root, rel string) (MarkdownFile, error) {
 }
 
 // resolveInside resolves full through symlinks and checks the result is a
-// markdown file inside base. base must already be symlink-resolved.
-func resolveInside(base, full, rel string) (string, error) {
+// file ok accepts inside base. base must already be symlink-resolved.
+func resolveInside(base, full, rel string, ok func(string) bool, kind string) (string, error) {
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil {
-		return "", fmt.Errorf("markdown %q: %w", rel, err)
+		return "", fmt.Errorf("%s %q: %w", kind, rel, err)
 	}
 	if !within(base, real) {
-		return "", fmt.Errorf("markdown %q is outside the working directory", rel)
+		return "", fmt.Errorf("%s %q is outside the working directory", kind, rel)
 	}
-	if !isMarkdownName(real) {
-		return "", fmt.Errorf("markdown %q resolves to a non-markdown file", rel)
+	if !ok(real) {
+		return "", fmt.Errorf("%s %q resolves to a file of the wrong kind", kind, rel)
 	}
 	return real, nil
+}
+
+// isDeliverableName reports whether a file in a deliverables folder is shown.
+func isDeliverableName(p string) bool {
+	return isMarkdownName(p) || strings.EqualFold(filepath.Ext(p), ".html")
 }
 
 func isMarkdownName(p string) bool {

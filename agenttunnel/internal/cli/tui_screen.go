@@ -54,6 +54,9 @@ type tuiModel struct {
 	// edit a request to write the prompt in $EDITOR; the terminal does both.
 	copyText string
 	edit     bool
+	// editReq is the same handoff for a view: text to open in $EDITOR, with
+	// the save applied on the loop. Only the loop holds the terminal.
+	editReq *tuiEditRequest
 	// openID asks the loop to open a thread by id, once the list has it.
 	openID string
 	// jobs are daemon calls queued for the loop to launch in the background.
@@ -77,6 +80,10 @@ type tuiModel struct {
 	fresh string
 	// savedTheme is the desktop theme the user picked, which lends its accent.
 	savedTheme string
+	// threadEventSeq counts the graph-relevant events each thread has had
+	// since the session began: a scope view compares its snapshot against it
+	// to know when to read the thread again.
+	threadEventSeq map[string]uint64
 
 	// filter narrows the thread list to the rows matching what was typed after
 	// "/"; nil shows every row.

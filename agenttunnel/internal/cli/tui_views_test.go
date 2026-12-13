@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -161,9 +162,12 @@ func TestTUIViewDigitJumpsAndHLStep(t *testing.T) {
 // first one waves back with where pull went, on the footer of the tab it lands
 // on; any later key clears the note, and later bare l's step in silence.
 func TestTUIPRBareLStepsAndSaysWherePullWent(t *testing.T) {
-	if order := tuiViewOrder(); order[4] != tuiViewPR {
-		t.Fatalf("the fifth tab is %q, want pr", order[4])
+	order := tuiViewOrder()
+	usageAt := slices.Index(order, tuiViewUsage)
+	if usageAt < 1 || usageAt > 9 || order[usageAt-1] != tuiViewPR {
+		t.Fatalf("usage must be a digit tab right after pr; order = %q", order)
 	}
+	usage := fmt.Sprintf(" %d Usage ", usageAt)
 	m := newTuiModel(time.Now())
 	m.view = tuiViewPR // entered with no focused thread, so the view loads nothing
 	r := startRoutingSession(t, m)
@@ -172,14 +176,14 @@ func TestTUIPRBareLStepsAndSaysWherePullWent(t *testing.T) {
 	// The first bare l steps to usage and posts the note once.
 	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
 	frame := r.term.waitNextDraw(t, containsLine("pull moved to L"))
-	if !strings.Contains(frame, " 5 Usage ") {
+	if !strings.Contains(frame, usage) {
 		t.Fatalf("bare l should step to usage:\n%s", frame)
 	}
 
 	// The note is a flash, not a fixture: the next key clears it.
 	r.keys <- tuiKey{Kind: keyRune, Rune: 'j'}
 	r.term.waitNextDraw(t, func(f string) bool {
-		return strings.Contains(f, " 5 Usage ") && !strings.Contains(f, "pull moved to L")
+		return strings.Contains(f, usage) && !strings.Contains(f, "pull moved to L")
 	})
 
 	// A second bare l off the PR tab stays silent.
@@ -189,7 +193,7 @@ func TestTUIPRBareLStepsAndSaysWherePullWent(t *testing.T) {
 	})
 	r.keys <- tuiKey{Kind: keyRune, Rune: 'l'}
 	r.term.waitNextDraw(t, func(f string) bool {
-		return strings.Contains(f, " 5 Usage ") && !strings.Contains(f, "pull moved to L")
+		return strings.Contains(f, usage) && !strings.Contains(f, "pull moved to L")
 	})
 
 	r.keys <- tuiKey{Kind: keyCtrlC}
@@ -200,12 +204,13 @@ func TestTUIPRBareLStepsAndSaysWherePullWent(t *testing.T) {
 // start), then the registered tabs in tuiViewOrder's order. A letter is not
 // a jump.
 func TestTUIViewJumpNamesTabsByBarPosition(t *testing.T) {
-	if order := tuiViewOrder(); len(order) < 10 || order[9] != tuiViewIssues {
-		t.Fatalf("the tenth tab is %q, want issues, so 9 must jump to it", order)
+	order := tuiViewOrder()
+	if len(order) < 10 {
+		t.Fatalf("want at least ten tabs for the digits, got %q", order)
 	}
 	m := newTuiModel(tuiTestClock())
-	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '9'}) || m.view != tuiViewIssues {
-		t.Fatalf("9 should jump to issues; view = %q", m.view)
+	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '9'}) || m.view != order[9] {
+		t.Fatalf("9 should jump to the tenth tab %q; view = %q", order[9], m.view)
 	}
 	if !m.viewJump(tuiKey{Kind: keyRune, Rune: '0'}) || m.view != tuiThreadsViewID {
 		t.Fatalf("0 should jump back to the thread list; view = %q", m.view)
@@ -518,7 +523,7 @@ func TestTUISessionTabsViewsAndPalette(t *testing.T) {
 // app views by their Order field.
 func TestTUIViewOrderIsDeliberate(t *testing.T) {
 	want := "" // the thread list
-	for _, id := range []string{"master", "files", "review", "pr", "usage", "settings", "remote", "projects", "issues", "worktrees"} {
+	for _, id := range []string{"master", "files", "design", "review", "context", "graph", "pr", "usage", "settings", "remote", "projects", "issues", "worktrees", "knowledge", "deliverables"} {
 		want += "," + id
 	}
 	if got := strings.Join(tuiViewOrder(), ","); got != want {

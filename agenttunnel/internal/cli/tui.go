@@ -568,6 +568,12 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 			tuiEditPrompt(ctx, m, term, results)
 			dirty = true
 		}
+		if m.editReq != nil {
+			req := m.editReq
+			m.editReq = nil
+			tuiEditText(ctx, m, req, term, results)
+			dirty = true
+		}
 
 		select {
 		case <-ctx.Done():
@@ -640,6 +646,9 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				}()
 				continue
 			}
+			// The frames a background view waits on are counted here, so they
+			// arrive on whatever screen is showing, open thread or not.
+			m.noteEvent(ev)
 			if m.screen == tuiScreenThread && tracker != nil {
 				settled(func() {
 					if tuiApplyEvent(m, tracker, ev) {
@@ -748,6 +757,96 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 			}
 		}
 	}
+}
+
+// tuiEditRequest is text a view asked the user to edit in $EDITOR: what they
+// save comes back through save, applied on the session loop. It is the same
+// handoff the composer's m.edit uses, because only the loop holds the
+// terminal.
+type tuiEditRequest struct {
+	what string
+	text string
+	save func(m *tuiModel, saved string)
+}
+
+// openEditor queues a $EDITOR round-trip: what the user saves is handed to
+// save by the session loop, or dropped when the session ends first.
+func (m *tuiModel) openEditor(what, text string, save func(m *tuiModel, saved string)) {
+	m.editReq = &tuiEditRequest{what: what, text: text, save: save}
+}
+
+// tuiEditText hands a view's text to the user's editor: the same
+// result-folding as the composer's tuiEditPrompt, with the saved text going
+// to the view's save callback instead of the prompt.
+func tuiEditText(ctx context.Context, m *tuiModel, req *tuiEditRequest, term tuiTerminal, results chan<- func(*tuiModel)) {
+	editor, ok := term.(interface {
+		Edit(text string, done func(string, error)) error
+	})
+	if !ok {
+		m.notify("this terminal cannot open an editor for " + req.what)
+		return
+	}
+	err := editor.Edit(req.text, func(saved string, err error) {
+		fold := func(m *tuiModel) {
+			if err != nil {
+				m.appendLogLines("editor: " + err.Error())
+				return
+			}
+			req.save(m, strings.TrimRight(saved, "\n"))
+		}
+		// A session that ended while the editor was open drops the text.
+		select {
+		case results <- fold:
+		case <-ctx.Done():
+		}
+	})
+	if err != nil {
+		m.notify(err.Error())
+	}
+}
+
+// tuiGraphEvents is the slim event set that moves the agent graph, mirroring
+// the desktop's lib/graphEvents.ts fold. Output is deliberately absent: a
+// streaming turn must not hammer a snapshot refetch.
+var tuiGraphEvents = map[contracts.EventType]bool{
+	contracts.EvtMessageSent:        true,
+	contracts.EvtSteeringInjected:   true,
+	contracts.EvtTaskDispatched:     true,
+	contracts.EvtAgentStatusChanged: true,
+	contracts.EvtUsageRecorded:      true,
+	contracts.EvtMailboxPosted:      true,
+}
+
+// noteEvent counts the frames a background view waits on, whichever screen
+// is showing: graph-relevant thread events bump that thread's seq, and a
+// review.changed push forces the review view's gate when it names the thread
+// the view watches.
+func (m *tuiModel) noteEvent(ev Event) {
+	if ev.Method == "review.changed" {
+		var p struct {
+			ThreadID string `json:"threadId"`
+		}
+		if json.Unmarshal(ev.Params, &p) != nil {
+			return
+		}
+		st, ok := m.viewState[tuiViewReview].(*tuiReviewState)
+		if !ok || st.threadID == "" || st.threadID != p.ThreadID {
+			return
+		}
+		st.mu.Lock()
+		st.gate.force = true
+		st.branchForced = true
+		st.mu.Unlock()
+		return
+	}
+	frame, ok := decodeEventFrame(ev)
+	if !ok || !tuiGraphEvents[contracts.EventType(frame.Type)] {
+		return
+	}
+	if m.threadEventSeq == nil {
+		m.threadEventSeq = map[string]uint64{}
+	}
+	m.threadEventSeq[frame.ThreadID]++
 }
 
 // tuiEditPrompt hands the open thread's prompt to the user's editor. What

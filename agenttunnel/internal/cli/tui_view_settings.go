@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/agenttunnel/agenttunnel-go/internal/deps"
+	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
 // The Settings tab: the switches that change how the daemon runs threads, each
@@ -54,13 +57,18 @@ type tuiSettingsState struct {
 	cfg   tuiSettingsWire
 	harn  harnessListResult
 	addTo string // the harness the open model editor adds to
+	// deps is the forge-CLI probe; updates each installed harness's version
+	// state, the way the desktop's update chip reads it.
+	deps    []deps.Tool
+	updates providers.UpdateReport
 }
 
 func tuiSettingsOf(m *tuiModel) *tuiSettingsState {
 	return tuiStateOf[tuiSettingsState](m, tuiViewSettings)
 }
 
-// fetchJob reads the settings and the harness list in the background.
+// fetchJob reads the settings, the harness list, the dependency probe and the
+// harness update report in the background.
 func (st *tuiSettingsState) fetchJob() tuiJob {
 	base := &st.tuiBase
 	return func(ctx context.Context, c cliCaller) func(*tuiModel) {
@@ -72,9 +80,18 @@ func (st *tuiSettingsState) fetchJob() tuiJob {
 		if err := c.Call(ctx, "harness.list", nil, &harn); err != nil {
 			return tuiViewErrJob(base, err)
 		}
+		var tools []deps.Tool
+		if err := c.Call(ctx, "deps.check", nil, &tools); err != nil {
+			return tuiViewErrJob(base, err)
+		}
+		var updates providers.UpdateReport
+		if err := c.Call(ctx, "harness.updates", map[string]bool{"refresh": false}, &updates); err != nil {
+			return tuiViewErrJob(base, err)
+		}
 		return func(m *tuiModel) {
 			st := tuiSettingsOf(m)
 			st.cfg, st.harn = cfg, harn
+			st.deps, st.updates = tools, updates
 			st.cursor = tuiMoveCursor(st.cursor, 0, len(st.items()))
 		}
 	}
@@ -207,6 +224,18 @@ func (st *tuiSettingsState) key(m *tuiModel, k tuiKey) bool {
 				return "updated " + harness, err
 			})
 		}
+	case k.Kind == keyRune && k.Rune == 'U':
+		if len(st.outdatedHarnesses()) == 0 {
+			st.say("no harness has an update available")
+			return true
+		}
+		if !st.confirm("update-all", "press U again to update every harness with one available", k) {
+			return true
+		}
+		st.run("updating every harness", func(ctx context.Context, c cliCaller) (string, error) {
+			err := c.Call(ctx, "harness.update", map[string][]string{"harnesses": {}}, nil)
+			return "harness updates applied", err
+		})
 	case k.Kind == keyRune && k.Rune == 'r':
 		tuiReloadJob(m, &st.tuiBase, st.fetchJob())
 	default:
@@ -255,11 +284,52 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 		add(st.harnessRow(h, items[idx].on))
 		idx++
 	}
+	if outdated := st.outdatedHarnesses(); len(outdated) > 0 {
+		blank()
+		add(tuiHeading("Updates"))
+		for _, h := range outdated {
+			add(tuiText("  ⬆ "+h, tuiInk{fg: tuiColWarn}).
+				join(tuiText("  update available (U updates every harness)", tuiInk{fg: tuiColFaint})))
+		}
+	}
+	blank()
+	add(tuiHeading("Dependencies"))
+	for _, tool := range st.deps {
+		add(tuiDepRow(tool))
+	}
 	status := st.status()
 	if st.ed.on {
 		status = st.ed.row()
 	}
 	return tuiViewFrame(cols, rows, "Settings", lines, sel, status)
+}
+
+// tuiDepRow is one required CLI: its name, the probe's verdict, and the
+// version it found against the minimum the daemon relies on.
+func tuiDepRow(tool deps.Tool) tuiRow {
+	verdict := tuiText("missing", tuiInk{fg: tuiColErr})
+	version := "install " + tool.Name
+	switch tool.Status {
+	case "ok":
+		verdict = tuiText("ok", tuiInk{fg: tuiColOK})
+		version = fmt.Sprintf("%s (needs %s)", usageDash(tool.Version), tool.MinVersion)
+	case "outdated":
+		verdict = tuiText("outdated", tuiInk{fg: tuiColWarn})
+		version = fmt.Sprintf("%s (needs %s)", usageDash(tool.Version), tool.MinVersion)
+	}
+	return tuiText("  "+tool.Name, tuiInk{fg: tuiColText}).
+		join(tuiText("  ", tuiInk{}), verdict, tuiText("  "+version, tuiInk{fg: tuiColDim}))
+}
+
+// outdatedHarnesses lists installed harnesses with an update available.
+func (st *tuiSettingsState) outdatedHarnesses() []string {
+	var out []string
+	for _, u := range st.updates.Harnesses {
+		if u.UpdateAvailable {
+			out = append(out, string(u.Harness))
+		}
+	}
+	return out
 }
 
 func tuiLeadLabel(l tuiLeadWire) string {
@@ -332,7 +402,7 @@ func init() {
 		},
 		Hints: []tuiHint{
 			{"ctrl+t", "go to"}, {"enter", "toggle"}, {"m", "add model"}, {"R", "refresh models"},
-			{"u", "update harness"}, {"r", "reload"}, {"esc", "threads"},
+			{"u", "update harness"}, {"U", "update all"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
 		},
 		Actions: []tuiAction{
 			{Title: "Settings: toggle auto mode", Run: func(m *tuiModel) {

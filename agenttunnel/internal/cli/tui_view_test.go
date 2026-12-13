@@ -16,6 +16,9 @@ type tuiFakeCaller struct {
 	mu      sync.Mutex
 	replies map[string]string
 	calls   []tuiFakeCall
+	// errs scripts a daemon-side refusal for a method, error injection for
+	// the paths that must read one.
+	errs map[string]error
 }
 
 type tuiFakeCall struct {
@@ -27,8 +30,12 @@ func (f *tuiFakeCaller) Call(_ context.Context, method string, params, out any) 
 	raw, _ := json.Marshal(params)
 	f.mu.Lock()
 	f.calls = append(f.calls, tuiFakeCall{method: method, params: string(raw)})
+	err := f.errs[method]
 	reply, ok := f.replies[method]
 	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return fmt.Errorf("no reply scripted for %s", method)
 	}
@@ -65,6 +72,8 @@ func (f *tuiFakeCaller) sent(method string, fragments ...string) bool {
 func tuiViewReplies() map[string]string {
 	return map[string]string{
 		"settings.get":        `{"workdir":"/w","autoMode":false,"roles":[{"id":"executor","name":"Executor","harness":"claude","model":"m1","enabled":true}],"lead":{"harness":"","model":""},"staleAfterMinutes":10}`,
+		"deps.check":          `[{"name":"gh","installed":true,"version":"2.50.1","minVersion":"2.40.0","status":"ok"}]`,
+		"harness.updates":     `{"checkedAt":"2026-12-12T10:00:00Z","harnesses":[]}`,
 		"harness.list":        `{"all":["claude","codex"],"available":["claude"],"enabled":["claude"],"models":{"claude":["m1"]}}`,
 		"usage.get":           `{"orchestrator":{"inputTokens":100,"outputTokens":50,"costUsd":0.5},"subagents":{"inputTokens":10,"outputTokens":5,"costUsd":0.1},"byAgent":[{"agentId":"agent-1","role":"executor","usage":{"inputTokens":10,"outputTokens":5}}]}`,
 		"usage.limits":        `[{"harness":"claude","available":true,"windows":[{"id":"5h","label":"5-hour","usedPercent":95,"resetsAt":"2026-11-14T20:00:00Z"}]}]`,

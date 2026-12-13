@@ -195,7 +195,7 @@ func TestReviewerPromptsFrameEachFocus(t *testing.T) {
 	view := gitdiff.BranchView{Branch: "pr", Base: "origin/main", Diff: "+x\n", Stat: "a | 1 +"}
 	seen := map[string]bool{}
 	for _, lens := range reviewLenses {
-		p := buildReviewerPrompt(view, lens, "")
+		p := buildReviewerPrompt(one(view), lens, "")
 		if !strings.Contains(p, "## Your focus\n"+lens) || !strings.Contains(p, "## The pull request") || !strings.Contains(p, "Read only.") {
 			t.Fatalf("reviewer prompt for %q:\n%s", lens, p)
 		}
@@ -212,14 +212,14 @@ func TestReviewerPromptsCarryReviewRules(t *testing.T) {
 	view := gitdiff.BranchView{Branch: "pr", Base: "origin/main", Diff: "+x\n", Stat: "a | 1 +"}
 	const rules = "  - Every exported func has a doc comment.\n"
 	for _, lens := range reviewLenses {
-		p := buildReviewerPrompt(view, lens, rules)
+		p := buildReviewerPrompt(one(view), lens, rules)
 		if !strings.Contains(p, "## Review rules") || !strings.Contains(p, "- Every exported func has a doc comment.") {
 			t.Fatalf("reviewer prompt for %q lacks the review rules:\n%s", lens, p)
 		}
 		if !strings.Contains(p, reviewRulesSection(rules)) {
 			t.Fatalf("reviewer prompt does not use reviewRulesSection:\n%s", p)
 		}
-		if strings.Contains(buildReviewerPrompt(view, lens, " \n"), "Review rules") {
+		if strings.Contains(buildReviewerPrompt(one(view), lens, " \n"), "Review rules") {
 			t.Fatalf("blank rules rendered a section for %q", lens)
 		}
 	}
@@ -241,11 +241,11 @@ func TestReviewNotesNameEveryReviewer(t *testing.T) {
 func TestReviewNotesReachOnlyTheIngestionPrompt(t *testing.T) {
 	view := gitdiff.BranchView{Branch: "pr", Base: "origin/main", Diff: "+x\n", Stat: "a | 1 +"}
 	notes := reviewNotes([]reviewerResult{{Name: "reviewer-1", Focus: "one", Notes: "hi"}})
-	ingest := BuildInterviewPrompt(view, true, "", "q", nil, false, "", notes)
+	ingest := BuildInterviewPrompt(one(view), true, "", "q", nil, false, "", notes)
 	if !strings.Contains(ingest, "## Reviewer notes") || strings.Index(ingest, "## Reviewer notes") > strings.Index(ingest, "## Ingestion") {
 		t.Fatalf("ingestion prompt should carry the notes before the ingestion section:\n%s", ingest)
 	}
-	question := BuildInterviewPrompt(view, false, "", "q", nil, false, "", notes)
+	question := BuildInterviewPrompt(one(view), false, "", "q", nil, false, "", notes)
 	if strings.Contains(question, "## Reviewer notes") {
 		t.Fatalf("a question carries reviewer notes:\n%s", question)
 	}

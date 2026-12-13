@@ -11,16 +11,18 @@ import (
 // tabs, letters continue the sequence past the ninth, h/l step and stay, and
 // any other key closes without jumping.
 func TestTUIChooserJumpStepAndClose(t *testing.T) {
-	if order := tuiViewOrder(); len(order) < 11 || order[10] != tuiViewWorktrees {
-		t.Fatalf("the eleventh tab is %q, want worktrees, so 'a' names it", order)
+	order := tuiViewOrder()
+	if len(order) < 11 {
+		t.Fatalf("want at least eleven tabs for '9' and 'a', got %q", order)
 	}
+	nine, eleven, last := order[9], order[10], order[len(order)-1]
 	m := newTuiModel(tuiTestClock())
 
 	// h and l step one tab and keep the chooser open; h from the list wraps
 	// to the last tab.
 	m.openChooser()
 	tuiChooserKey(m, tuiKey{Kind: keyRune, Rune: 'h'})
-	if m.view != tuiViewWorktrees {
+	if m.view != last {
 		t.Fatalf("h should wrap to the last tab; view = %q", m.view)
 	}
 	if m.chooser == nil {
@@ -34,15 +36,15 @@ func TestTUIChooserJumpStepAndClose(t *testing.T) {
 	// A digit jumps and closes; 0 is the thread list.
 	m.openChooser()
 	tuiChooserKey(m, tuiKey{Kind: keyRune, Rune: '9'})
-	if m.view != tuiViewIssues || m.chooser != nil {
-		t.Fatalf("9 should jump to issues and close; view = %q", m.view)
+	if m.view != nine || m.chooser != nil {
+		t.Fatalf("9 should jump to the tenth tab and close; view = %q", m.view)
 	}
 
 	// Past the ninth tab the letters continue the sequence.
 	m.openChooser()
 	tuiChooserKey(m, tuiKey{Kind: keyRune, Rune: 'a'})
-	if m.view != tuiViewWorktrees || m.chooser != nil {
-		t.Fatalf("'a' should jump to worktrees and close; view = %q", m.view)
+	if m.view != eleven || m.chooser != nil {
+		t.Fatalf("'a' should jump to the eleventh tab and close; view = %q", m.view)
 	}
 
 	// Any other key closes without jumping: esc, a letter with no tab behind
@@ -57,7 +59,7 @@ func TestTUIChooserJumpStepAndClose(t *testing.T) {
 		if m.chooser != nil {
 			t.Fatalf("key %v should close the chooser", k)
 		}
-		if m.view != tuiViewWorktrees {
+		if m.view != eleven {
 			t.Fatalf("key %v should not move the view; view = %q", k, m.view)
 		}
 	}
@@ -99,8 +101,10 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 	m.rows = []psRow{{thread: threadListRow{ID: "th_1", Title: "api work"}}}
 	m.openChooser()
 	frame := tuiPlain(render(m, 100, 30))
+	order := tuiViewOrder()
+	nine, eleven := order[9], order[10]
 	for _, want := range []string{
-		"Go to", "0  Threads", "9  Issues", "a  Worktrees", "h / l step",
+		"Go to", "0  Threads", "9  " + tuiTitleOf(nine), "a  " + tuiTitleOf(eleven), "h / l step",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("the chooser is missing %q:\n%s", want, frame)
@@ -108,7 +112,7 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 	}
 
 	// The active tab carries the lit row, the way the bar lights it.
-	m.view = tuiViewIssues
+	m.view = nine
 	frame = tuiPlain(render(m, 100, 30))
 	key := tuiText("9  ", tuiInk{fg: tuiColInk, bg: tuiColSelect, bold: true})
 	if !strings.Contains(frame, tuiPlain(key.render(tuiTheme{}))) {
@@ -120,9 +124,11 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 
 	// A short terminal pairs the rows in two columns, and as the rows run out
 	// it narrows into more — the hint's line given to a destination first,
-	// since the footer carries those keys while the box is open. Down to a
-	// 7-row terminal every destination stays named.
-	for _, height := range []int{12, 10, 9, 8, 7} {
+	// since the footer carries those keys while the box is open. Sixteen tabs
+	// need three columns of six rows at 80 columns (four do not fit the width),
+	// so a 10-row terminal is the shortest that names every destination; below
+	// it the box clips, as its doc comment says.
+	for _, height := range []int{13, 12, 11, 10} {
 		short := tuiPlain(render(m, 80, height))
 		for _, id := range tuiViewOrder() {
 			if !strings.Contains(short, tuiTabTitle(id)) {
@@ -134,12 +140,12 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 		}
 	}
 
-	// The hint stays while it fits — 12 rows hold two columns and the hint —
+	// The hint stays while it fits — 13 rows hold two columns and the hint —
 	// and at 10 rows it is the line that goes instead of a destination: the
 	// keys it names are already in the footer under the box, which spells the
 	// same keys as "esc close".
-	if twelve := tuiPlain(render(m, 80, 12)); !strings.Contains(twelve, "esc closes") {
-		t.Errorf("the 80x12 chooser lost its hint:\n%s", twelve)
+	if thirteen := tuiPlain(render(m, 80, 13)); !strings.Contains(thirteen, "esc closes") {
+		t.Errorf("the 80x13 chooser lost its hint:\n%s", thirteen)
 	}
 	if ten := tuiPlain(render(m, 80, 10)); strings.Contains(ten, "esc closes") {
 		t.Errorf("the 80x10 chooser kept its hint:\n%s", ten)
@@ -281,4 +287,14 @@ func TestTUIChooserPasteClosesOnceAndLandsWhole(t *testing.T) {
 
 	r.keys <- tuiKey{Kind: keyCtrlC}
 	r.waitExit(t)
+}
+
+// tuiTitleOf is the bar's label for a registered tab.
+func tuiTitleOf(id string) string {
+	for _, v := range tuiViewRegistry {
+		if v.ID == id {
+			return v.Title
+		}
+	}
+	return ""
 }

@@ -44,9 +44,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// explicit value; an empty owner reads as the user.
 		return []contracts.EventPayload{
 			contracts.ThreadCreated{
-				Title: title, ProjectID: cmd.ProjectID, General: cmd.General, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom,
-				Worktree: cmd.Worktree,
-				Draft:    cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
+				Title: title, ProjectID: cmd.ProjectID, General: cmd.General, ParentThreadID: cmd.ParentThreadID, PipelineFrom: cmd.PipelineFrom, WorkflowFrom: cmd.WorkflowFrom,
+				Worktree: cmd.Worktree, Checkouts: cmd.Checkouts,
+				Draft: cmd.Draft, Description: cmd.Description, Issue: cmd.Issue,
 				Owner: cmd.Owner.Normalized(),
 			},
 			contracts.PeerMailboxSet{Enabled: true},
@@ -116,6 +116,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 	case contracts.CmdWorktreeDetach:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
+		}
+		// With a worktree named, the extra checkout at that path is dropped.
+		if cmd.Worktree != nil {
+			for _, c := range s.Checkouts {
+				if c.Worktree.Path == cmd.Worktree.Path {
+					return []contracts.EventPayload{contracts.CheckoutDetached{Path: c.Worktree.Path}}, nil
+				}
+			}
+			return nil, fmt.Errorf("%w: thread owns no checkout at %s", ErrInvalidCommand, cmd.Worktree.Path)
 		}
 		if s.Worktree == nil || s.Worktree.Inherited {
 			return nil, fmt.Errorf("%w: thread owns no worktree to detach", ErrInvalidCommand)
@@ -282,6 +291,17 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: thread is not controlled", ErrInvalidCommand)
 		}
 		return []contracts.EventPayload{contracts.ThreadControlled{Controller: cmd.Controller}}, nil
+
+	case contracts.CmdWorkflowRunSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if strings.TrimSpace(cmd.WorkflowRun) == "" {
+			return nil, fmt.Errorf("%w: workflow run id is required", ErrInvalidCommand)
+		}
+		// The decider is pure and sees one thread: whether the run exists is
+		// the workflow runner's to know, since it is the only caller.
+		return []contracts.EventPayload{contracts.WorkflowRunSet{RunID: cmd.WorkflowRun}}, nil
 
 	case contracts.CmdModelSet:
 		if !s.Exists {
@@ -524,12 +544,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		// Omitted fields keep what the thread already has: a setInterview that
 		// only flips reviewer count must not forget the request it reviews.
-		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Batch: s.ReviewBatch, Agents: s.ReviewAgents}
+		set := contracts.InterviewSet{Enabled: true, URL: s.ReviewURL, Checkouts: s.Checkouts, Agents: s.ReviewAgents}
 		if cmd.ReviewURL != "" {
 			set.URL = cmd.ReviewURL
 		}
-		if cmd.ReviewBatch != "" {
-			set.Batch = cmd.ReviewBatch
+		if cmd.Checkouts != nil {
+			if len(cmd.Checkouts) > contracts.MaxReviewBatch-1 {
+				return nil, fmt.Errorf("%w: a review takes 1 to %d requests", ErrInvalidCommand, contracts.MaxReviewBatch)
+			}
+			set.Checkouts = cmd.Checkouts
 		}
 		if cmd.ReviewAgents != nil {
 			if *cmd.ReviewAgents < 0 || *cmd.ReviewAgents > contracts.MaxReviewAgents {
@@ -934,6 +957,25 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: a review links at most %d fixes", ErrInvalidCommand, maxReviewFixes)
 		}
 		return []contracts.EventPayload{*fix}, nil
+
+	case contracts.CmdReviewPublish:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		p := cmd.ReviewPublished
+		if p == nil || strings.TrimSpace(p.Key) == "" || p.URL == "" {
+			return nil, fmt.Errorf("%w: a published finding needs a key and a url", ErrInvalidCommand)
+		}
+		if !s.Interview {
+			return nil, fmt.Errorf("%w: only a review publishes findings", ErrInvalidCommand)
+		}
+		if s.PublishedURL(p.Key) != "" {
+			return nil, fmt.Errorf("%w: this finding is already published", ErrInvalidCommand)
+		}
+		if len(s.ReviewPublished) >= contracts.MaxReviewPublished {
+			return nil, fmt.Errorf("%w: a review publishes at most %d findings", ErrInvalidCommand, contracts.MaxReviewPublished)
+		}
+		return []contracts.EventPayload{*p}, nil
 
 	case contracts.CmdQuestionAsk:
 		if !s.Exists {

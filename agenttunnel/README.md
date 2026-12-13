@@ -282,6 +282,28 @@ vllm serve LiquidAI/d1-3B
 llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192 --port 8080
 ```
 
+Serve in Settings → Autopilot runs the same 2B model from the daemon: it starts
+`llama-server` on `127.0.0.1:8080` with `LiquidAI/d1-2B-GGUF:Q4_K_M` and stops
+only that process. It needs llama.cpp on PATH (on macOS, `brew install llama.cpp`).
+The model downloads on the first start, so the status reads "starting" until it
+is ready.
+
+To run the model in Docker instead, use llama.cpp's server image. Keep Serve off,
+because the daemon only starts a local `llama-server` process and cannot start a
+container. The endpoint stays at the default, `http://127.0.0.1:8080`:
+
+```bash
+docker run -d --name agenttunnel-decision --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v llama-cache:/root/.cache/huggingface \
+  ghcr.io/ggml-org/llama.cpp:server -hf LiquidAI/d1-2B-GGUF:Q4_K_M -b 8192 -ub 8192
+```
+
+The `-p` mapping keeps the port on loopback, even though the image listens on
+0.0.0.0 inside the container. The first start downloads about 1.3 GB into the
+volume; later starts are ready in a few seconds. It runs on CPU only, with no
+Metal GPU, so it is slower than a native install. Measured on Docker Desktop
+(Apple silicon): about 1.4 GiB of RAM with one decision request.
+
 d1 is under Liquid's LFM Open License, which does not cover commercial use by
 companies with $10M or more in annual revenue.
 
@@ -337,8 +359,10 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   comments as a turn), plus review mode (`review.open` fetches a pull or merge
   request link into a worktree, `review.branch` diffs the branch against its
   base, `review.fix` hands an issue to a subthread or a new thread cut from the
-  reviewed branch). `review.openMany` opens up to 8 requests as one review
-  thread each, linked by `reviewBatch`; `thread.setInterview` takes `agents`
+  reviewed branch), and `review.publish` posts one finding as a comment on the
+  request, inline when the forge accepts the line. `review.openMany` opens up to 8 requests on one review
+  thread, which reads them together: the first is its worktree, the rest its
+  `checkouts`, and `review.branch` takes an `index` to diff each. `thread.setInterview` takes `agents`
   (1–4) for reviewers that read the change in parallel before the solo reviewer
   merges their notes. **Questions**: `question.answer`, `question.dismiss`.
 - **Pipeline**: `pipeline.advance`, `pipeline.return`, `plan.save`.
@@ -406,6 +430,7 @@ live here.
 
 ## Next
 
-- A SQLite-backed event store in place of the JSONL log, for larger histories and
-  indexed queries.
+- A SQLite-backed event store in place of the JSONL log, for indexed queries
+  across threads — fold-point snapshots already keep a large thread's replay
+  bounded by one fold window.
 - A checkpoints and rewind UI (the RPCs and storage exist; no client uses them yet).
