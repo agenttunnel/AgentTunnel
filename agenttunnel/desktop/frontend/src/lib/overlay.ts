@@ -54,6 +54,7 @@ export type OverlaySection = { key: string; title?: string; items: OverlayItem[]
 export const OVERLAY_LIMIT = 40;
 
 const URGENCY: Record<ThreadStatus, number> = {
+  deciding: 0,
   asking: 0,
   unseen: 1,
   running: 2,
@@ -333,13 +334,14 @@ export function overlayProgress(
 }
 
 /** The status counts the head shows, so the user sees what wants them before
- * reading a single row. */
+ * reading a single row. deciding folds into the asking count: both mean
+ * "needs you", so the head shows one number for it. */
 export function overlayCounts(items: { status: ThreadStatus }[]): { asking: number; running: number; unseen: number } {
   let asking = 0;
   let running = 0;
   let unseen = 0;
   for (const i of items) {
-    if (i.status === "asking") asking++;
+    if (i.status === "asking" || i.status === "deciding") asking++;
     else if (i.status === "running") running++;
     else if (i.status === "unseen") unseen++;
   }

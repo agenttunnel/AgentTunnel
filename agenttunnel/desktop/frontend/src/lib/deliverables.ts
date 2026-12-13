@@ -1,5 +1,5 @@
 /** One markdown file a thread wrote into its checkout (deliverable.list). Path is
- * relative to the checkout root, so markdown.read opens it on the same thread. */
+ * relative to the checkout root, so deliverable.read opens it on the same thread. */
 export type Deliverable = {
   projectId: string;
   threadId: string;
@@ -28,4 +28,9 @@ export function groupDeliverables(items: Deliverable[]): DeliverableGroup[] {
     group.files.push(item);
   }
   return [...byThread.values()];
+}
+
+/** isHtmlDeliverable is true for a deliverable that is an HTML document, shown in a sandboxed frame. */
+export function isHtmlDeliverable(name: string): boolean {
+  return /\.html$/i.test(name);
 }

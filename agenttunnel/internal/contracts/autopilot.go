@@ -28,7 +28,10 @@ type AutopilotModel struct {
 // of a server that answers POST /v1/systemone, and DecisionModel the model name
 // sent to it.
 type AutopilotConfig struct {
-	Mode          AutopilotMode    `json:"mode"`
+	Mode AutopilotMode `json:"mode"`
+	// Serve asks the daemon to run the decision model itself, as a llama-server
+	// child on the endpoint's loopback port.
+	Serve         bool             `json:"serve"`
 	Endpoint      string           `json:"endpoint"`
 	DecisionModel string           `json:"decisionModel"`
 	Rules         string           `json:"rules"`

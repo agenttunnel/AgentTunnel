@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "../lib/appTypes";
 import { MODE_LABEL } from "../lib/modeStyle";
 import { modeOf, nextStages, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
 import type { Rpc } from "../lib/rpc";

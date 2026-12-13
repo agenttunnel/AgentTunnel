@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ThreadSummary } from "../App";
+import type { ThreadSummary } from "../lib/appTypes";
 
 /**
  * The way back from a fix to the review that asked for it: a strip above a

@@ -10,34 +10,6 @@
 .titlebar .brand {
   flex: none;
 }
-/* Undo and redo sit by the brand, as an editor's history arrows do. */
-.history-nav {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-.history-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: var(--r-sm);
-  color: var(--muted);
-}
-.history-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-  border: 0;
-}
-.history-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
 .crumbs {
   flex: 1;
   min-width: 0;
@@ -118,7 +90,8 @@
   border-color: var(--ok-line);
   background: var(--ok-soft);
 }
-.status-chip.asking {
+.status-chip.asking,
+.status-chip.deciding {
   color: var(--warn);
   border-color: var(--warn-line);
   background: var(--warn-soft);
@@ -680,7 +653,9 @@
   resize: vertical;
   font-family: inherit;
 }
-.wizard-reviewers {
+/* The reviewer count and the workflow pick: one labelled row each, with its hint beneath. */
+.wizard-reviewers,
+.wizard-workflow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -689,7 +664,8 @@
   font-size: var(--fs-sm);
   color: var(--muted);
 }
-.wizard-reviewers .hint {
+.wizard-reviewers .hint,
+.wizard-workflow .hint {
   flex-basis: 100%;
   margin: 0;
 }

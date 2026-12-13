@@ -34,10 +34,11 @@ const AuthorScheduler = "scheduler"
 // armed thread whose dependencies are all done, and that turn starts as soon
 // as the daemon is back.
 
-// StartScheduler subscribes the trigger loop engine-wide and runs the boot
-// recovery scan. The subscription is live before it returns, so no event can
+// StartScheduler subscribes the trigger loop engine-wide, runs the boot
+// recovery scan, and starts the wall-clock loop that fires workflow
+// schedules. The subscription is live before it returns, so no event can
 // sneak past it; the daemon assembly calls this before its server exists. The
-// returned stop function ends the loop and joins it.
+// returned stop function ends both loops and joins them.
 func (d *Dispatcher) StartScheduler(ctx context.Context) func() {
 	events, unsub := d.engine.SubscribeAll()
 	loopCtx, cancel := context.WithCancel(ctx)
@@ -53,13 +54,29 @@ func (d *Dispatcher) StartScheduler(ctx context.Context) func() {
 			}
 		}
 	}()
+	// Workflow schedules fire from the same lifecycle: one scheduler, one
+	// stop. The loop polls on the statusTick seam, so tests drive it with a
+	// hand-fired tick and no sleeps. When there is no workflow store there is
+	// nothing to fire; the channel is closed so the join below is trivial.
+	wfDone := make(chan struct{})
+	if d.workflows != nil {
+		go func() {
+			defer close(wfDone)
+			d.wfScheduleLoop(loopCtx)
+		}()
+	} else {
+		close(wfDone)
+	}
 	// Schedules whose dependencies finished while the daemon was down fire
-	// now, through the same path a live event would take.
+	// now, through the same path a live event would take. Workflow schedules
+	// the same way: entries that came due while the daemon was down fire on
+	// the loop's first tick, once.
 	d.recoverSchedules(loopCtx)
 	return func() {
 		cancel()
 		unsub()
 		<-done
+		<-wfDone
 	}
 }
 

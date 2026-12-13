@@ -198,6 +198,22 @@
 .design-doc {
   max-width: var(--content-max);
 }
+/* The whole document in the editor: it fills room and grows, not scrolls away. */
+.dg-doc-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 60vh;
+}
+.dg-doc-edit .code-editor {
+  flex: 1;
+  min-height: 0;
+}
+.dg-doc-edit footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
 /* Cards reflow from one column on a narrow pane to as many as fit; auto-fit stretches a short row to the full width. */
 .design-board {
   display: grid;

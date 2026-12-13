@@ -46,7 +46,11 @@ func ReviewRequest(comments []contracts.ReviewCommentAdded) string {
 			removed = " (removed lines)"
 		}
 		body := strings.ReplaceAll(strings.TrimSpace(c.Body), "\n", "\n  ")
-		fmt.Fprintf(&b, "- %s:%s%s: %s\n", c.File, loc, removed, body)
+		pr := ""
+		if c.PR > 0 {
+			pr = fmt.Sprintf("PR #%d ", c.PR)
+		}
+		fmt.Fprintf(&b, "- %s%s:%s%s: %s\n", pr, c.File, loc, removed, body)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

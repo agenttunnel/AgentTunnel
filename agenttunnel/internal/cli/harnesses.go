@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+
+	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
 func init() {
@@ -13,6 +15,7 @@ func init() {
 		Summary: "Inspect the provider runtimes this daemon can use",
 		Subcommands: []Command{
 			{Name: "ls", Summary: "List harnesses with availability and enabled state", Usage: "agenttunnel harness ls", Run: runHarnessLs},
+			{Name: "updates", Summary: "Report each installed harness's version state", Usage: "agenttunnel harness updates [--refresh] [--json]", Run: runHarnessUpdates},
 		},
 	})
 }
@@ -27,6 +30,60 @@ func runHarnessLs(ctx context.Context, env *Env, args []string) error {
 	}
 	defer c.Close()
 	return renderHarnesses(ctx, env, c)
+}
+
+// runHarnessUpdates reports each installed harness's version state, from the
+// provider cache unless --refresh asks for a live read.
+func runHarnessUpdates(ctx context.Context, env *Env, args []string) error {
+	refresh := false
+	for _, arg := range args {
+		switch arg {
+		case "--refresh":
+			refresh = true
+		case "--json":
+		default:
+			return usageError("unknown argument %q (usage: agenttunnel harness updates [--refresh] [--json])", arg)
+		}
+	}
+	c, err := connectReadOnly(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return renderHarnessUpdates(ctx, env, c, refresh)
+}
+
+// renderHarnessUpdates prints the update report every installed harness
+// answers with.
+func renderHarnessUpdates(ctx context.Context, env *Env, c cliCaller, refresh bool) error {
+	var report providers.UpdateReport
+	if err := c.Call(ctx, "harness.updates", map[string]bool{"refresh": refresh}, &report); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(report)
+	}
+	if len(report.Harnesses) == 0 {
+		fmt.Fprintln(env.Out, "no installed harnesses reported")
+		return nil
+	}
+	rows := make([][]string, 0, len(report.Harnesses))
+	for _, h := range report.Harnesses {
+		state := "up to date"
+		switch {
+		case h.UpdateAvailable:
+			state = "update available"
+		case !h.Updatable:
+			if h.Reason != "" {
+				state = h.Reason
+			} else {
+				state = "not updatable"
+			}
+		}
+		rows = append(rows, []string{string(h.Harness), usageDash(h.Installed), usageDash(h.Latest), state})
+	}
+	renderDockerTable(env.Out, []string{"HARNESS", "INSTALLED", "LATEST", "STATE"}, rows)
+	return nil
 }
 
 func renderHarnesses(ctx context.Context, env *Env, c cliCaller) error {
