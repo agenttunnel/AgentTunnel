@@ -331,8 +331,8 @@ func init() {
 			return tuiSettingsOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"enter", "toggle"}, {"m", "add model"}, {"R", "refresh models"},
-			{"u", "update harness"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"ctrl+t", "go to"}, {"enter", "toggle"}, {"m", "add model"}, {"R", "refresh models"},
+			{"u", "update harness"}, {"r", "reload"}, {"esc", "threads"},
 		},
 		Actions: []tuiAction{
 			{Title: "Settings: toggle auto mode", Run: func(m *tuiModel) {

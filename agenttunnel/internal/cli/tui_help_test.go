@@ -465,10 +465,17 @@ func TestTUIKeyRoutingHelpDialogAndQuit(t *testing.T) {
 // the list group. The thread's ctrl+b row stays as the sidebar toggle.
 func TestTUIKeyTableListRowsArePresent(t *testing.T) {
 	for _, want := range []tuiKeyBinding{
-		{tuiCtxList, "tab / shift+tab / ←/→", "next / previous view"},
+		{tuiCtxList, "tab / shift+tab / ←/→ / h / l", "next / previous view"},
+		{tuiCtxList, "0-9", "jump to the first ten tabs"},
 		{tuiCtxList, "s", "new solo thread"},
 		{tuiCtxList, "ctrl+b", "show or hide preview (90+ columns; sidebar on a thread)"},
 		{tuiCtxThread, "ctrl+b", "show or hide sidebar"},
+		{tuiCtxThread, "tab / shift+tab", "next / previous tab"},
+		{tuiCtxThread, "←/→ (empty prompt)", "next / previous tab"},
+		{tuiCtxThread, "ctrl+t", "tab chooser: jump without closing the thread"},
+		{tuiCtxTabs, "0-9", "jump to the first ten tabs"},
+		{tuiCtxTabs, "ctrl+t", "tab chooser: every tab with its key"},
+		{tuiCtxTabs, "tab / shift+tab / h / l", "next / previous tab (files keeps h/l for its tree)"},
 	} {
 		found := false
 		for _, b := range tuiKeyTable {
@@ -484,8 +491,10 @@ func TestTUIKeyTableListRowsArePresent(t *testing.T) {
 }
 
 // The list footer keeps ? keys, ctrl+k commands and q quit at 80 columns, where
-// the optional hints drop out first. At 120 columns the full set returns,
-// including the ctrl+b preview.
+// the optional hints drop out first (the chooser hint among the last to go).
+// At 120 columns the full set returns, including the ctrl+b preview; the
+// footer names the tab chooser where it once named the arrows, which still
+// step and stay in the help table.
 func TestTUIListFooterKeepsImportantHintsAt80Columns(t *testing.T) {
 	m := newTuiModel(tuiTestClock())
 	m.rows = []psRow{{thread: threadListRow{ID: "th_1", Title: "api work"}}}
@@ -494,13 +503,15 @@ func TestTUIListFooterKeepsImportantHintsAt80Columns(t *testing.T) {
 		return tuiPlain(frame[len(frame)-1])
 	}
 	narrow := footer(80)
-	for _, want := range []string{"? keys", "ctrl+k commands", "q quit"} {
+	// The chooser hint stays beside the pinned trio: ↑/↓ drops before it,
+	// because the chord is how a new user finds the tabs at all.
+	for _, want := range []string{"ctrl+t go to", "? keys", "ctrl+k commands", "q quit"} {
 		if !strings.Contains(narrow, want) {
 			t.Fatalf("80-column list footer lost %q:\n%s", want, narrow)
 		}
 	}
 	wide := footer(120)
-	for _, want := range []string{"ctrl+b preview", "←/→ tabs", "/ filter", "? keys", "ctrl+k commands", "q quit"} {
+	for _, want := range []string{"ctrl+b preview", "ctrl+t go to", "/ filter", "? keys", "ctrl+k commands", "q quit"} {
 		if !strings.Contains(wide, want) {
 			t.Fatalf("120-column list footer lost %q:\n%s", want, wide)
 		}

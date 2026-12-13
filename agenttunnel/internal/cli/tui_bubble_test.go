@@ -50,6 +50,7 @@ func TestTUIBubbleKeyMapping(t *testing.T) {
 		{"ctrl+u kills the line", press('u', tea.ModCtrl, ""), []tuiKey{{Kind: keyKillLine}}},
 		{"shift+tab", press(tea.KeyTab, tea.ModShift, ""), []tuiKey{{Kind: keyShiftTab}}},
 		{"ctrl+b toggles the sidebar", press('b', tea.ModCtrl, ""), []tuiKey{{Kind: keyCtrlB}}},
+		{"ctrl+t opens the tab chooser", press('t', tea.ModCtrl, ""), []tuiKey{{Kind: keyCtrlT}}},
 		{"unmapped", press('y', tea.ModCtrl, ""), nil},
 	}
 	for _, tt := range tests {

@@ -385,6 +385,22 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 		if tuiSearchKey(m, k) {
 			return false, nil
 		}
+		if m.chooser != nil {
+			tuiChooserKey(m, k)
+			if k.Kind != keyPaste {
+				return false, nil
+			}
+			// A paste closes the chooser and keeps going, so it lands whole
+			// on the surface under the box — its composer takes the text in
+			// one piece — instead of the first digit jumping a tab.
+		}
+		// ctrl+t opens the tab chooser wherever the user is, even over the
+		// composer of an open thread and over a view's own text editor, where
+		// runes are text and bare digits and letters cannot reach the tabs.
+		if k.Kind == keyCtrlT {
+			m.openChooser()
+			return false, nil
+		}
 		if v, ok := m.activeView(); ok && v.Key != nil && v.Key(m, tuiWheelAsArrow(k)) {
 			return false, nil
 		}
@@ -410,6 +426,20 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				m.cycleView(-1)
 			case k.Kind == keyRight:
 				m.cycleView(1)
+			case k.Kind == keyRune && k.Rune == 'h':
+				m.cycleView(-1)
+			// Pull lived on 'l' until the stepping keys took the letter:
+			// the first bare l off the PR tab says where it went, once.
+			case k.Kind == keyRune && k.Rune == 'l' && m.view == tuiViewPR:
+				m.cycleView(1)
+				if !m.prPullNoted {
+					m.prPullNoted = true
+					m.flash = "pull moved to L"
+				}
+			case k.Kind == keyRune && k.Rune == 'l':
+				m.cycleView(1)
+			case m.viewJump(k):
+				// a digit names a tab; viewJump already switched
 			case k.Kind == keyEsc:
 				m.switchView(tuiThreadsViewID)
 			case k.Kind == keyRune && k.Rune == 'q':
@@ -437,6 +467,12 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 			m.cycleView(1)
 		case k.Kind == keyShiftTab || k.Kind == keyLeft:
 			m.cycleView(-1)
+		case k.Kind == keyRune && k.Rune == 'h':
+			m.cycleView(-1)
+		case k.Kind == keyRune && k.Rune == 'l':
+			m.cycleView(1)
+		case m.viewJump(k):
+			// a digit names a tab; viewJump already switched
 		case k.Kind == keyUp || k.Kind == keyWheelUp || (k.Kind == keyRune && k.Rune == 'k'):
 			m.moveCursor(-1)
 		case k.Kind == keyDown || k.Kind == keyWheelDown || (k.Kind == keyRune && k.Rune == 'j'):
@@ -545,9 +581,11 @@ func tuiSession(ctx context.Context, c *Client, m *tuiModel, ref string, keys <-
 				continue
 			}
 			// The composer takes a paste whole, line breaks and all; every
-			// other field types it as one line.
+			// other field types it as one line. The open chooser counts as
+			// the composer here: the paste closes it and keeps going whole,
+			// never split into runes — digits among them — that hop tabs.
 			pressed := []tuiKey{k}
-			if k.Kind == keyPaste && !m.composing() {
+			if k.Kind == keyPaste && !m.composing() && m.chooser == nil {
 				pressed = tuiPasteKeys(k.Text)
 			}
 			for _, k := range pressed {
@@ -762,9 +800,9 @@ func tuiWheelAsArrow(k tuiKey) tuiKey {
 }
 
 // composing reports whether keys reach the open thread's composer: no dialog,
-// palette, pane, or other tab is in front of it.
+// palette, chooser, pane, or other tab is in front of it.
 func (m *tuiModel) composing() bool {
-	return m.dialog == nil && m.palette == nil && m.pane == nil &&
+	return m.dialog == nil && m.palette == nil && m.chooser == nil && m.pane == nil &&
 		m.view == tuiThreadsViewID && m.screen == tuiScreenThread
 }
 

@@ -316,6 +316,34 @@ func TestTUIViewPRMergeNeedsASecondPress(t *testing.T) {
 	}
 }
 
+// TestTUIViewPRPullMovedToShiftL pins pull on shift+L, beside merge's M: bare
+// l must stay free as the next-tab step, and the shift makes the pull a
+// deliberate press rather than a chordless accident.
+func TestTUIViewPRPullMovedToShiftL(t *testing.T) {
+	m := tuiViewModel()
+	c := &tuiFakeCaller{replies: tuiViewReplies()}
+	m.view = tuiViewPR
+	v := tuiViewOf(t, tuiViewPR)
+	v.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	st := tuiPROf(m)
+
+	// Bare l is no longer the view's key: it falls through, so stepping can
+	// take it, and nothing fires a pull.
+	if v.Key(m, tuiKey{Kind: keyRune, Rune: 'l'}) {
+		t.Fatal("bare l is still a PR key; it must stay free to step tabs")
+	}
+	if c.sent("pr.pull") {
+		t.Fatal("bare l pulled")
+	}
+
+	tuiKeys(t, m, tuiViewPR, tuiKey{Kind: keyRune, Rune: 'L'})
+	tuiWaitIdle(t, &st.tuiBase)
+	if !c.sent("pr.pull", `"threadId":"t1"`) {
+		t.Fatalf("shift+L did not pull; calls: %+v", c.calls)
+	}
+}
+
 func TestTUIViewMasterSendsIntoTheDurableConversation(t *testing.T) {
 	m := tuiViewModel()
 	c := &tuiFakeCaller{replies: tuiViewReplies()}
@@ -355,6 +383,29 @@ func TestTUIViewMasterEscLeavesTheChat(t *testing.T) {
 	}
 }
 
+// Digits and the stepping letters are message text in the master chat, never
+// tab commands: the view consumes them, which is why the tabs over a chat are
+// reached by the chooser chord — ctrl+t runs before the view sees any key.
+func TestTUIViewMasterChatTypesRunesNotCommands(t *testing.T) {
+	m := tuiViewModel()
+	c := &tuiFakeCaller{replies: tuiViewReplies()}
+	m.view = tuiViewMaster
+	v := tuiViewOf(t, tuiViewMaster)
+	v.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	tuiKeys(t, m, tuiViewMaster, tuiEnter) // open the conversation
+	tuiDrainJobs(t, m, c)
+
+	for _, r := range []rune{'3', 'h', 'l'} {
+		if !v.Key(m, tuiKey{Kind: keyRune, Rune: r}) {
+			t.Fatalf("rune %q fell through the master chat; it would have stepped tabs", r)
+		}
+	}
+	if got := tuiMasterOf(m).ed.value(); got != "3hl" {
+		t.Fatalf("the chat editor holds %q, want the typed runes", got)
+	}
+}
+
 func TestTUIViewFilesExpandPreviewAndSearch(t *testing.T) {
 	m := tuiViewModel()
 	c := &tuiFakeCaller{replies: tuiViewReplies()}
@@ -372,6 +423,16 @@ func TestTUIViewFilesExpandPreviewAndSearch(t *testing.T) {
 	if !c.sent("files.read", `"path":"src/a.go"`) || st.preview == nil {
 		t.Fatalf("enter on a file did not open its preview; calls: %+v", c.calls)
 	}
+	// l closes the preview, the way h does: consumed, so the global layer
+	// never takes it as a step to the next tab.
+	if !tuiViewOf(t, tuiViewFiles).Key(m, tuiKey{Kind: keyRune, Rune: 'l'}) {
+		t.Fatal("l in a preview should be consumed, not fall through to tab stepping")
+	}
+	if st.preview != nil {
+		t.Fatal("l should close the preview, the way h does")
+	}
+	tuiKeys(t, m, tuiViewFiles, tuiEnter) // reopen the preview
+	tuiDrainJobs(t, m, c)
 	if !tuiViewOf(t, tuiViewFiles).Key(m, tuiKey{Kind: keyEsc}) || st.preview != nil {
 		t.Fatal("esc should close the preview and stay on the files tab")
 	}

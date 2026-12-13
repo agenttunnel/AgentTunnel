@@ -35,6 +35,10 @@ const (
 	keyCtrlR
 	// keyCtrlO expands or collapses the most recent long tool card (ctrl+o).
 	keyCtrlO
+	// keyCtrlT opens the tab chooser (ctrl+t), which-key style: every tab
+	// with the key that jumps to it. It is the one tab access that also works
+	// over a thread's composer, where runes are text.
+	keyCtrlT
 	// keyEditor hands the prompt to $EDITOR (ctrl+g), for text too long to
 	// write on a few rows.
 	keyEditor
