@@ -1,0 +1,213 @@
+/* The Home wordmark. Looping animations touch transform and opacity only, so
+ * the compositor runs them without repainting. */
+.home-art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  container-type: inline-size;
+}
+.home-art h1 {
+  width: 100%;
+  margin: 0;
+}
+.home-art button.art-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 160px;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.art-stage > * {
+  grid-area: 1 / 1;
+}
+.art-word {
+  font: 800 clamp(28px, 11cqi, 84px) / 1.2 var(--sans);
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+.art-stage svg {
+  width: min(100%, 640px);
+  overflow: visible;
+}
+
+/* Tunnel: outlines of the word fly out from the far end. */
+.art-echo {
+  color: transparent;
+  -webkit-text-stroke: 1px var(--accent);
+  opacity: 0;
+  animation: art-echo 8s cubic-bezier(0.5, 0, 0.9, 0.6) infinite;
+  animation-delay: calc(var(--i) * -2s);
+}
+@keyframes art-echo {
+  0% { transform: scale(0.15); opacity: 0; }
+  35% { opacity: 0.6; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+/* Signal: a pulse travels through the letters. */
+.art-letter {
+  position: relative;
+  display: inline-block;
+}
+.art-signal .art-letter {
+  animation: art-hop 4s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.11s);
+}
+.art-signal .art-letter::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  color: var(--accent);
+  text-shadow: 0 0 18px var(--accent);
+  opacity: 0;
+  animation: art-glow 4s ease-in-out infinite;
+  animation-delay: inherit;
+}
+@keyframes art-hop {
+  0%, 24%, 100% { transform: none; }
+  12% { transform: translateY(-9px); }
+}
+@keyframes art-glow {
+  0%, 30%, 100% { opacity: 0; }
+  12% { opacity: 1; }
+}
+
+/* Trace: the outline draws itself once, then fills. */
+.art-trace text {
+  font: 800 92px var(--sans);
+  fill: var(--text);
+  stroke: var(--accent);
+  stroke-width: 1.4px;
+  stroke-dasharray: 520;
+  animation: art-draw 3s ease-in-out both;
+}
+@keyframes art-draw {
+  0% { stroke-dashoffset: 520; fill-opacity: 0; }
+  65% { fill-opacity: 0; }
+  100% { stroke-dashoffset: 0; fill-opacity: 1; }
+}
+
+/* Pixel: block letters drop into place once, column by column. */
+.art-pixel rect {
+  fill: color-mix(in srgb, var(--accent), var(--agent) calc(var(--i) * 1.55%));
+  animation: art-drop 0.5s cubic-bezier(0.2, 0.8, 0.3, 1.3) backwards;
+  animation-delay: calc(var(--i) * 18ms);
+}
+@keyframes art-drop {
+  from { opacity: 0; transform: translateY(-5px); }
+}
+
+/* Glitch: two tinted copies jump out of register, then rest. */
+.art-glitch .art-layer {
+  color: var(--accent);
+  opacity: 0;
+  animation: art-glitch 3.5s steps(1) infinite;
+}
+.art-glitch .art-layer:nth-child(2) {
+  color: var(--agent);
+  animation-direction: reverse;
+}
+.art-glitch .art-front {
+  position: relative;
+}
+@keyframes art-glitch {
+  0%, 16%, 100% { transform: none; opacity: 0; }
+  4% { transform: translate(-7px, 2px); opacity: 0.8; }
+  8% { transform: translate(5px, -3px); opacity: 0.8; }
+  12% { transform: translate(-3px, 0) skewX(12deg); opacity: 0.8; }
+}
+
+/* Split-flap: letters flip over like a departure board. */
+.art-flip .art-letter {
+  margin: 0 1px;
+  padding: 0 0.04em;
+  background: var(--surface-2);
+  border-radius: 6px;
+  animation: art-flip 0.5s ease-out backwards;
+  animation-delay: calc(var(--i) * 0.12s);
+}
+@keyframes art-flip {
+  from { transform: perspective(300px) rotateX(-100deg); opacity: 0; }
+}
+
+/* Gather: scattered letters pull together. */
+.art-gather .art-letter {
+  animation: art-gather 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i) * 40ms);
+}
+@keyframes art-gather {
+  from { transform: translate(var(--dx), var(--dy)) rotate(var(--dx)); opacity: 0; }
+}
+
+/* Neon: a sign flickering on. */
+.art-neon .art-letter {
+  color: var(--accent-2);
+  text-shadow: 0 0 6px var(--accent), 0 0 24px var(--accent);
+  animation: art-neon 1.6s linear backwards;
+  animation-delay: calc(var(--i) * 70ms);
+}
+.art-neon .art-letter:nth-child(n + 6) {
+  color: var(--agent);
+  text-shadow: 0 0 6px var(--agent), 0 0 24px var(--agent);
+}
+@keyframes art-neon {
+  0%, 20%, 30%, 55% { opacity: 0.1; }
+  25%, 50%, 65% { opacity: 1; }
+  60% { opacity: 0.3; }
+}
+
+/* Terminal: the word is typed out at a prompt. */
+.art-typed {
+  display: flex;
+  align-items: center;
+}
+.art-typed .art-word {
+  font-family: var(--mono);
+  font-size: clamp(24px, 9cqi, 68px);
+}
+.art-type .art-letter {
+  animation: art-appear 1ms backwards;
+  animation-delay: calc(var(--i) * 0.11s);
+}
+.art-cursor {
+  width: 0.55ch;
+  height: clamp(28px, 9cqi, 68px);
+  margin-left: 4px;
+  background: var(--accent);
+  animation: art-blink 1s steps(1) infinite;
+}
+@keyframes art-appear {
+  from { opacity: 0; }
+}
+@keyframes art-blink {
+  50% { opacity: 0; }
+}
+
+/* Extrude: layers behind the word sway, giving it depth. */
+.art-extrude .art-layer {
+  color: var(--accent);
+  opacity: calc(0.6 - var(--i) * 0.1);
+  animation: art-sway 6s ease-in-out infinite alternate;
+}
+.art-extrude .art-front {
+  position: relative;
+}
+@keyframes art-sway {
+  from { transform: translate(calc(var(--i) * -4px), calc(var(--i) * 3px)); }
+  to { transform: translate(calc(var(--i) * 4px), calc(var(--i) * 3px)); }
+}
+
+.home-art[data-paused] .art-stage *,
+.home-art[data-paused] .art-stage *::after {
+  animation-play-state: paused;
+}
+.first-run .home-art {
+  width: min(100%, 640px);
+}
