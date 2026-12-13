@@ -19,6 +19,21 @@ type EventStore interface {
 	Threads(ctx context.Context) ([]contracts.ThreadID, error)
 }
 
+// SnapshotStore is an optional EventStore extension: a store that keeps
+// fold-point snapshots of the projector's read model and can restore a thread
+// from a snapshot plus the events appended after it. The event log stays the
+// source of truth — snapshots are derived, disposable state, and every method
+// must fall back to a plain replay when no usable snapshot exists.
+type SnapshotStore interface {
+	// Restore builds a thread's read model from a snapshot plus its tail,
+	// replaying the whole log when there is no snapshot to fold from. A thread
+	// with no log at all yields a fresh empty state.
+	Restore(ctx context.Context, threadID contracts.ThreadID) (*ThreadState, error)
+	// SaveSnapshot persists state as the thread's fold point at afterSeq,
+	// atomically: a torn write leaves the previous snapshot intact.
+	SaveSnapshot(ctx context.Context, threadID contracts.ThreadID, state *ThreadState, afterSeq int64) error
+}
+
 // MemoryStore is an in-process EventStore. It is the reference implementation;
 // a SQLite-backed store is a drop-in for durability.
 type MemoryStore struct {

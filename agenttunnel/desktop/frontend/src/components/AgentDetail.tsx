@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ToolCard } from "./ToolCard";
+import { ToolRow } from "./ToolRow";
 import { PathText } from "./PathText";
 import { AgentElapsed, PhaseBadge, PhaseGlyph } from "./AgentStatus";
 import type { DetailTab } from "./AgentTree";
 import { agentStopped, foldToolLines } from "../lib/toolCalls";
+import { groupToolSteps } from "../lib/toolSteps";
 import { agentLogStore } from "../lib/liveLog";
 import { actionText } from "../lib/agentLive";
 import { agentName, agentPhase, askingAgents, blockers, resolveDeps, workStart, type TreeAgent } from "../lib/agentTree";
@@ -65,7 +66,7 @@ const add = (steps: Step[]): Usage =>
     empty,
   );
 
-/** How many of the newest output lines render before "show earlier". */
+/** How many of the newest output rows (a plain line, or a step) render before "show earlier". */
 const OUTPUT_WINDOW = 200;
 /** Output this close to the end counts as following the tail. */
 const TAIL_SLACK = 40;
@@ -130,6 +131,8 @@ export function AgentDetail({
   const last = steps[steps.length - 1]?.usage;
   // A tool result folds into its call's card, as in the live log.
   const lines = useMemo(() => foldToolLines(logs), [logs]);
+  // Rows window after grouping, so a step is never split by the window.
+  const rows = useMemo(() => groupToolSteps(lines), [lines]);
   const asking = useMemo(() => askingAgents(questions), [questions]);
   const phase = agentPhase(agent, agents, asking);
   const deps = useMemo(() => resolveDeps(agent, agents), [agent, agents]);
@@ -177,7 +180,8 @@ export function AgentDetail({
     const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < TAIL_SLACK;
     if (atEnd !== following) setFollowing(atEnd);
   };
-  const hidden = Math.max(0, lines.length - shown);
+  const hidden = Math.max(0, rows.length - shown);
+  const lastRow = rows[rows.length - 1];
 
   const name = agentName(agent, roleNames);
   const agentLink = (a: AgentLike) => (
@@ -281,19 +285,32 @@ export function AgentDetail({
             <div className="ad-output">
               {hidden > 0 && (
                 <button type="button" className="ad-earlier" onClick={() => setShown((n) => n + OUTPUT_WINDOW * 2)}>
-                  Show {Math.min(hidden, OUTPUT_WINDOW * 2)} earlier lines
+                  Show {Math.min(hidden, OUTPUT_WINDOW * 2)} earlier
                 </button>
               )}
               {logs.length === 0 && <div className="log-line raw">No output yet…</div>}
-              {lines.slice(hidden).map((l, i) =>
-                l.tool ? (
-                  <ToolCard key={`tool:${l.tool.id}`} line={l} stopped={stopped} />
-                ) : (
-                  <div key={hidden + i} className={`log-line ${l.kind}`}>
-                    <PathText text={l.text} />
-                  </div>
-                ),
-              )}
+              {rows.slice(hidden).map((row) => {
+                if (row.type === "line" && !row.line.tool) {
+                  return (
+                    <div key={`line:${row.index}`} className={`log-line ${row.line.kind}`}>
+                      <PathText text={row.line.text} />
+                    </div>
+                  );
+                }
+                const members = row.type === "step" ? row.lines : [row.line];
+                // Open while the agent runs and the step is its trailing output.
+                const running = !stopped && (row === lastRow || members.some((l) => l.tool?.status === "running"));
+                // Keyed by the row's first call, which a lone card keeps when a run forms around it.
+                return (
+                  <ToolRow
+                    key={`row:${row.index}`}
+                    lines={members}
+                    kind={row.type === "step" ? row.kind : null}
+                    stopped={stopped}
+                    live={running}
+                  />
+                );
+              })}
             </div>
           )}
 

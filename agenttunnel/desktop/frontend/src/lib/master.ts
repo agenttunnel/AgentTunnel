@@ -132,6 +132,21 @@ export async function deleteMasterThread(rpc: Rpc, threadId: string): Promise<vo
   await rpc.call("master.history.delete", { threadId });
 }
 
+/** The home-screen digest of the current business week, written by the master orchestrator. */
+export type MasterSummary = {
+  summary: string;
+  /** Monday 00:00 local time, RFC 3339. */
+  weekStart: string;
+  /** The moment the summary describes, RFC 3339. */
+  generatedAt: string;
+  threads: number;
+};
+
+/** master.summary: one read-only model call over this business week's threads. */
+export function getMasterSummary(rpc: Rpc): Promise<MasterSummary> {
+  return rpc.call<MasterSummary>("master.summary", {});
+}
+
 /** master.runtime.get: the master chat's stored override and effective runtime. */
 export function getMasterRuntime(rpc: Rpc): Promise<MasterRuntime> {
   return rpc.call<MasterRuntime>("master.runtime.get", {});

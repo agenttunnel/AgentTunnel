@@ -2,6 +2,8 @@ package providers
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -52,6 +54,25 @@ func TestTranslateClaudeToolResult(t *testing.T) {
 	}
 }
 
+// A loaded skill's body arrives as a user frame (text block or plain string).
+// It is harness plumbing, not agent output, and must not reach the transcript.
+func TestTranslateClaudeUserTextIsHidden(t *testing.T) {
+	for _, frame := range []string{
+		`{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x/skills/caveman\n\nRespond terse."}]}}`,
+		`{"type":"user","message":{"role":"user","content":"Base directory for this skill: /x/skills/caveman"}}`,
+	} {
+		if evs := visible(JSONLineTranslator{}.Translate(frame)); len(evs) != 0 {
+			t.Fatalf("user text leaked: %+v", evs)
+		}
+	}
+	// Tool results in the same frame still show.
+	mixed := `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x"},{"type":"tool_result","tool_use_id":"toolu_1","content":"file.txt"}]}}`
+	evs := JSONLineTranslator{}.Translate(mixed)
+	if len(evs) != 1 || evs[0].Text != "file.txt" {
+		t.Fatalf("got %+v", evs)
+	}
+}
+
 func TestTranslateClaudeResultUsage(t *testing.T) {
 	evs := visible(JSONLineTranslator{}.Translate(claudeResult))
 	if len(evs) != 1 || evs[0].Kind != contracts.LogUsage || evs[0].Usage == nil {
@@ -93,5 +114,22 @@ func TestClaudeInvocationRequestsStreamJSON(t *testing.T) {
 	want := []string{"-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "hi"}
 	if !reflect.DeepEqual(cs.Args, want) {
 		t.Fatalf("args = %v, want %v", cs.Args, want)
+	}
+}
+
+func TestClaudeInvocationPassesEffort(t *testing.T) {
+	cs, err := claudeInvocation(SessionSpec{Prompt: "hi", Variant: "xhigh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.Join(cs.Args, " "); !strings.Contains(args, "--effort xhigh") {
+		t.Fatalf("args = %q, want --effort xhigh", args)
+	}
+	cs, err = claudeInvocation(SessionSpec{Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(cs.Args, "--effort") {
+		t.Fatalf("args = %q, want no --effort without a variant", cs.Args)
 	}
 }
