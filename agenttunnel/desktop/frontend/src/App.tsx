@@ -52,6 +52,7 @@ import { ContextView } from "./components/ContextView";
 import { useHoldToTalk } from "./lib/dictation";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { groupBoard } from "./lib/board";
+import { scheduleCandidates as scheduleCandidatesFor } from "./lib/schedule";
 import type { TaskItem } from "./lib/tasks";
 import { DiffView, lineRange, type DraftLike } from "./components/DiffView";
 import { reviewAnchorKey, type ReviewThreadLike } from "./components/ReviewThreads";
@@ -2702,11 +2703,8 @@ export default function App() {
   useEffect(() => {
     if (activeSummary?.general && tab === "review") setTab("chat");
   }, [activeSummary?.general, tab]);
-  /** The environment's other top-level threads this thread may wait on. */
-  const scheduleCandidates = useMemo(
-    () => threads.filter((t) => t.id !== activeId && !t.parentThreadId && !t.archived),
-    [threads, activeId],
-  );
+  /** The running threads and subthreads this thread may wait on. */
+  const scheduleCandidates = useMemo(() => scheduleCandidatesFor(threads, activeId), [threads, activeId]);
   /** A thread id to its title, falling back to the raw id when the thread is
    * gone (deleted or from another environment). */
   const threadTitle = useCallback(
