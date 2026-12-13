@@ -142,7 +142,8 @@ func (e installEnv) run(t *testing.T, extra []string, args ...string) (string, e
 	t.Helper()
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "AGENTTUNNEL_") || strings.HasPrefix(kv, "AT_") {
+		if strings.HasPrefix(kv, "AGENTTUNNEL_") || strings.HasPrefix(kv, "AT_") ||
+			strings.HasPrefix(kv, "CI=") || strings.HasPrefix(kv, "ZDOTDIR=") {
 			continue
 		}
 		env = append(env, kv)
@@ -150,6 +151,7 @@ func (e installEnv) run(t *testing.T, extra []string, args ...string) (string, e
 	env = append(env,
 		"HOME="+filepath.Join(e.root, "home"),
 		"XDG_CONFIG_HOME="+filepath.Join(e.root, "home", ".config"),
+		"SHELL=/bin/zsh",
 		"PATH="+e.stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AGENTTUNNEL_BASE_URL=file://"+e.release,
 		"AGENTTUNNEL_INSTALL_DIR="+e.install,
@@ -507,6 +509,101 @@ func TestUninstallRemovesLauncherLoginItem(t *testing.T) {
 		if len(got) != 1 || !strings.HasPrefix(got[0], "bootout gui/") {
 			t.Fatalf("launchctl calls = %q, want one bootout of the launcher", got)
 		}
+	}
+}
+
+// answering makes the run interactive, feeding the prompts from a file.
+func (e installEnv) answering(t *testing.T, answers ...string) []string {
+	t.Helper()
+	tty := filepath.Join(e.root, "answers")
+	if err := os.WriteFile(tty, []byte(strings.Join(answers, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"AGENTTUNNEL_TTY=" + tty}
+}
+
+// setupAnswers answers the choice prompts in order; the app question is only
+// asked on macOS.
+func setupAnswers(service, path, proceed string) []string {
+	answers := []string{service, path, proceed}
+	if runtime.GOOS == "darwin" {
+		answers = append([]string{"n"}, answers...)
+	}
+	return answers
+}
+
+func (e installEnv) zshrc(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(e.root, "home", ".zshrc"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestInteractiveSetupAppliesTheAnswers(t *testing.T) {
+	e := newInstallEnv(t)
+	e.writeRelease(t, "v1")
+	if err := os.MkdirAll(filepath.Join(e.root, "home"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := e.run(t, e.answering(t, setupAnswers("n", "y", "y")...))
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	e.mustBeRegularExecutable(t, "atd")
+	if got := e.argvLines(t); len(got) != 0 {
+		t.Fatalf("declined service was still registered: %q", got)
+	}
+	if rc := e.zshrc(t); !strings.Contains(rc, "export PATH='"+e.install+"':\"$PATH\"") {
+		t.Fatalf("PATH line not added to .zshrc: %q\n%s", rc, out)
+	}
+
+	// A second run must not add the line again.
+	if out, err := e.run(t, []string{}, "--yes"); err != nil {
+		t.Fatalf("rerun failed: %v\n%s", err, out)
+	}
+	if n := strings.Count(e.zshrc(t), "added by the AgentTunnel installer"); n != 1 {
+		t.Fatalf("PATH line appears %d times", n)
+	}
+}
+
+func TestInteractiveSetupCancelledChangesNothing(t *testing.T) {
+	for name, answers := range map[string][]string{
+		"answered no":   setupAnswers("y", "y", "n"),
+		"input ran out": {"y"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newInstallEnv(t)
+			e.writeRelease(t, "v1")
+			out, err := e.run(t, e.answering(t, answers...))
+			if (err == nil) != (name == "answered no") {
+				t.Fatalf("unexpected exit: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(e.install, "atd")); !os.IsNotExist(err) {
+				t.Fatalf("a cancelled setup installed atd: %v\n%s", err, out)
+			}
+			if got := e.argvLines(t); len(got) != 0 {
+				t.Fatalf("a cancelled setup called the CLI: %q", got)
+			}
+		})
+	}
+}
+
+// Without a terminal or --yes the shell config is the user's to edit.
+func TestUnattendedInstallLeavesShellConfigAlone(t *testing.T) {
+	e := newInstallEnv(t)
+	e.writeRelease(t, "v1")
+	out, err := e.run(t, nil)
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	if rc := e.zshrc(t); rc != "" {
+		t.Fatalf("unattended install edited .zshrc: %q", rc)
+	}
+	if !strings.Contains(out, "to PATH, for example") {
+		t.Fatalf("no PATH hint:\n%s", out)
 	}
 }
 
