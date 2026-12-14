@@ -24,6 +24,8 @@ export type ThreadWizardProps = ThreadSetupProps & {
   startLabel: string;
   /** Turns the PR interview on or off, and sets its reviewer count; it needs solo mode on to turn on. */
   setInterview: (on: boolean, agents?: number) => Promise<void>;
+  /** Turns Autopilot on or off for this thread alone; off keeps the picked runtime. */
+  setAutopilot: (on: boolean) => Promise<void>;
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
@@ -67,8 +69,11 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, openReview, workflows, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, openReview, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
+  // A thread starts on Autopilot; it follows the environment setting until opted out.
+  const autopilotMode = settings?.autopilot?.mode ?? "off";
+  const autopilotOn = !thread?.autopilotOff;
   const designOn = !!thread?.designRuntime;
   const planOn = !!thread?.planRuntimes?.length;
   const interviewOn = !!thread?.interview;
@@ -331,6 +336,42 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
                   toggleRoleEnabled={setup.toggleRoleEnabled}
                 />
               )}
+            <div className="wizard-autopilot">
+              <span className="wizard-reviewers-label">AutoPilot</span>
+              {autopilotMode === "off" ? (
+                <p className="hint">AutoPilot is off in Settings. Turn it on under Settings → Autopilot to let it pick for this thread.</p>
+              ) : (
+                <>
+                  <div className="view-toggle" role="group" aria-label="AutoPilot">
+                    <button
+                      type="button"
+                      className={autopilotOn ? "primary" : undefined}
+                      aria-pressed={autopilotOn}
+                      disabled={!thread}
+                      onClick={() => !autopilotOn && void setAutopilot(true)}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      className={autopilotOn ? undefined : "primary"}
+                      aria-pressed={!autopilotOn}
+                      disabled={!thread}
+                      onClick={() => autopilotOn && void setAutopilot(false)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                  <p className="hint">
+                    {!autopilotOn
+                      ? "This thread runs on the runtime you pick, every turn."
+                      : autopilotMode === "shadow"
+                        ? "AutoPilot only notes what it would pick for this thread."
+                        : "AutoPilot picks the flow and model for this thread's turns."}
+                  </p>
+                </>
+              )}
+            </div>
           </>
         )}
         {settings && designOn && runtimePickers("Designer", thread?.designRuntime, setup.setDesign)}

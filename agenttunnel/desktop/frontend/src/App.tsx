@@ -2467,6 +2467,19 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Turns Autopilot on or off for the active thread alone. Off keeps the
+   * thread on the runtime its user picked, whatever the environment setting. */
+  const setAutopilot = async (enabled: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setAutopilot", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Sets how often a running turn reports workflow status; 0 turns it off. */
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
@@ -4717,6 +4730,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
+                    setAutopilot={setAutopilot}
                     openReview={openReviewLinks}
                     workflows={
                       settings?.workflows

@@ -916,7 +916,7 @@ func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.Thr
 		r.auditLog("session.fallback", map[string]any{"agentId": string(agentID), "pass": pass, "resume": spec.Resume, "error": err.Error()})
 		text, calls, produced, err = r.orchestratorRun(ctx, threadID, agentID, pass, passSpec(base, nil, prompt), fp)
 	}
-	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(err, calls) {
+	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(ctx, threadID, err, calls) {
 		// A pass that spoke or dispatched before its harness exited badly
 		// keeps what it did: failing the turn would throw away the lead's
 		// dispatches and the work behind them. The lead sees the error in its

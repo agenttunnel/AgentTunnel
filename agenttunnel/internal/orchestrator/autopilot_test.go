@@ -96,6 +96,24 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	}
 }
 
+func TestAutopilotOptedOutThreadKeepsItsRuntime(t *testing.T) {
+	r, eng, ctx := modelHarness(t)
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/small"}))
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode, Model: "mine"})
+	off := false
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "ap-off", Type: contracts.CmdAutopilotSet, ThreadID: "t1", Autopilot: &off}); err != nil {
+		t.Fatal(err)
+	}
+	beginTurn(t, eng, ctx, "turn", "fix the typo")
+	if err := New(r).RunTurn(ctx, "t1", "fix the typo"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if !state.AutopilotOff || state.SoloRuntime.Model != "mine" || len(notes) != 0 {
+		t.Fatalf("opted-out thread was routed: off=%v runtime=%+v notes=%q", state.AutopilotOff, state.SoloRuntime, notes)
+	}
+}
+
 func TestAutopilotShadowChangesNothing(t *testing.T) {
 	r, eng, ctx := modelHarness(t)
 	useAutopilot(r, contracts.AutopilotShadow, decisionServer(t, map[string]string{"flow": "plan", "model": "opencode/small"}))
