@@ -4700,7 +4700,6 @@ export default function App() {
                     persistRole={persistRole}
                     refreshModels={refreshModels}
                     addModel={addModel}
-                    modelOptions={modelOptions}
                     harnessOptionsFor={harnessOptionsFor}
                     toggleRoleEnabled={toggleRoleEnabled}
                     setStatusPeriod={setStatusPeriod}
@@ -5022,7 +5021,6 @@ export default function App() {
                   persistRole={persistRole}
                   refreshModels={refreshModels}
                   addModel={addModel}
-                  modelOptions={modelOptions}
                   harnessOptionsFor={harnessOptionsFor}
                   toggleRoleEnabled={toggleRoleEnabled}
                   setStatusPeriod={setStatusPeriod}
