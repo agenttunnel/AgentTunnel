@@ -149,8 +149,9 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		var text string
 		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, retry string) error {
 			// A run moved to another harness takes the turns with it, this
-			// turn's cut-off work included.
-			if retry != "" && !state.Interview && (session == nil || session.Harness != rt.Harness) {
+			// turn's cut-off work included — unless Autopilot compacted, in
+			// which case every attempt runs from the digest.
+			if retry != "" && !state.Interview && !o.runner.compacted(threadID) && (session == nil || session.Harness != rt.Harness) {
 				now, err := o.runner.engine.State(ctx, threadID)
 				if err != nil {
 					return err
