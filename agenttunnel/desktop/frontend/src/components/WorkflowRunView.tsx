@@ -50,7 +50,7 @@ export function useActiveRuns(rpc: Rpc | null, enabled: boolean): WorkflowRun[] 
 /** candidatesOf lists the keys a compare node can pick: the implement and compare
  * nodes that feed it directly. */
 function candidatesOf(run: WorkflowRun, node: WfNode): WfNode[] {
-  const ids = run.def.edges.filter((e) => !e.revise && e.to === node.id).map((e) => e.from);
+  const ids = run.def.edges.filter((e) => !e.revise && !e.loop && e.to === node.id).map((e) => e.from);
   return run.def.nodes.filter((n) => ids.includes(n.id) && (n.kind === "implement" || n.kind === "compare"));
 }
 
@@ -142,7 +142,11 @@ export function WorkflowRunView({
                 <span>{sel.status}</span>
               </div>
               {sel.note && <p className="hint">{sel.note}</p>}
-              {sel.loops ? <p className="hint">Revise passes: {sel.loops}</p> : null}
+              {sel.loops ? (
+                <p className="hint">
+                  {run.def.edges.some((e) => e.loop && e.from === node.id) ? "Loop passes" : "Revise passes"}: {sel.loops}
+                </p>
+              ) : null}
               {sel.verdict && (
                 <p className="hint">
                   {node.kind === "autopilot" ? "Decision" : "Verdict"}: {sel.verdict}

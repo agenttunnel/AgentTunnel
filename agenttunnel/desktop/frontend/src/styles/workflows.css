@@ -106,6 +106,17 @@
   stroke-dasharray: 6 4;
   stroke: var(--warn);
 }
+.wf-edge.loop {
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+  stroke: var(--agent, var(--accent));
+}
+.wf-edge-g.loop .wf-head {
+  fill: var(--agent, var(--accent));
+}
+.wf-edge-g.loop .wf-edge-when {
+  fill: var(--agent, var(--accent));
+}
 .wf-edge-hit {
   fill: none;
   stroke: transparent;

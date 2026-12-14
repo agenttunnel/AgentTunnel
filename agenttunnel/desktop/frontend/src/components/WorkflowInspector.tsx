@@ -1,7 +1,9 @@
 import { supportsThinking, thinkingLevels } from "./ThinkingPicker";
 import {
+  DEFAULT_MAX_LOOPS,
   DEFAULT_OPTIONS,
   kindLabel,
+  setEdgeMaxLoops,
   setEdgeWhen,
   slugify,
   uniqueKey,
@@ -311,7 +313,7 @@ function DecisionFields({ node, patch }: { node: WfNode; patch: (p: Partial<WfNo
   );
 }
 
-/** EdgeInspector edits one arrow's condition. The server parses the condition
+/** EdgeInspector edits one arrow's condition, and a loop arrow's cap. The server parses the condition
  * and refuses the save with its reason, which the page shows as `error`. */
 export function EdgeInspector({
   workflow,
@@ -332,10 +334,11 @@ export function EdgeInspector({
     const n = workflow.nodes.find((x) => x.id === id);
     return n ? n.label || n.key : id;
   };
+  const srcKey = workflow.nodes.find((x) => x.id === edge.from)?.key ?? edge.from;
   return (
     <aside className="wf-inspector" aria-label="Arrow inspector">
       <div className="wf-insp-head">
-        <strong>{edge.revise ? "Revise arrow" : "Arrow"}</strong>
+        <strong>{edge.revise ? "Revise arrow" : edge.loop ? "Loop arrow" : "Arrow"}</strong>
         <button className="wf-del" onClick={onDelete}>
           Remove
         </button>
@@ -343,12 +346,33 @@ export function EdgeInspector({
       <p className="wf-hint">
         {label(edge.from)} → {label(edge.to)}
       </p>
+      {edge.loop && (
+        <label className="wf-field">
+          <span>Most loops</span>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={edge.maxLoops ?? ""}
+            placeholder={String(DEFAULT_MAX_LOOPS)}
+            onChange={(e) =>
+              onChange(
+                setEdgeMaxLoops(
+                  workflow,
+                  index,
+                  e.target.value === "" ? undefined : Math.max(1, Math.min(20, Number(e.target.value) || 0)),
+                ),
+              )
+            }
+          />
+        </label>
+      )}
       {!edge.revise && (
         <label className="wf-field">
-          <span>When (optional)</span>
+          <span>{edge.loop ? "While (optional)" : "When (optional)"}</span>
           <input
             value={edge.when ?? ""}
-            placeholder='design.risk == "high"'
+            placeholder={edge.loop ? `${srcKey}.loops < 2` : 'design.risk == "high"'}
             maxLength={200}
             onChange={(e) => onChange(setEdgeWhen(workflow, index, e.target.value))}
           />
@@ -356,7 +380,14 @@ export function EdgeInspector({
       )}
       <p className="wf-hint">
         Reads a stage&apos;s reported values as <code>key.name</code>, or <code>input.name</code> and <code>task</code>.
-        The arrow is taken only when the condition holds.
+        {edge.loop ? (
+          <>
+            {" "}The loop goes back while the condition holds; empty means always, or for an autopilot, unless it answers stop.{" "}
+            <code>{`${srcKey}.loops`}</code> counts the passes so far. At the cap the run waits for you.
+          </>
+        ) : (
+          " The arrow is taken only when the condition holds."
+        )}
       </p>
       {error && <p className="wf-error" role="alert">{error}</p>}
     </aside>
