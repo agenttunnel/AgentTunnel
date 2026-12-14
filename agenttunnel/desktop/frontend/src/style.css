@@ -2832,11 +2832,12 @@ button.ap-logs-toggle {
   display: flex;
   align-items: stretch;
   gap: 0;
-  margin-top: 10px;
-  padding: 8px 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
   border: 1px dashed var(--border);
   border-radius: var(--r-md);
   min-width: 0;
+  min-height: 96px;
 }
 .sched-flow-src,
 .sched-flow-dst {
@@ -2862,12 +2863,16 @@ button.ap-logs-toggle {
   stroke-linecap: round;
   opacity: 0.75;
 }
+/* Each node sits centred in its 36px wire row (FLOW_ROW in ThreadSetup). */
+.sched-flow-src .sched-node {
+  margin: 3px 0;
+}
 .sched-node {
   display: block;
   box-sizing: border-box;
   max-width: 100%;
-  height: 24px;
-  line-height: 22px;
+  height: 30px;
+  line-height: 28px;
   padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -2882,8 +2887,8 @@ button.ap-logs-toggle {
   background: var(--accent-soft);
 }
 .sched-flow-empty {
-  height: 24px;
-  line-height: 24px;
+  height: 36px;
+  line-height: 36px;
   color: var(--faint);
   font-size: 11px;
 }
@@ -2896,17 +2901,17 @@ button.ap-logs-toggle {
 .sched-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 6px;
-  max-height: 240px;
+  gap: 8px;
+  max-height: 360px;
   overflow: auto;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 .sched-card {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 10px 10px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--panel-2);
@@ -2960,19 +2965,10 @@ button.ap-logs-toggle {
   text-overflow: ellipsis;
 }
 .schedule-prompt-input {
-  margin-top: 8px;
+  margin-top: 10px;
+  min-height: 110px;
   font-size: 12px;
   resize: vertical;
-}
-.schedule-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-}
-.schedule-actions button {
-  padding: 5px 14px;
-  font-size: 12px;
 }
 
 /* --- activity ----------------------------------------------------------- */

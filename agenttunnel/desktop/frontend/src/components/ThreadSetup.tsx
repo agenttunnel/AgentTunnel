@@ -527,6 +527,7 @@ export function ThreadSetup({
       void setDesign({ harness });
     }
   };
+  const sched = useSchedule({ summary, candidates: scheduleCandidates, schedule, unschedule });
   const cards: ModeCard[] = [
     { id: "team", title: "Multi-model", sub: "An orchestrator dispatches a team", disabled: !thread },
     { id: "solo", title: "Solo", sub: "One agent runs the whole turn", disabled: !thread || !harness },
@@ -590,15 +591,11 @@ export function ThreadSetup({
       {settings && (
         <>
           <StatusReportsSection thread={thread} setStatusPeriod={setStatusPeriod} />
-          {/* Subthreads cannot be scheduled: their parent owns when they run. */}
           {summary && !summary.parentThreadId && (
-            <ScheduleSection
-              summary={summary}
-              candidates={scheduleCandidates}
-              threadTitle={threadTitle}
-              schedule={schedule}
-              unschedule={unschedule}
-            />
+            <>
+              <ScheduleSection summary={summary} threadTitle={threadTitle} draft={sched} />
+              {sched.action && <ScheduleButton action={sched.action} />}
+            </>
           )}
         </>
       )}
@@ -710,8 +707,8 @@ export function StatusReportsSection({ thread, setStatusPeriod }: StatusReportsS
 }
 
 /** Rows in the flow diagram: one per waited-on thread, so the wires line up with the pills. */
-const FLOW_ROW = 24;
-const FLOW_WIRE = 48;
+const FLOW_ROW = 36;
+const FLOW_WIRE = 64;
 
 /** A thread the schedule waits on, drawn as a pill feeding the scheduled thread. */
 type FlowSource = { id: string; label: string };
@@ -752,19 +749,19 @@ function ScheduleFlow({ sources, target }: { sources: FlowSource[]; target: stri
   );
 }
 
-/** The thread's schedule: pick the running threads and subthreads it waits on,
- * see them wire into this thread, and set the prompt to run when they finish —
- * or cancel the schedule while it waits. */
-export function ScheduleSection({
+/** The schedule's one action, which the footer shows in place of Start: Schedule
+ * while running threads are picked, Cancel schedule while one waits. */
+export type ScheduleAction = { label: string; disabled: boolean; primary: boolean; run: () => void };
+
+/** The schedule's draft: the threads picked, the prompt, and the single action. */
+export function useSchedule({
   summary,
   candidates,
-  threadTitle,
   schedule,
   unschedule,
 }: {
-  summary: ThreadSummary;
+  summary: ThreadSummary | null;
   candidates: ThreadSummary[];
-  threadTitle: (id: string) => string;
   schedule: (dependsOn: string[], prompt: string) => Promise<void>;
   unschedule: () => Promise<void>;
 }) {
@@ -773,16 +770,82 @@ export function ScheduleSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Subthreads cannot be scheduled: their parent owns when they run.
+  const canSchedule = !!summary && !summary.parentThreadId;
+  const waiting = canSchedule ? summary?.waiting : undefined;
+  // Only candidates that are still running count: one that stopped while it was
+  // selected drops out of both the wires and the submitted dependencies.
+  const chosen = candidates.filter((c) => selected.has(c.id));
+
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const cancel = () => {
     setBusy(true);
     setError(null);
-    unschedule()
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+    unschedule().catch(fail).finally(() => setBusy(false));
+  };
+  const submit = () => {
+    setBusy(true);
+    setError(null);
+    schedule(
+      chosen.map((c) => c.id),
+      prompt,
+    )
+      .then(() => {
+        setSelected(new Set());
+        setPrompt("");
+      })
+      .catch(fail)
       .finally(() => setBusy(false));
   };
 
-  if (summary.waiting) {
-    const waiting = summary.waiting;
+  let action: ScheduleAction | null = null;
+  if (waiting) {
+    action = { label: busy ? "Cancelling…" : "Cancel schedule", disabled: busy, primary: false, run: cancel };
+  } else if (canSchedule && chosen.length > 0) {
+    action = {
+      label: busy ? "Scheduling…" : "Schedule",
+      disabled: busy || prompt.trim() === "",
+      primary: true,
+      run: submit,
+    };
+  }
+
+  return { waiting, candidates, chosen, selected, toggle, prompt, setPrompt, error, action };
+}
+export type ScheduleDraft = ReturnType<typeof useSchedule>;
+
+/** The schedule's action as a button, for whichever footer holds it. */
+export function ScheduleButton({ action, className }: { action: ScheduleAction; className?: string }) {
+  const cls = [action.primary ? "primary" : "", className ?? ""].join(" ").trim();
+  return (
+    <button type="button" className={cls || undefined} disabled={action.disabled} onClick={action.run}>
+      {action.label}
+    </button>
+  );
+}
+
+/** The thread's schedule: pick the running threads and subthreads it waits on and
+ * see them wire into this thread, with the prompt to run when they finish. The
+ * action button lives in the caller's footer. */
+export function ScheduleSection({
+  summary,
+  threadTitle,
+  draft,
+}: {
+  summary: ThreadSummary;
+  threadTitle: (id: string) => string;
+  draft: ScheduleDraft;
+}) {
+  const { waiting, candidates, chosen, selected, toggle, prompt, setPrompt, error } = draft;
+
+  if (waiting) {
     return (
       <div className="lead-block">
         <div className="lead-head">
@@ -796,39 +859,10 @@ export function ScheduleSection({
         <div className="setup-waiting-prompt" title={waiting.prompt}>
           {waiting.prompt}
         </div>
-        <button type="button" disabled={busy} onClick={cancel}>
-          {busy ? "Cancelling…" : "Cancel schedule"}
-        </button>
         {error && <p className="hint err-text">{error}</p>}
       </div>
     );
   }
-
-  // Only candidates that are still running count: one that stopped while it was
-  // selected drops out of both the wires and the submitted dependencies.
-  const chosen = candidates.filter((c) => selected.has(c.id));
-
-  const toggle = (id: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const submit = () => {
-    setBusy(true);
-    setError(null);
-    schedule(
-      chosen.map((c) => c.id),
-      prompt,
-    )
-      .then(() => {
-        setSelected(new Set());
-        setPrompt("");
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false));
-  };
 
   return (
     <div className="lead-block">
@@ -870,22 +904,12 @@ export function ScheduleSection({
       />
       <textarea
         className="schedule-prompt-input"
-        rows={3}
+        rows={5}
         placeholder="Prompt to run when the threads finish…"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
       />
-      <div className="schedule-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || chosen.length === 0 || prompt.trim() === ""}
-          onClick={submit}
-        >
-          {busy ? "Scheduling…" : "Schedule"}
-        </button>
-        {error && <span className="err-text">{error}</span>}
-      </div>
+      {error && <p className="hint err-text">{error}</p>}
     </div>
   );
 }

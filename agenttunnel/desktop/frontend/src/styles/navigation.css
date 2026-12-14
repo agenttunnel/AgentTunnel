@@ -514,6 +514,28 @@
   flex: none;
   padding: 7px 16px;
 }
+/* Wide windows: the choices fill the left column and When (the schedule) sits
+ * beside them, so its picker and prompt get the height the page has to spare. */
+@media (min-width: 1100px) {
+  .setup-view {
+    max-width: min(1240px, 100%);
+  }
+  .wizard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 48px;
+    align-items: start;
+  }
+  .wizard-head,
+  .wizard-foot {
+    grid-column: 1 / -1;
+  }
+  .wizard-when {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    margin-top: 22px;
+  }
+}
 @media (max-width: 560px) {
   .setup-mode-cards {
     grid-auto-flow: row;
