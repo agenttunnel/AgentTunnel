@@ -2899,12 +2899,6 @@ export default function App() {
     pendingTab.current = null;
     setTab(p.tab);
   }, [activeId, setTab]);
-  // A starter prompt from the empty chat lands in the composer, unsent.
-  const pickStarter = useLatestCallback((text: string) => {
-    setInput(text);
-    pendingCaret.current = text.length;
-    taRef.current?.focus();
-  });
   // The empty chat's "Change setup": back to the setup view for this thread.
   const changeSetup = useLatestCallback(() => setSetupReadyId(null));
   // The Review tab unmounts when left; each thread keeps its place in it.
@@ -4738,7 +4732,6 @@ export default function App() {
                   mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
-                  onStarter={pickStarter}
                 />
               )}
               <MessageActionsContext.Provider value={messageActions}>
@@ -4905,7 +4898,6 @@ export default function App() {
                 mode={thread.interview ? "interview" : runMode(thread)}
                 summary={setupSummary(thread)}
                 onChangeSetup={changeSetup}
-                onStarter={pickStarter}
               />
             )}
           </>

@@ -521,7 +521,7 @@
   }
 }
 
-/* --- empty chat: starters and the first keys ----------------------------- */
+/* --- empty chat: the first keys ----------------------------------------- */
 /* How the thread is set up, with the way back to the setup on the same line. */
 .empty-setup {
   display: flex;
@@ -538,25 +538,6 @@
   color: var(--muted);
   background: transparent;
   border-color: var(--border-soft);
-}
-.empty-chat .starters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 8px;
-  width: min(560px, 100%);
-  margin-top: 10px;
-}
-.starter {
-  text-align: left;
-  padding: 10px 12px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--muted);
-  background: var(--panel);
-  border-color: var(--border-soft);
-}
-.starter:hover:not(:disabled) {
-  color: var(--text);
 }
 .empty-keys {
   display: flex;
