@@ -1,6 +1,7 @@
 // The experimental Autopilot's settings: the mode, the user's rules, the models
-// it may pick from, and the decision server it asks. The section keeps its own
-// draft, so typing a rule re-renders nothing else.
+// it may pick from, and the decision server it asks. Rendered as an item of the
+// Experimental section in Settings; the block keeps its own draft, so typing a
+// rule re-renders nothing else.
 
 import { useState } from "react";
 import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../lib/appTypes";
@@ -63,10 +64,10 @@ export function AutopilotSection({
   };
 
   return (
-    <section className="set-section">
-      <h4>
+    <div className="exp-item">
+      <strong className="exp-name">
         Autopilot<span className="badge experimental">Experimental</span>
-      </h4>
+      </strong>
       <p className="hint">
         A decision model picks solo, team or plan-first and the model for each request and task,
         and decides whether to resume, switch model or stop when a run fails or is rate limited.
@@ -179,6 +180,6 @@ export function AutopilotSection({
         </>
       )}
       {error && <p className="hint warn">{error}</p>}
-    </section>
+    </div>
   );
 }

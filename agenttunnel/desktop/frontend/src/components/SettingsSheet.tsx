@@ -337,19 +337,6 @@ export const SettingsSheet = memo(function SettingsSheet({
               </button>
             </div>
           </section>
-          {settings.autopilot && (
-            <AutopilotSection
-              rpc={rpc}
-              saved={settings.autopilot}
-              serving={settings.autopilotServe}
-              saveSettings={saveSettings}
-              onSaved={flashSaved}
-              harnessOptionsFor={harnessOptionsFor}
-              modelOptions={modelOptions}
-              refreshModels={refreshModels}
-            />
-          )}
-
           <section className="set-section">
             <h4>Harnesses</h4>
             <p className="hint">Disable a harness to remove it from every role.</p>
@@ -474,56 +461,71 @@ export const SettingsSheet = memo(function SettingsSheet({
           <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} saveSettings={saveSettings} />
 
           <section className="set-section">
-            <h4>
-              Workflows <span className="badge experimental">Experimental</span>
-            </h4>
-            <div
-              className={`toggle ${settings.workflows ? "on" : ""}`}
-              {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
-            >
-              <span className="sw" /> Build and run workflows
-            </div>
+            <h4>Experimental</h4>
             <p className="hint">
-              Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
-              implementations, human gates, and sources fetched for the agents. Save it, then run it on any
-              task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+              Features still being built. Each is off by default and can change or go away
+              without notice — turn one on to try it.
             </p>
-          </section>
-
-          <section className="set-section">
-            <h4>
-              Fluid UI <span className="badge experimental">Experimental</span>
-            </h4>
-            <div
-              className={`toggle ${settings.fluidUI ? "on" : ""}`}
-              {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
-            >
-              <span className="sw" /> Agents can answer with HTML
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.workflows ? "on" : ""}`}
+                {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
+              >
+                <span className="sw" /> Build and run workflows
+              </div>
+              <p className="hint">
+                Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
+                implementations, human gates, and sources fetched for the agents. Save it, then run it on any
+                task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+              </p>
             </div>
-            <p className="hint">
-              The orchestrator, its subagents and solo agents may add a live HTML page to their reply
-              for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
-              no network access. Applies from the next turn.
-            </p>
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.fluidUI ? "on" : ""}`}
+                {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
+              >
+                <span className="sw" /> Agents can answer with HTML
+              </div>
+              <p className="hint">
+                The orchestrator, its subagents and solo agents may add a live HTML page to their reply
+                for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
+                no network access. Applies from the next turn.
+              </p>
+            </div>
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.experimentalRoles ? "on" : ""}`}
+                {...switchProps(settings.experimentalRoles, () =>
+                  toggleExperimentalRoles(!settings.experimentalRoles).catch(() => undefined),
+                )}
+              >
+                <span className="sw" /> Experimental roles
+              </div>
+              <p className="hint">
+                Roles marked experimental are off by default. Turn this on to dispatch them; configure
+                them in the Roles section below.
+              </p>
+            </div>
+            {settings.autopilot && (
+              <AutopilotSection
+                rpc={rpc}
+                saved={settings.autopilot}
+                serving={settings.autopilotServe}
+                saveSettings={saveSettings}
+                onSaved={flashSaved}
+                harnessOptionsFor={harnessOptionsFor}
+                modelOptions={modelOptions}
+                refreshModels={refreshModels}
+              />
+            )}
           </section>
 
           <section className="set-section">
             <h4>Roles</h4>
             <p className="hint">
               Each subagent role runs on its own harness and model; the Orchestrator role is the
-              master orchestrator above. Changes apply to the next turn.
-            </p>
-            <div
-              className={`toggle ${settings.experimentalRoles ? "on" : ""}`}
-              {...switchProps(settings.experimentalRoles, () =>
-                toggleExperimentalRoles(!settings.experimentalRoles).catch(() => undefined),
-              )}
-              style={{ marginBottom: 10 }}
-            >
-              <span className="sw" /> Experimental roles
-            </div>
-            <p className="hint">
-              Experimental roles are off by default. Turn this on to dispatch them.
+              master orchestrator above. Changes apply to the next turn. Experimental roles are
+              enabled in the Experimental section above.
             </p>
             {modelsNotice && <p className="hint warn">{modelsNotice}</p>}
             {settings.roles

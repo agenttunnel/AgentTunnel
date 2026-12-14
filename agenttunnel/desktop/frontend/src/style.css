@@ -5669,6 +5669,32 @@ button.danger-text {
   font-size: var(--fs-sm);
   margin: 0 0 12px;
 }
+
+/* Features grouped in the settings sheet's Experimental section. */
+.exp-item {
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.exp-item:first-of-type {
+  padding-top: 0;
+}
+.exp-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.exp-item > .toggle {
+  margin-bottom: 6px;
+}
+.exp-item > .hint {
+  margin: 6px 0 0;
+}
+.exp-name {
+  display: block;
+  margin-bottom: 8px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
 .about-section .hint:last-child {
   margin-bottom: 0;
 }
