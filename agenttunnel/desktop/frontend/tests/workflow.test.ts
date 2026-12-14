@@ -18,8 +18,11 @@ import {
   stepProgress,
   uniqueKey,
   waitingRuns,
+  type NodeKind,
+  type WfNode,
   type Workflow,
   type WorkflowRun,
+  waitingActions,
 } from "../src/lib/workflow";
 
 const base = (): Workflow => ({
@@ -242,4 +245,20 @@ test("setEdgeMaxLoops sets a cap and clears it back to the default", () => {
   expect(setEdgeMaxLoops(w, at, 5).edges[at].maxLoops).toBe(5);
   expect(setEdgeMaxLoops(setEdgeMaxLoops(w, at, 5), at, undefined).edges[at]).toEqual({ from: "i", to: "d", loop: true });
   expect(setEdgeMaxLoops(w, at, 0).edges[at].maxLoops).toBeUndefined();
+});
+
+test("waitingActions offers approve and revise at a loop cap, picks to an autopilot", () => {
+  const at = (kind: NodeKind, loopCap?: boolean) =>
+    waitingActions({ id: "x", key: "x", kind, x: 0, y: 0 } as WfNode, { status: "waiting", loopCap });
+  expect(at("implement")).toEqual({ approve: false, pick: null });
+  expect(at("implement", true)).toEqual({ approve: true, pick: null });
+  expect(at("compare", true)).toEqual({ approve: true, pick: "compare" });
+  expect(at("compare")).toEqual({ approve: false, pick: "compare" });
+  expect(at("autopilot", true)).toEqual({ approve: false, pick: "autopilot" });
+  expect(at("review")).toEqual({ approve: true, pick: null });
+  expect(at("human")).toEqual({ approve: true, pick: null });
+  expect(waitingActions({ id: "x", key: "x", kind: "human", x: 0, y: 0 } as WfNode, { status: "running" })).toEqual({
+    approve: false,
+    pick: null,
+  });
 });

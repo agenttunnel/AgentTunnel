@@ -77,6 +77,8 @@ export type NodeRun = {
   threadId?: string;
   turn?: number;
   loops?: number;
+  /** Set while the node waits because its loop reached the cap. */
+  loopCap?: boolean;
   verdict?: string;
   winner?: string;
   vars?: Record<string, string>;
@@ -173,6 +175,19 @@ export const DEFAULT_OPTIONS: WfOption[] = [{ name: "continue" }, { name: "stop"
 /** decisionOptions are the answers an autopilot node chooses between. */
 export function decisionOptions(n: WfNode): WfOption[] {
   return n.options && n.options.length > 0 ? n.options : DEFAULT_OPTIONS;
+}
+
+/** WaitingActions are the answers the run view offers a node: approve and
+ * revise, a compare's winner pick, or an autopilot's option pick. */
+export type WaitingActions = { approve: boolean; pick: "compare" | "autopilot" | null };
+
+/** waitingActions says which answers a waiting node takes. A node at its loop
+ * cap takes approve or revise, except an autopilot, which keeps its picks. */
+export function waitingActions(n: WfNode, nr: NodeRun): WaitingActions {
+  if (nr.status !== "waiting") return { approve: false, pick: null };
+  const pick = n.kind === "compare" || n.kind === "autopilot" ? n.kind : null;
+  const approve = n.kind === "human" || n.kind === "review" || (nr.loopCap === true && n.kind !== "autopilot");
+  return { approve, pick };
 }
 
 /** slugify turns a label into a key: lowercase letters, digits and dashes. */

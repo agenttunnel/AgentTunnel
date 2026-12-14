@@ -59,6 +59,8 @@ func TestValidateLoops(t *testing.T) {
 		{name: "loop to a stranger", w: base(loop("i", "x", "", 0)), want: "must come before it"},
 		{name: "two loops", w: base(loop("i", "d", "", 0), loop("i", "d", "true", 0)), want: "more than one loop edge"},
 		{name: "negative cap", w: base(loop("i", "d", "", -1)), want: "negative loop cap"},
+		{name: "cap on an ordinary edge", w: base(Edge{From: "p", To: "x", MaxLoops: 2}), want: "only a loop edge takes a loop cap"},
+		{name: "cap on a revise edge", w: base(Edge{From: "r", To: "d", Revise: true, MaxLoops: 2}), want: "only a loop edge takes a loop cap"},
 		{name: "loop and revise", w: base(Edge{From: "i", To: "d", Loop: true, Revise: true}), want: "both loop and revise"},
 		{name: "loop condition reads a later node", w: base(loop("i", "d", `r.verdict == "x"`, 0)), want: "not the key of this node"},
 		{name: "plain cycle", w: base(edge("i", "d")), want: "the arrows form a cycle"},
@@ -195,7 +197,7 @@ func TestAutopilotLoopUntilDone(t *testing.T) {
 	}
 }
 
-func TestAutopilotLoopCapKeepsTheVerdictOnApprove(t *testing.T) {
+func TestAutopilotLoopCapTakesPicksNotApprove(t *testing.T) {
 	r := newTestRun(t, decideLoop(1))
 	Start(r)
 	StageDone(r, "i", Outcome{})
@@ -204,13 +206,151 @@ func TestAutopilotLoopCapKeepsTheVerdictOnApprove(t *testing.T) {
 	if got := actionsOf(StageDone(r, "decide", Outcome{Verdict: "again"})); !reflect.DeepEqual(got, []string{"pause:decide"}) {
 		t.Fatalf("at cap = %v", got)
 	}
-	// Approving exits the loop with the answer it gave: no "done" arrow holds,
-	// so the plan is skipped and the run ends.
-	if got := actionsOf(approve(t, r, "decide")); !reflect.DeepEqual(got, []string{"finish:"}) {
-		t.Fatalf("approve = %v", got)
+	if !r.Nodes["decide"].LoopCap {
+		t.Fatalf("decide at cap = %+v, want loopCap", r.Nodes["decide"])
 	}
-	if r.Nodes["decide"].Verdict != "again" || r.Nodes["n"].Status != StatusSkipped {
-		t.Fatalf("decide %+v, plan %s", r.Nodes["decide"], r.Nodes["n"].Status)
+	// Approving would keep "again"; the human must pick an answer instead.
+	if _, err := Decide(r, "decide", Decision{Action: DecideApprove}); err == nil || !strings.Contains(err.Error(), "pick an option") {
+		t.Fatalf("approve at cap = %v, want an error", err)
+	}
+	// Picking the loop's answer pauses again at the cap.
+	acts, err := Decide(r, "decide", Decision{Action: DecidePick, Text: "again"})
+	if err != nil || !reflect.DeepEqual(actionsOf(acts), []string{"pause:decide"}) {
+		t.Fatalf("pick again = %v, %v", actionsOf(acts), err)
+	}
+	// Picking done leaves the loop and goes on.
+	acts, err = Decide(r, "decide", Decision{Action: DecidePick, Text: "done"})
+	if err != nil || !reflect.DeepEqual(actionsOf(acts), []string{"start:n"}) {
+		t.Fatalf("pick done = %v, %v", actionsOf(acts), err)
+	}
+	if d := r.Nodes["decide"]; d.Status != StatusDone || d.LoopCap {
+		t.Fatalf("decide = %+v", d)
+	}
+}
+
+func TestLoopCapFlagClearsWhenTheNodeLeavesWaiting(t *testing.T) {
+	r := newTestRun(t, loopExample(loop("i", "d", "", 1)))
+	Start(r)
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	if !r.Nodes["i"].LoopCap {
+		t.Fatalf("implement at cap = %+v", r.Nodes["i"])
+	}
+	if _, err := Decide(r, "i", Decision{Action: DecideRevise, Text: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.Nodes["i"].LoopCap {
+		t.Fatal("loopCap survived a revise")
+	}
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	approve(t, r, "i")
+	if r.Nodes["i"].LoopCap {
+		t.Fatal("loopCap survived an approve")
+	}
+}
+
+func TestAutopilotApproveOfAnInvalidAnswerChecksTheLoop(t *testing.T) {
+	g := node("g", KindAutopilot)
+	g.Criteria = "keep going?"
+	def := Workflow{
+		Nodes: []Node{node("p", KindPrompt), node("i", KindImplement), g},
+		Edges: []Edge{edge("p", "i"), edge("i", "g"), loop("g", "i", "", 0)},
+	}
+	r := newTestRun(t, def)
+	Start(r)
+	StageDone(r, "i", Outcome{Report: "work"})
+	StageDone(r, "g", Outcome{Verdict: "maybe"})
+	if r.Nodes["g"].LoopCap {
+		t.Fatal("an invalid answer is not a loop cap")
+	}
+	acts, err := Decide(r, "g", Decision{Action: DecideApprove})
+	if err != nil || len(acts) != 1 || acts[0].Kind != ActRevise || acts[0].Node != "i" || acts[0].Feedback != "work" {
+		t.Fatalf("approve = %+v, %v", acts, err)
+	}
+}
+
+// A compare with one taken candidate passes it through, and still checks its
+// loop.
+func TestLoneCompareCandidateChecksTheLoop(t *testing.T) {
+	c := node("c", KindCompare)
+	def := Workflow{
+		Nodes: []Node{node("p", KindPrompt), node("d", KindDesign), node("a", KindImplement), node("b", KindImplement), c, node("n", KindPlan)},
+		Edges: []Edge{
+			edge("p", "d"), edge("d", "a"), {From: "d", To: "b", When: `d.go == "b"`},
+			edge("a", "c"), edge("b", "c"), edge("c", "n"),
+			loop("c", "d", `c.loops < 1`, 0),
+		},
+	}
+	r := newTestRun(t, def)
+	Start(r)
+	if got := actionsOf(StageDone(r, "d", Outcome{})); !reflect.DeepEqual(got, []string{"start:a"}) {
+		t.Fatalf("design = %v", got)
+	}
+	acts := StageDone(r, "a", Outcome{Report: "a1"})
+	if len(acts) != 1 || acts[0].Kind != ActRevise || acts[0].Node != "d" {
+		t.Fatalf("lone candidate = %+v, want the loop", acts)
+	}
+	if nr := r.Nodes["c"]; nr.Loops != 1 || nr.Status != StatusPending {
+		t.Fatalf("compare = %+v", nr)
+	}
+	StageDone(r, "d", Outcome{})
+	if got := actionsOf(StageDone(r, "a", Outcome{})); !reflect.DeepEqual(got, []string{"start:n"}) {
+		t.Fatalf("second pass = %v", got)
+	}
+	if nr := r.Nodes["c"]; nr.Status != StatusDone || nr.Winner != "a" {
+		t.Fatalf("compare = %+v", nr)
+	}
+}
+
+// An inner loop nested in a review's revise loop gets a fresh budget on each
+// outer pass, while its own passes keep the review's count.
+func TestNestedLoopGetsAFreshBudgetEachOuterPass(t *testing.T) {
+	rv := node("r", KindReview)
+	rv.MaxLoops = 3
+	def := Workflow{
+		Nodes: []Node{node("p", KindPrompt), node("d", KindDesign), node("n", KindPlan), node("i", KindImplement), rv},
+		Edges: []Edge{
+			edge("p", "d"), edge("d", "n"), edge("n", "i"), edge("i", "r"),
+			{From: "r", To: "d", Revise: true},
+			loop("i", "n", `i.tests == "fail"`, 1),
+		},
+	}
+	fail := Outcome{Vars: map[string]string{"tests": "fail"}}
+	pass := Outcome{Vars: map[string]string{"tests": "pass"}}
+	r := newTestRun(t, def)
+	Start(r)
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "n", Outcome{})
+	if acts := StageDone(r, "i", fail); len(acts) != 1 || acts[0].Node != "n" {
+		t.Fatalf("inner loop = %+v", acts)
+	}
+	StageDone(r, "n", Outcome{})
+	StageDone(r, "i", pass)
+	if acts := StageDone(r, "r", Outcome{Verdict: "REVISE", Report: "redo"}); len(acts) != 1 || acts[0].Node != "d" {
+		t.Fatalf("review revise = %+v", acts)
+	}
+	if r.Nodes["i"].Loops != 0 || r.Nodes["r"].Loops != 1 {
+		t.Fatalf("after the outer pass: implement %d loops, review %d", r.Nodes["i"].Loops, r.Nodes["r"].Loops)
+	}
+	// The second outer pass: the inner loop may loop again.
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "n", Outcome{})
+	if acts := StageDone(r, "i", fail); len(acts) != 1 || acts[0].Kind != ActRevise || acts[0].Node != "n" {
+		t.Fatalf("inner loop on the second outer pass = %+v", acts)
+	}
+	// The inner loop does not refill the review's budget.
+	if r.Nodes["r"].Loops != 1 {
+		t.Fatalf("review loops = %d, want 1", r.Nodes["r"].Loops)
+	}
+	StageDone(r, "n", Outcome{})
+	StageDone(r, "i", pass)
+	if got := actionsOf(StageDone(r, "r", Outcome{Verdict: "APPROVE"})); !reflect.DeepEqual(got, []string{"finish:"}) {
+		t.Fatalf("approve = %v", got)
 	}
 }
 

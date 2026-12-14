@@ -124,8 +124,8 @@ func TestWorkflowLoopUntilAutopilotSaysDone(t *testing.T) {
 	}
 }
 
-// A loop that reaches its cap waits for a human; approving leaves the loop
-// with the last answer, so the ship arrow does not hold and the run ends.
+// A loop that reaches its cap waits for a human. Approve does not apply to an
+// autopilot there; picking "done" leaves the loop and ships.
 func TestWorkflowLoopCapPausesForAHuman(t *testing.T) {
 	f := newPlainWorkflowFixture(t)
 	dir := t.TempDir()
@@ -142,17 +142,26 @@ func TestWorkflowLoopCapPausesForAHuman(t *testing.T) {
 		t.Fatalf("WorkflowBegin: %v", err)
 	}
 	waiting := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Nodes["g"].Status == workflow.StatusWaiting })
-	if g := waiting.Nodes["g"]; g.Note != "loop cap of 1 reached" || g.Loops != 1 || g.Verdict != "again" {
+	if g := waiting.Nodes["g"]; g.Note != "loop cap of 1 reached" || g.Loops != 1 || g.Verdict != "again" || !g.LoopCap {
 		t.Fatalf("decide at cap = %+v", g)
 	}
 	if b := waiting.Nodes["i"]; b.Report != "attempt 2" {
 		t.Fatalf("build = %+v, want two attempts", b)
 	}
-	if _, err := f.disp.WorkflowDecide(ctx, run.ID, "g", workflow.Decision{Action: workflow.DecideApprove}); err != nil {
-		t.Fatalf("approve: %v", err)
+	if _, err := f.disp.WorkflowDecide(ctx, run.ID, "g", workflow.Decision{Action: workflow.DecideApprove}); err == nil {
+		t.Fatal("approve at an autopilot's loop cap was accepted")
+	}
+	if _, err := f.disp.WorkflowDecide(ctx, run.ID, "g", workflow.Decision{Action: workflow.DecidePick, Text: "done"}); err != nil {
+		t.Fatalf("pick done: %v", err)
 	}
 	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
-	if s := done.Nodes["s"]; s.Status != workflow.StatusSkipped || s.ThreadID != "" {
-		t.Fatalf("ship = %+v, want skipped", s)
+	if s := done.Nodes["s"]; s.Status != workflow.StatusDone || s.Report != "shipped" {
+		t.Fatalf("ship = %+v, want it run", s)
+	}
+	if g := done.Nodes["g"]; g.Verdict != "done" || g.LoopCap {
+		t.Fatalf("decide = %+v", g)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "prompt-3")); err == nil {
+		t.Fatal("the build ran a third time")
 	}
 }

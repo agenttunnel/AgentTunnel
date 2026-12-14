@@ -253,6 +253,9 @@ func Validate(w Workflow) error {
 		if e.MaxLoops < 0 {
 			return fmt.Errorf("edge %s -> %s has a negative loop cap", e.From, e.To)
 		}
+		if e.MaxLoops != 0 && !e.Loop {
+			return fmt.Errorf("edge %s -> %s is not a loop; only a loop edge takes a loop cap", e.From, e.To)
+		}
 		if e.Loop {
 			if e.Revise {
 				return fmt.Errorf("edge %s -> %s cannot both loop and revise", e.From, e.To)
