@@ -30,6 +30,7 @@ const (
 	EvtThreadSeen              EventType = "thread.seen"
 	EvtStatusPeriodSet         EventType = "thread.status-period-set"
 	EvtPeerMailboxSet          EventType = "thread.peer-mailbox-set"
+	EvtAutopilotSet            EventType = "thread.autopilot-set"
 	EvtLeadsSet                EventType = "thread.leads-set"
 	EvtLeadRuntimeSet          EventType = "thread.lead-runtime-set"
 	EvtSoloRuntimeSet          EventType = "thread.solo-runtime-set"
@@ -166,6 +167,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[StatusPeriodSet](data)
 	case EvtPeerMailboxSet:
 		return decodePayload[PeerMailboxSet](data)
+	case EvtAutopilotSet:
+		return decodePayload[AutopilotSet](data)
 	case EvtLeadsSet:
 		return decodePayload[LeadsSet](data)
 	case EvtLeadRuntimeSet:
@@ -465,6 +468,12 @@ func (StatusPeriodSet) eventType() EventType { return EvtStatusPeriodSet }
 type PeerMailboxSet struct{ Enabled bool }
 
 func (PeerMailboxSet) eventType() EventType { return EvtPeerMailboxSet }
+
+// AutopilotSet turns Autopilot on or off for one thread. A thread starts on, so
+// it follows the environment's Autopilot setting until its user opts it out.
+type AutopilotSet struct{ Enabled bool }
+
+func (AutopilotSet) eventType() EventType { return EvtAutopilotSet }
 
 // LeadsSet sets how many orchestrators lead a thread's turns. One lead is the
 // classic single orchestrator; more lead a discussion among peers that agree on

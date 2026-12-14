@@ -1,5 +1,17 @@
 import { supportsThinking, thinkingLevels } from "./ThinkingPicker";
-import { setEdgeWhen, slugify, uniqueKey, type LeadRuntime, type WfNode, type Workflow } from "../lib/workflow";
+import {
+  DEFAULT_MAX_LOOPS,
+  DEFAULT_OPTIONS,
+  kindLabel,
+  setEdgeMaxLoops,
+  setEdgeWhen,
+  slugify,
+  uniqueKey,
+  type LeadRuntime,
+  type WfNode,
+  type WfOption,
+  type Workflow,
+} from "../lib/workflow";
 
 /** WorkflowInspector edits the selected node. Every change goes back up whole,
  * so the page owns the workflow and saves it. */
@@ -41,7 +53,7 @@ export function WorkflowInspector({
   return (
     <aside className="wf-inspector" aria-label="Node inspector">
       <div className="wf-insp-head">
-        <strong>{node.kind}</strong>
+        <strong>{kindLabel(node.kind)}</strong>
         <button className="wf-del" onClick={onDelete} disabled={node.kind === "prompt"}>
           Remove
         </button>
@@ -84,6 +96,8 @@ export function WorkflowInspector({
           </label>
         </>
       )}
+
+      {node.kind === "autopilot" && <DecisionFields node={node} patch={patch} />}
 
       {stage && (
         <>
@@ -231,7 +245,7 @@ export function WorkflowInspector({
         </label>
       )}
 
-      {node.kind !== "prompt" && node.kind !== "context" && node.kind !== "human" && (
+      {node.kind !== "prompt" && node.kind !== "context" && node.kind !== "human" && node.kind !== "autopilot" && (
         <label className="wf-field">
           <span>{node.kind === "output" ? "Output instructions" : "Instructions"}</span>
           <textarea rows={3} value={node.instructions ?? ""} onChange={(e) => patch({ instructions: e.target.value })} />
@@ -241,7 +255,72 @@ export function WorkflowInspector({
   );
 }
 
-/** EdgeInspector edits one arrow's condition. The server parses the condition
+/** DecisionFields edit an autopilot decision: the rule it decides by and the
+ * answers it may give. No answers of its own means continue or stop. */
+function DecisionFields({ node, patch }: { node: WfNode; patch: (p: Partial<WfNode>) => void }) {
+  const custom = (node.options?.length ?? 0) > 0;
+  const options = custom ? (node.options as WfOption[]) : DEFAULT_OPTIONS;
+  const setOption = (i: number, p: Partial<WfOption>) =>
+    patch({ options: options.map((o, j) => (j === i ? { ...o, ...p } : o)) });
+  return (
+    <>
+      <label className="wf-field">
+        <span>Decide by</span>
+        <textarea
+          rows={3}
+          maxLength={600}
+          value={node.criteria ?? ""}
+          placeholder="Continue only if the review found no security issues"
+          onChange={(e) => patch({ criteria: e.target.value })}
+        />
+      </label>
+      <label className="wf-check">
+        <input
+          type="checkbox"
+          checked={custom}
+          onChange={(e) =>
+            patch({ options: e.target.checked ? [{ name: "ship", meaning: "" }, { name: "fix", meaning: "" }] : undefined })
+          }
+        />
+        Choose between my own options
+      </label>
+      {custom ? (
+        <div className="wf-field">
+          <span>Options</span>
+          {options.map((o, i) => (
+            <div className="wf-runtime" key={i}>
+              <input
+                aria-label="Option name"
+                value={o.name}
+                maxLength={40}
+                onChange={(e) => setOption(i, { name: slugify(e.target.value) })}
+              />
+              <input
+                aria-label="What it means"
+                value={o.meaning ?? ""}
+                placeholder="When to choose it"
+                maxLength={200}
+                onChange={(e) => setOption(i, { meaning: e.target.value })}
+              />
+              <button disabled={options.length <= 2} onClick={() => patch({ options: options.filter((_, j) => j !== i) })}>
+                Remove
+              </button>
+            </div>
+          ))}
+          <button onClick={() => patch({ options: [...options, { name: `option-${options.length + 1}` }] })}>Add option</button>
+        </div>
+      ) : (
+        <p className="wf-hint">Autopilot answers continue or stop. Stop skips everything after this node.</p>
+      )}
+      <p className="wf-hint">
+        Branch on the answer with an arrow condition like <code>{`${node.key}.verdict == "${options[0]?.name ?? "continue"}"`}</code>.
+        Uses the decision server set in Settings → Autopilot; when it cannot answer, the run waits for you.
+      </p>
+    </>
+  );
+}
+
+/** EdgeInspector edits one arrow's condition, and a loop arrow's cap. The server parses the condition
  * and refuses the save with its reason, which the page shows as `error`. */
 export function EdgeInspector({
   workflow,
@@ -262,10 +341,11 @@ export function EdgeInspector({
     const n = workflow.nodes.find((x) => x.id === id);
     return n ? n.label || n.key : id;
   };
+  const srcKey = workflow.nodes.find((x) => x.id === edge.from)?.key ?? edge.from;
   return (
     <aside className="wf-inspector" aria-label="Arrow inspector">
       <div className="wf-insp-head">
-        <strong>{edge.revise ? "Revise arrow" : "Arrow"}</strong>
+        <strong>{edge.revise ? "Revise arrow" : edge.loop ? "Loop arrow" : "Arrow"}</strong>
         <button className="wf-del" onClick={onDelete}>
           Remove
         </button>
@@ -273,12 +353,33 @@ export function EdgeInspector({
       <p className="wf-hint">
         {label(edge.from)} → {label(edge.to)}
       </p>
+      {edge.loop && (
+        <label className="wf-field">
+          <span>Most loops</span>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={edge.maxLoops ?? ""}
+            placeholder={String(DEFAULT_MAX_LOOPS)}
+            onChange={(e) =>
+              onChange(
+                setEdgeMaxLoops(
+                  workflow,
+                  index,
+                  e.target.value === "" ? undefined : Math.max(1, Math.min(20, Number(e.target.value) || 0)),
+                ),
+              )
+            }
+          />
+        </label>
+      )}
       {!edge.revise && (
         <label className="wf-field">
-          <span>When (optional)</span>
+          <span>{edge.loop ? "While (optional)" : "When (optional)"}</span>
           <input
             value={edge.when ?? ""}
-            placeholder='design.risk == "high"'
+            placeholder={edge.loop ? `${srcKey}.loops < 2` : 'design.risk == "high"'}
             maxLength={200}
             onChange={(e) => onChange(setEdgeWhen(workflow, index, e.target.value))}
           />
@@ -286,7 +387,14 @@ export function EdgeInspector({
       )}
       <p className="wf-hint">
         Reads a stage&apos;s reported values as <code>key.name</code>, or <code>input.name</code> and <code>task</code>.
-        The arrow is taken only when the condition holds.
+        {edge.loop ? (
+          <>
+            {" "}The loop goes back while the condition holds; empty means always, or for an autopilot, unless it answers stop.{" "}
+            <code>{`${srcKey}.loops`}</code> counts the passes so far. At the cap the run waits for you.
+          </>
+        ) : (
+          " The arrow is taken only when the condition holds."
+        )}
       </p>
       {error && <p className="wf-error" role="alert">{error}</p>}
     </aside>

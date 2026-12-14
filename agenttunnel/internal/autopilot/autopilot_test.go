@@ -107,7 +107,7 @@ func TestPickSendsTheUsersRules(t *testing.T) {
 	var asked map[string]Question
 	cs := []Candidate{model(contracts.HarnessClaude, "haiku"), model(contracts.HarnessClaude, "opus")}
 	route, err := Pick(context.Background(), answering(map[string]string{"model": "claude/opus", "flow": "plan"}, &asked),
-		"- use opus for migrations", "migrate the database", cs, true)
+		"- use opus for migrations", "migrate the database", cs, Extra{Flow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,5 +200,28 @@ func TestReviewReason(t *testing.T) {
 		if got := ReviewReason(tc.files, tc.lines) != ""; got != tc.want {
 			t.Errorf("%s: review = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestPickDecidesSubthreadsAndWorkflow(t *testing.T) {
+	var asked map[string]Question
+	cs := []Candidate{model(contracts.HarnessClaude, "opus")}
+	extra := Extra{Subthreads: true, Workflows: []Workflow{{Name: "Ship it", About: "stages: Plan, Build"}}}
+	route, err := Pick(context.Background(), answering(map[string]string{"subthreads": "split", "workflow": "Ship it"}, &asked),
+		"", "task", cs, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Split == nil || !*route.Split || route.Workflow == nil || route.Workflow.Name != "Ship it" {
+		t.Fatalf("route = %+v", route)
+	}
+
+	route, err = Pick(context.Background(), answering(map[string]string{"subthreads": "keep", "workflow": "none"}, &asked),
+		"", "task", cs, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Split == nil || *route.Split || route.Workflow != nil {
+		t.Fatalf("route = %+v", route)
 	}
 }

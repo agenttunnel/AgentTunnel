@@ -106,6 +106,17 @@
   stroke-dasharray: 6 4;
   stroke: var(--warn);
 }
+.wf-edge.loop {
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+  stroke: var(--agent, var(--accent));
+}
+.wf-edge-g.loop .wf-head {
+  fill: var(--agent, var(--accent));
+}
+.wf-edge-g.loop .wf-edge-when {
+  fill: var(--agent, var(--accent));
+}
 .wf-edge-hit {
   fill: none;
   stroke: transparent;
@@ -391,8 +402,13 @@
 }
 /* A run shown inside its thread, as the stream's last block above the
  * composer: the same run view the Workflows page shows, framed like a card so
- * it reads as one piece of the conversation. The canvas scales with the window
- * height, since the stream is a scroll area and has no height to fill. */
+ * it reads as one piece of the conversation. The stream is a scroll area with
+ * no height to fill, so the canvas sizes off the stream's visible height (a
+ * size container while a run is shown; its height already comes from the flex
+ * layout, never its content) and the card fills the view when scrolled to it. */
+.stream:has(> .stream-wf) {
+  container-type: size;
+}
 .stream-wf {
   margin: 10px 0 4px;
   padding: 10px 12px 12px;
@@ -406,9 +422,19 @@
 .stream-wf .wf-body-run {
   min-height: 0;
 }
+/* flex: none, or WebKit sizes the svg from its 150px intrinsic height instead
+ * of this one: the wrap is a column with no definite height. 130px is the
+ * card's chrome (padding, header, task line) plus the stream's padding. */
 .stream-wf .wf-canvas {
+  flex: none;
   height: clamp(320px, 62vh, 720px);
+  height: max(320px, calc(100cqh - 130px));
   min-height: 0;
+}
+
+.wf-kind-autopilot rect {
+  stroke: var(--agent, var(--accent));
+  stroke-dasharray: 6 2;
 }
 
 .wf-src-thread {

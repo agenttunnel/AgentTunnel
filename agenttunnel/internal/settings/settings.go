@@ -631,6 +631,9 @@ func (s *Store) Autopilot() contracts.AutopilotConfig {
 	if c.DecisionModel == "" {
 		c.DecisionModel = DefaultAutopilotModel
 	}
+	if c.Runtime != contracts.AutopilotRuntimeDocker {
+		c.Runtime = contracts.AutopilotRuntimeLocal
+	}
 	c.Models = slices.Clone(c.Models)
 	if len(c.Models) == 0 {
 		c.Models = []contracts.AutopilotModel{
@@ -643,8 +646,11 @@ func (s *Store) Autopilot() contracts.AutopilotConfig {
 }
 
 // SetAutopilot replaces the Autopilot setup. Entries without a known harness
-// are dropped.
+// are dropped, and any runtime but docker is the local default.
 func (s *Store) SetAutopilot(c contracts.AutopilotConfig) {
+	if c.Runtime != contracts.AutopilotRuntimeDocker {
+		c.Runtime = ""
+	}
 	c.Endpoint = strings.TrimRight(strings.TrimSpace(c.Endpoint), "/")
 	c.DecisionModel = strings.TrimSpace(c.DecisionModel)
 	c.Rules = strings.TrimSpace(c.Rules)
