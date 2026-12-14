@@ -230,19 +230,35 @@ func TestAutopilotRecoversALeadThatOnlyAnnouncedItsLimit(t *testing.T) {
 	}
 }
 
+// specLog records the specs a fake harness ran, safely across the background
+// goroutines the turn spawns (title generation records its own runs).
+type specLog struct {
+	mu    sync.Mutex
+	specs []providers.SessionSpec
+}
+
+func (l *specLog) record(s providers.SessionSpec) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.specs = append(l.specs, s)
+}
+
+func (l *specLog) snapshot() []providers.SessionSpec {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.specs)
+}
+
 // compactHarness is a harness that answers with one session id, so a later
 // turn would resume it, and records every spec it ran.
-func compactHarness(t *testing.T) (*Runner, *domain.Engine, context.Context, *[]providers.SessionSpec) {
+func compactHarness(t *testing.T) (*Runner, *domain.Engine, context.Context, *specLog) {
 	t.Helper()
-	var mu sync.Mutex
-	specs := &[]providers.SessionSpec{}
+	log := &specLog{}
 	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		mu.Lock()
-		*specs = append(*specs, spec)
-		mu.Unlock()
+		log.record(spec)
 		return shRun(`printf '{"type":"text","sessionID":"ses_solo","text":"done"}\n'`), nil
 	})
-	return r, eng, ctx, specs
+	return r, eng, ctx, log
 }
 
 // dialogRuns keeps a thread's own runs, dropping the title runs generateTitle
@@ -258,9 +274,9 @@ func dialogRuns(specs []providers.SessionSpec) []providers.SessionSpec {
 // the thread's own specs — title runs aside — with the number the second
 // turn's runs start at, and the first turn's long request, so a test can tell
 // the digest from the whole of it.
-func compactRun(t *testing.T, mode contracts.AutopilotMode, flow, compact string) (*domain.Engine, *[]providers.SessionSpec, int, string) {
+func compactRun(t *testing.T, mode contracts.AutopilotMode, flow, compact string) (*domain.Engine, []providers.SessionSpec, int, string) {
 	t.Helper()
-	r, eng, ctx, specs := compactHarness(t)
+	r, eng, ctx, log := compactHarness(t)
 	useAutopilot(r, mode, decisionServer(t, map[string]string{
 		"flow": flow, "model": "opencode/small", "compact": compact,
 	}))
@@ -276,16 +292,15 @@ func compactRun(t *testing.T, mode contracts.AutopilotMode, flow, compact string
 		}
 	}
 	beginTurn(t, eng, ctx, "turn2", "and again")
-	n := len(dialogRuns(*specs))
+	n := len(dialogRuns(log.snapshot()))
 	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
 		t.Fatalf("second turn: %v", err)
 	}
-	return eng, specs, n, long
+	return eng, dialogRuns(log.snapshot()), n, long
 }
 
 func TestAutopilotCompactsATurnToTheDigest(t *testing.T) {
-	eng, specs, n, long := compactRun(t, contracts.AutopilotOn, "solo", "digest")
-	runs := dialogRuns(*specs)
+	eng, runs, n, long := compactRun(t, contracts.AutopilotOn, "solo", "digest")
 	if len(runs) != n+1 {
 		t.Fatalf("the compacted turn ran %d times, want once", len(runs)-n)
 	}
@@ -303,8 +318,8 @@ func TestAutopilotCompactsATurnToTheDigest(t *testing.T) {
 }
 
 func TestAutopilotKeepsTheSessionWhenToldTo(t *testing.T) {
-	eng, specs, n, _ := compactRun(t, contracts.AutopilotOn, "solo", "keep")
-	s := dialogRuns(*specs)[n]
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotOn, "solo", "keep")
+	s := runs[n]
 	if !s.Resume || s.SessionID != "ses_solo" {
 		t.Fatalf("the turn did not resume the session as it was: %+v", s)
 	}
@@ -315,8 +330,8 @@ func TestAutopilotKeepsTheSessionWhenToldTo(t *testing.T) {
 }
 
 func TestAutopilotShadowCompactsNothing(t *testing.T) {
-	eng, specs, n, _ := compactRun(t, contracts.AutopilotShadow, "solo", "digest")
-	if s := dialogRuns(*specs)[n]; !s.Resume || s.SessionID != "ses_solo" {
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotShadow, "solo", "digest")
+	if s := runs[n]; !s.Resume || s.SessionID != "ses_solo" {
 		t.Fatalf("shadow mode touched the run: %+v", s)
 	}
 	_, notes := autopilotNotes(t, eng, context.Background())
@@ -328,7 +343,7 @@ func TestAutopilotShadowCompactsNothing(t *testing.T) {
 // A conversation that fits inside the digest has nothing to drop, so the
 // question is not worth asking even with the model set to always compact.
 func TestAutopilotAsksNothingWhenTheDigestHoldsAllOfIt(t *testing.T) {
-	r, eng, ctx, specs := compactHarness(t)
+	r, eng, ctx, log := compactHarness(t)
 	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{
 		"flow": "solo", "model": "opencode/small", "compact": "digest",
 	}))
@@ -337,11 +352,11 @@ func TestAutopilotAsksNothingWhenTheDigestHoldsAllOfIt(t *testing.T) {
 		t.Fatalf("first turn: %v", err)
 	}
 	beginTurn(t, eng, ctx, "turn2", "and again")
-	n := len(dialogRuns(*specs))
+	n := len(dialogRuns(log.snapshot()))
 	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
 		t.Fatalf("second turn: %v", err)
 	}
-	if s := dialogRuns(*specs)[n]; !s.Resume || s.SessionID != "ses_solo" {
+	if s := dialogRuns(log.snapshot())[n]; !s.Resume || s.SessionID != "ses_solo" {
 		t.Fatalf("a short conversation was compacted: %+v", s)
 	}
 	_, notes := autopilotNotes(t, eng, context.Background())
@@ -355,8 +370,8 @@ func TestAutopilotAsksNothingWhenTheDigestHoldsAllOfIt(t *testing.T) {
 // A team thread's leads read the conversation the same way: a compacted turn
 // takes none of their sessions and the digest rides the prompt.
 func TestAutopilotCompactsLeadSessionsToo(t *testing.T) {
-	eng, specs, n, _ := compactRun(t, contracts.AutopilotOn, "team", "digest")
-	if s := dialogRuns(*specs)[n]; s.Resume || s.SessionID != "" {
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotOn, "team", "digest")
+	if s := runs[n]; s.Resume || s.SessionID != "" {
 		t.Fatalf("the lead's compacted pass resumed its session: %+v", s)
 	}
 	_, notes := autopilotNotes(t, eng, context.Background())
