@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
@@ -24,6 +25,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// requestCuration — but the wait mirrors RunTurn's so every turn shape
 	// keeps the same "no event lands after the turn reports done" invariant.
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
@@ -256,6 +258,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	}
 
 	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 	retitle(finalText)
 	return nil
 }

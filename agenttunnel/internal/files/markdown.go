@@ -36,7 +36,7 @@ func ReadMarkdown(root, rel string) (MarkdownFile, error) {
 // folder, markdown or html. rel must be that folder's own file: a path outside
 // it, or one nested deeper, is refused.
 func ReadDeliverable(root, threadID, rel string) (MarkdownFile, error) {
-	if root == "" || threadID == "" || threadID == "." || threadID == ".." || strings.ContainsAny(threadID, `/\`) {
+	if root == "" || !validThreadID(threadID) {
 		return MarkdownFile{}, fmt.Errorf("deliverable: thread %q is not a valid id", threadID)
 	}
 	if path.Dir(path.Clean(filepath.ToSlash(rel))) != path.Join(DeliverablesDir, threadID) {
