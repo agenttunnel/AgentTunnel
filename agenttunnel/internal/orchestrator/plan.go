@@ -112,7 +112,6 @@ func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.Threa
 		final = plan + note
 	}
 
-	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 		ID:       o.runner.nextID(),
 		Type:     contracts.CmdMessageAppend,
@@ -123,6 +122,7 @@ func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.Threa
 	}
 	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
 	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, final)
+	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	retitle(final)
 	return nil
 }

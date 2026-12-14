@@ -753,11 +753,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			return err
 		}
 	}
+	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
-	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 
 	// The first cycle names the thread twice: once from the prompt at the start
 	// of the turn, and now again from the prompt plus what the team actually

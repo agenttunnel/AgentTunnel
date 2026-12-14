@@ -249,7 +249,6 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
-	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	if strings.TrimSpace(finalText) != "" {
 		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 			ID:       o.runner.nextID(),
@@ -263,6 +262,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 
 	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
 	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
+	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	retitle(finalText)
 	return nil
 }
