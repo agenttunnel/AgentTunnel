@@ -15,7 +15,7 @@ import (
 var errWorkflowsOff = errors.New("workflows are experimental; enable them in Settings")
 
 // workflowRPC serves the workflow.* methods. Saving, duplicating, starting a
-// run and scheduling one are the gated entry points. Reading, deleting,
+// run, editing one and scheduling one are the gated entry points. Reading, deleting,
 // deciding, stopping and unscheduling stay open, so a run already in flight
 // keeps moving when the setting is turned off, and a schedule can still be
 // taken down.
@@ -24,7 +24,7 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 		return nil, errors.New("workflows are unavailable")
 	}
 	gated := method == "workflow.save" || method == "workflow.duplicate" ||
-		method == "workflow.run" || method == "workflow.schedule"
+		method == "workflow.run" || method == "workflow.runEdit" || method == "workflow.schedule"
 	if gated && (d.settings == nil || !d.settings.Workflows()) {
 		return nil, errWorkflowsOff
 	}
@@ -162,6 +162,18 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 		}
 		return d.WorkflowDecide(ctx, p.RunID, p.NodeID, workflow.Decision{Action: kind, Text: p.Text})
 
+	case "workflow.runEdit":
+		// Def replaces the run's own copy of the workflow; the saved workflow
+		// is untouched.
+		var p struct {
+			RunID string            `json:"runId"`
+			Def   workflow.Workflow `json:"def"`
+		}
+		if err := decode(raw, &p); err != nil {
+			return nil, err
+		}
+		return d.WorkflowEdit(ctx, p.RunID, p.Def)
+
 	case "workflow.stop":
 		var p struct {
 			RunID string `json:"runId"`
@@ -217,7 +229,7 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 // of extending its case list.
 func (d *Dispatcher) route(ctx context.Context, req Request) (any, error) {
 	switch req.Method {
-	case "workflow.schedule", "workflow.unschedule", "workflow.schedules":
+	case "workflow.schedule", "workflow.unschedule", "workflow.schedules", "workflow.runEdit":
 		return d.workflowRPC(ctx, req.Method, req.Params)
 	}
 	return d.handle(ctx, req)

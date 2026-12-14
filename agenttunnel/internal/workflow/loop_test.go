@@ -383,3 +383,18 @@ func TestUnconditionedAutopilotLoopStopsOnStop(t *testing.T) {
 		t.Fatalf("stop = %v", got)
 	}
 }
+
+func TestReviseAtACapWithNoLoopEdgeIsAnError(t *testing.T) {
+	r := newTestRun(t, loopExample(loop("i", "d", "", 1)))
+	Start(r)
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	StageDone(r, "d", Outcome{})
+	StageDone(r, "i", Outcome{})
+	// A definition that lost the loop edge while the node waits at its cap
+	// must answer Revise with an error, never a nil dereference.
+	r.Def.Edges = r.Def.Edges[:len(r.Def.Edges)-1]
+	if _, err := Decide(r, "i", Decision{Action: DecideRevise, Text: "x"}); err == nil || !strings.Contains(err.Error(), "no loop") {
+		t.Fatalf("revise = %v, want an error", err)
+	}
+}

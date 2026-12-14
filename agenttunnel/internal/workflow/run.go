@@ -318,8 +318,12 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 				return nil, errors.New("a revision needs text")
 			}
 			// A human's revision gives the loop a fresh budget of passes.
+			e := run.loopEdge(id)
+			if e == nil {
+				return nil, fmt.Errorf("node %q has no loop to revise", id)
+			}
 			nr.Loops = 0
-			return run.revise(run.loopEdge(id).To, d.Text), nil
+			return run.revise(e.To, d.Text), nil
 		}
 		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for a decision", id)
@@ -371,6 +375,81 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown decision %q", d.Action)
+}
+
+// Edit replaces an active run's definition, so steps can be added or removed
+// while it runs. A node that has left pending is history: it stays, keeps its
+// kind and key, and nothing pending may be wired in ahead of it. Everything
+// else (labels, instructions, harnesses, pending steps and their arrows) is
+// free. New steps start pending, and whatever the new graph makes ready starts
+// at once. The saved workflow is not touched.
+func Edit(run *Run, def Workflow) ([]Action, error) {
+	if run.Status != RunActive {
+		return nil, fmt.Errorf("the run is %s", run.Status)
+	}
+	def.ID = run.Def.ID
+	if err := Validate(def); err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*Node, len(def.Nodes))
+	for i := range def.Nodes {
+		byID[def.Nodes[i].ID] = &def.Nodes[i]
+	}
+	started := func(id string) bool {
+		nr := run.Nodes[id]
+		return nr != nil && nr.Status != StatusPending
+	}
+	for _, old := range run.Def.Nodes {
+		if !started(old.ID) {
+			continue
+		}
+		name := old.Label
+		if name == "" {
+			name = old.Key
+		}
+		n := byID[old.ID]
+		switch {
+		case n == nil:
+			return nil, fmt.Errorf("%s has already started; it can't be removed", name)
+		case n.Kind != old.Kind:
+			return nil, fmt.Errorf("%s has already started; its kind can't change", name)
+		case n.Key != old.Key:
+			return nil, fmt.Errorf("%s has already started; its key can't change", name)
+		}
+	}
+	for id, nr := range run.Nodes {
+		// A node waiting at its loop cap is answered through its loop edge.
+		if nr.LoopCap && !slices.ContainsFunc(def.Edges, func(e Edge) bool { return e.Loop && e.From == id }) {
+			return nil, fmt.Errorf("%s is waiting at its loop cap; its loop arrow can't be removed", byID[id].Label)
+		}
+	}
+	for _, e := range ordinaryEdges(def) {
+		if started(e.To) && !started(e.From) {
+			return nil, fmt.Errorf("%s has already started; a step can't be added before it", byID[e.To].Label)
+		}
+	}
+
+	inputs := make(map[string]string, len(def.Inputs))
+	for _, in := range def.Inputs {
+		if v, ok := run.Inputs[in.Name]; ok && v != "" {
+			inputs[in.Name] = v
+		} else {
+			inputs[in.Name] = in.Default
+		}
+	}
+	nodes := make(map[string]*NodeRun, len(def.Nodes))
+	for _, n := range def.Nodes {
+		if !n.Kind.executable() {
+			continue
+		}
+		if nr := run.Nodes[n.ID]; nr != nil {
+			nodes[n.ID] = nr
+		} else {
+			nodes[n.ID] = &NodeRun{Status: StatusPending}
+		}
+	}
+	run.Def, run.Inputs, run.Nodes = def, inputs, nodes
+	return run.advance(), nil
 }
 
 // Stop ends the run where it stands. Nothing already started is recalled; its
