@@ -133,6 +133,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
     case "thread.peer-mailbox-set":
       n.peerMailbox = !!p.Enabled;
       return n;
+    case "thread.autopilot-set":
+      n.autopilotOff = !p.Enabled;
+      return n;
     case "thread.status-period-set":
       n.statusPeriodSeconds = Number(p.PeriodSeconds) || 0;
       return n;

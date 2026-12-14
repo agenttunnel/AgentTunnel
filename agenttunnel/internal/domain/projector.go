@@ -173,6 +173,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.PeerMailboxSet:
 		s.PeerMailbox = p.Enabled
 
+	case contracts.AutopilotSet:
+		s.AutopilotOff = !p.Enabled
+
 	case contracts.LeadsSet:
 		s.Leads = p.Count
 

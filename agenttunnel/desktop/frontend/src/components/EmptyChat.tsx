@@ -1,69 +1,25 @@
 import { memo } from "react";
 import { MOD } from "../lib/navKeys";
 
-export const STARTERS = [
-  "Explain how this codebase is organized and where to start reading.",
-  "Find a bug in this project, explain it, and fix it with a test.",
-  "Add tests for the least-covered module.",
-  "Review the uncommitted changes and suggest improvements.",
-];
-
-const PLAN_STARTERS = [
-  "Plan how to add a feature to this project: what it touches, in what order, and how to verify each step.",
-  "Plan a refactor of the module that hurts most to change. Keep every step shippable on its own.",
-  "Plan how to find and fix the root cause of a flaky test.",
-  "Plan a migration to a newer version of our main dependency, with a rollback path.",
-];
-
-const DESIGN_STARTERS = [
-  "Diagram how the main parts of this project fit together.",
-  "Draw the request path from the UI to the daemon and back.",
-  "Sketch the data model behind threads and turns.",
-];
-
-const INTERVIEW_STARTERS = [
-  "Take in this PR, then walk me through it.",
-  "What is the riskiest part of this change?",
-  "What did you leave out, and why?",
-];
-
 /**
- * The empty chat: what to do first. A starter fills the composer (it never
- * sends); the keys are the few worth knowing on day one. The summary says how
- * the thread is set up, with a way back to the setup.
+ * The empty chat: the keys worth knowing on day one, and how the thread is set
+ * up, with a way back to the setup.
  * `part` splits it around the composer when the box sits mid-pane: the intro
- * above it, the starters and keys below.
+ * above it, the keys below.
  */
 export const EmptyChat = memo(function EmptyChat({
   mode,
   part = "all",
   summary,
   onChangeSetup,
-  onStarter,
 }: {
   part?: "all" | "intro" | "rest";
   mode: "team" | "solo" | "plan" | "design" | "interview";
   summary: string;
   onChangeSetup: () => void;
-  onStarter: (text: string) => void;
 }) {
-  const starters =
-    mode === "interview"
-      ? INTERVIEW_STARTERS
-      : mode === "plan"
-        ? PLAN_STARTERS
-        : mode === "design"
-          ? DESIGN_STARTERS
-          : STARTERS;
   const rest = (
     <>
-      <div className="starters" role="list" aria-label="Starter prompts">
-        {starters.map((s) => (
-          <button key={s} type="button" role="listitem" className="starter" onClick={() => onStarter(s)}>
-            {s}
-          </button>
-        ))}
-      </div>
       <dl className="empty-keys">
         <div>
           <dt>

@@ -132,6 +132,9 @@ type ThreadState struct {
 	// report into the thread. Zero means off.
 	StatusPeriodSeconds int  `json:"statusPeriodSeconds"`
 	PeerMailbox         bool `json:"peerMailbox"`
+	// AutopilotOff opts this thread out of Autopilot, whatever the environment
+	// setting. A thread starts with Autopilot on, so it follows that setting.
+	AutopilotOff bool `json:"autopilotOff,omitempty"`
 	// Leads is the stored orchestrator team size; zero means one. Read it
 	// through LeadCount.
 	Leads int `json:"leads"`

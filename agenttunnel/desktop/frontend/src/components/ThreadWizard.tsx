@@ -8,11 +8,13 @@ import {
   ModeCards,
   PlanPickers,
   RuntimePickers,
+  ScheduleButton,
   ScheduleSection,
   setupSummary,
   StatusReportsSection,
   TeamSettings,
   threadModeHarness,
+  useSchedule,
   type ModeCard,
   type ThreadSetupProps,
 } from "./ThreadSetup";
@@ -24,6 +26,8 @@ export type ThreadWizardProps = ThreadSetupProps & {
   startLabel: string;
   /** Turns the PR interview on or off, and sets its reviewer count; it needs solo mode on to turn on. */
   setInterview: (on: boolean, agents?: number) => Promise<void>;
+  /** Turns Autopilot on or off for this thread alone; off keeps the picked runtime. */
+  setAutopilot: (on: boolean) => Promise<void>;
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
@@ -67,8 +71,11 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, openReview, workflows, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, openReview, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
+  // A thread starts on Autopilot; it follows the environment setting until opted out.
+  const autopilotMode = settings?.autopilot?.mode ?? "off";
+  const autopilotOn = !thread?.autopilotOff;
   const designOn = !!thread?.designRuntime;
   const planOn = !!thread?.planRuntimes?.length;
   const interviewOn = !!thread?.interview;
@@ -76,9 +83,16 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
   const [reviewText, setReviewText] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
-  // The optional section starts closed. A waiting schedule opens it, and
-  // cancelling that schedule leaves it open where the user was.
-  const [whenOpen, setWhenOpen] = useState(!!summary?.waiting);
+  // When sits beside the choices on wide windows, so it starts open; the user can
+  // fold it away and the choice sticks.
+  const [whenOpen, setWhenOpen] = useState(true);
+  // The schedule's picks, prompt and single action, shown in the footer.
+  const sched = useSchedule({
+    summary,
+    candidates: setup.scheduleCandidates,
+    schedule: setup.schedule,
+    unschedule: setup.unschedule,
+  });
   const linkRef = useRef<HTMLTextAreaElement>(null);
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
@@ -186,8 +200,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
       setRuntime={setRuntime}
       refreshModels={setup.refreshModels}
       addModel={setup.addModel}
-      modelOptions={setup.modelOptions}
-      harnessOptionsFor={setup.harnessOptionsFor}
+      harnessInfo={setup.harnessInfo}
     />
   );
 
@@ -326,11 +339,45 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
                   persistRole={setup.persistRole}
                   refreshModels={setup.refreshModels}
                   addModel={setup.addModel}
-                  modelOptions={setup.modelOptions}
-                  harnessOptionsFor={setup.harnessOptionsFor}
                   toggleRoleEnabled={setup.toggleRoleEnabled}
                 />
               )}
+            <div className="wizard-autopilot">
+              <span className="wizard-reviewers-label">AutoPilot</span>
+              {autopilotMode === "off" ? (
+                <p className="hint">AutoPilot is off in Settings. Turn it on under Settings → Autopilot to let it pick for this thread.</p>
+              ) : (
+                <>
+                  <div className="view-toggle" role="group" aria-label="AutoPilot">
+                    <button
+                      type="button"
+                      className={autopilotOn ? "primary" : undefined}
+                      aria-pressed={autopilotOn}
+                      disabled={!thread}
+                      onClick={() => !autopilotOn && void setAutopilot(true)}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      className={autopilotOn ? undefined : "primary"}
+                      aria-pressed={!autopilotOn}
+                      disabled={!thread}
+                      onClick={() => autopilotOn && void setAutopilot(false)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                  <p className="hint">
+                    {!autopilotOn
+                      ? "This thread runs on the runtime you pick, every turn."
+                      : autopilotMode === "shadow"
+                        ? "AutoPilot only notes what it would pick for this thread."
+                        : "AutoPilot picks the flow and model for this thread's turns."}
+                  </p>
+                </>
+              )}
+            </div>
           </>
         )}
         {settings && designOn && runtimePickers("Designer", thread?.designRuntime, setup.setDesign)}
@@ -340,8 +387,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
             setPlan={setup.setPlan}
             refreshModels={setup.refreshModels}
             addModel={setup.addModel}
-            modelOptions={setup.modelOptions}
-            harnessOptionsFor={setup.harnessOptionsFor}
+            harnessInfo={setup.harnessInfo}
           />
         )}
         {settings && interviewOn && runtimePickers("Solo", thread?.soloRuntime, setup.setSolo)}
@@ -360,13 +406,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
           <>
             <StatusReportsSection thread={thread} setStatusPeriod={setup.setStatusPeriod} />
             {summary && !summary.parentThreadId ? (
-              <ScheduleSection
-                summary={summary}
-                candidates={setup.scheduleCandidates}
-                threadTitle={setup.threadTitle}
-                schedule={setup.schedule}
-                unschedule={setup.unschedule}
-              />
+              <ScheduleSection summary={summary} threadTitle={setup.threadTitle} draft={sched} />
             ) : (
               <p className="hint">Subthreads run when their parent dispatches them — they can't be scheduled.</p>
             )}
@@ -374,15 +414,23 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
         )}
       </details>
 
+      {/* One footer button: it starts the thread, or it is the schedule's action
+       * while threads are picked or a schedule waits. */}
       <div className="wizard-foot">
         <span className="wizard-summary">
-          {workflows?.pick
-            ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
-            : setupSummary(thread)}
+          {sched.action?.primary
+            ? `Starts after ${sched.chosen.length} running ${sched.chosen.length === 1 ? "thread" : "threads"}`
+            : workflows?.pick
+              ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
+              : setupSummary(thread)}
         </span>
-        <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
-          {opening ? "Fetching the request..." : startLabel}
-        </button>
+        {sched.action ? (
+          <ScheduleButton action={sched.action} className="wizard-start" />
+        ) : (
+          <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
+            {opening ? "Fetching the request..." : startLabel}
+          </button>
+        )}
       </div>
     </div>
   );
