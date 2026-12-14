@@ -9829,15 +9829,6 @@ textarea.review-rules {
   min-height: 0;
   padding: 0 0 20px;
 }
-.threads-starters {
-  align-self: start;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 8px;
-  width: min(560px, 100%);
-  margin: 0 auto;
-  padding-top: 24px;
-}
 .threads-composer {
   width: 100%;
   padding: 0;

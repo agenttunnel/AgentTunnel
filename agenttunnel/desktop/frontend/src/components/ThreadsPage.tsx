@@ -10,7 +10,6 @@ import { GENERAL_ID, GENERAL_PROJECT, placeOf, threadSearchScore } from "../lib/
 import { needsAttention, STATUS_LABEL, threadStatus } from "../lib/threadStatus";
 import { runOfThread, stepProgress, type WorkflowRun } from "../lib/workflow";
 import { WfGlyph } from "./Sidebar/ThreadList";
-import { STARTERS } from "./EmptyChat";
 import { ALT, MOD } from "../lib/navKeys";
 import { isAllThreadsShortcut } from "./SuperView";
 import { ThreadAge } from "./ThreadClock";
@@ -410,22 +409,6 @@ export const ThreadsPage = memo(function ThreadsPage({
                   <kbd>Enter</kbd> start · <kbd>Shift</kbd><kbd>Enter</kbd> newline
                 </span>
               </div>
-            </div>
-            <div className="starters threads-starters" role="list" aria-label="Starter prompts">
-              {STARTERS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  role="listitem"
-                  className="starter"
-                  onClick={() => {
-                    setText(s);
-                    taRef.current?.focus();
-                  }}
-                >
-                  {s}
-                </button>
-              ))}
             </div>
           </div>
         )}
