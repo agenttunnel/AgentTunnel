@@ -258,8 +258,9 @@ Agents coordinate beyond the turn loop:
 ## Autopilot (experimental)
 
 Off by default; turn it on under Settings → Autopilot (`settings.set` with
-`autopilot` for a headless daemon). A decision model picks, from your rules,
-quota and the request:
+`autopilot` for a headless daemon). A new thread follows that setting; its
+setup page can turn Autopilot off for that thread alone (`thread.setAutopilot`).
+A decision model picks, from your rules, quota and the request:
 
 - solo, team or plan-first on a thread's first turn, and the model to use;
 - the model of each task a lead dispatches;

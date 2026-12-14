@@ -639,9 +639,10 @@
   resize: vertical;
   font-family: inherit;
 }
-/* The reviewer count and the workflow pick: one labelled row each, with its hint beneath. */
+/* The reviewer count, the workflow pick and AutoPilot: one labelled row each, with its hint beneath. */
 .wizard-reviewers,
-.wizard-workflow {
+.wizard-workflow,
+.wizard-autopilot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -651,7 +652,8 @@
   color: var(--muted);
 }
 .wizard-reviewers .hint,
-.wizard-workflow .hint {
+.wizard-workflow .hint,
+.wizard-autopilot .hint {
   flex-basis: 100%;
   margin: 0;
 }

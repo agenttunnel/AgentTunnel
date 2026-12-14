@@ -51,12 +51,20 @@ type modelHistory struct {
 	runs, successful int
 }
 
-func (r *Runner) autopilotConfig() (contracts.AutopilotConfig, bool) {
+// autopilotConfig is the environment's Autopilot setup, and whether it acts on
+// this thread: on in shadow or on mode, and the thread has not opted out.
+func (r *Runner) autopilotConfig(ctx context.Context, threadID contracts.ThreadID) (contracts.AutopilotConfig, bool) {
 	if r.settings == nil || r.engine == nil {
 		return contracts.AutopilotConfig{}, false
 	}
 	cfg := r.settings.Autopilot()
-	return cfg, cfg.Mode == contracts.AutopilotShadow || cfg.Mode == contracts.AutopilotOn
+	if cfg.Mode != contracts.AutopilotShadow && cfg.Mode != contracts.AutopilotOn {
+		return cfg, false
+	}
+	if st, err := r.engine.State(ctx, threadID); err == nil && st.AutopilotOff {
+		return cfg, false
+	}
+	return cfg, true
 }
 
 func askFor(cfg contracts.AutopilotConfig) autopilot.Ask {
@@ -138,7 +146,7 @@ func sure(confidence float64) string {
 // Autopilot gave it, so a runtime the user chose afterwards stands. Threads in
 // a mode picked for a purpose (plan, design, review, a council) are left alone.
 func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string) {
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok {
 		return
 	}
@@ -220,7 +228,7 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 // the tasks are recorded. A task the user placed on a runtime, or one resuming
 // a session, keeps it.
 func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) {
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok {
 		return
 	}
@@ -316,9 +324,9 @@ func (t *failureTail) wrap(ctx context.Context, err error) error {
 // autopilotTakes reports whether a failed lead pass that did say something is
 // still Autopilot's to recover: its quota is spent and it dispatched nothing, so
 // keeping the pass would end the turn on the limit message.
-func (r *Runner) autopilotTakes(err error, calls []ToolCall) bool {
+func (r *Runner) autopilotTakes(ctx context.Context, threadID contracts.ThreadID, err error, calls []ToolCall) bool {
 	var he *harnessError
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	return ok && cfg.Mode == contracts.AutopilotOn && len(calls) == 0 &&
 		errors.As(err, &he) && autopilot.RateLimited(he.output)
 }
@@ -329,7 +337,7 @@ func (r *Runner) autopilotTakes(err error, calls []ToolCall) bool {
 // lists the runtimes this run already failed on.
 func (r *Runner) recoverRun(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, task string, rt contracts.LeadRuntime, runErr error, failed []string) (contracts.LeadRuntime, bool) {
 	var he *harnessError
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok || ctx.Err() != nil || !errors.As(runErr, &he) || len(failed) >= maxRecoveries {
 		return rt, false
 	}
@@ -449,7 +457,7 @@ func (r *Runner) redispatch(ctx context.Context, threadID contracts.ThreadID, ag
 // AdviseReview notes in the thread when what a turn changed deserves a review.
 // files and changedLines describe the turn's own diff.
 func (r *Runner) AdviseReview(ctx context.Context, threadID contracts.ThreadID, files []string, changedLines int) {
-	if _, ok := r.autopilotConfig(); !ok {
+	if _, ok := r.autopilotConfig(ctx, threadID); !ok {
 		return
 	}
 	if reason := autopilot.ReviewReason(files, changedLines); reason != "" {

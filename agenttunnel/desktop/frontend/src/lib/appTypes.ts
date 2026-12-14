@@ -65,6 +65,8 @@ export type ThreadState = {
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
   peerMailbox: boolean;
+  /** Opted out of Autopilot; absent means it follows the environment's setting. */
+  autopilotOff?: boolean;
   /** Ralph loop: a solo turn re-runs until its reply reports done. */
   ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
