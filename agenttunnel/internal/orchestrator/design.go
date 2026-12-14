@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -31,6 +32,7 @@ const (
 // steering earns another round that revises the design it just wrote.
 func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.ThreadID, userMessage string, images []providers.ImageInput, rt contracts.LeadRuntime) (err error) {
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
@@ -94,7 +96,6 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		final = design
 	}
 
-	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 		ID:       o.runner.nextID(),
 		Type:     contracts.CmdMessageAppend,
@@ -104,6 +105,8 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		return err
 	}
 	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, final)
+	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	retitle(final)
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -45,6 +46,7 @@ var planLenses = []string{
 // plan it just wrote.
 func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.ThreadID, userMessage string, images []providers.ImageInput, rts []contracts.LeadRuntime) (err error) {
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
@@ -110,7 +112,6 @@ func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.Threa
 		final = plan + note
 	}
 
-	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 		ID:       o.runner.nextID(),
 		Type:     contracts.CmdMessageAppend,
@@ -120,6 +121,8 @@ func (o *Orchestrator) runPlanTurn(ctx context.Context, threadID contracts.Threa
 		return err
 	}
 	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, final)
+	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	retitle(final)
 	return nil
 }

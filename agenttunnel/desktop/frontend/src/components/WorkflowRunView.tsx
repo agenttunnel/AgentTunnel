@@ -206,6 +206,7 @@ export function WorkflowRunView({
             harnesses={harness.all}
             models={harness.models}
             onChange={setDraft}
+            onOpenThread={onOpenThread}
             onDelete={() => {
               if (started(node.id)) {
                 setError(`${node.label || node.key} has already started; it can't be removed`);

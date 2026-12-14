@@ -478,6 +478,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// An auto context-manager run started by this turn must finish before the
 	// turn reports done, so none of its events land after the turn.
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	role, ok := o.runner.roles.Get(contracts.RoleOrchestrator)
 	if !ok {
@@ -752,10 +753,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			return err
 		}
 	}
+	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
 
 	// The first cycle names the thread twice: once from the prompt at the start
 	// of the turn, and now again from the prompt plus what the team actually

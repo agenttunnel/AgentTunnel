@@ -22,6 +22,7 @@ export function WorkflowInspector({
   models,
   onChange,
   onDelete,
+  onOpenThread,
 }: {
   workflow: Workflow;
   node: WfNode;
@@ -29,6 +30,7 @@ export function WorkflowInspector({
   models: Record<string, string[]>;
   onChange: (next: Workflow) => void;
   onDelete: () => void;
+  onOpenThread: (threadId: string) => void;
 }) {
   const patch = (p: Partial<WfNode>) =>
     onChange({ ...workflow, nodes: workflow.nodes.map((n) => (n.id === node.id ? { ...n, ...p } : n)) });
@@ -224,6 +226,11 @@ export function WorkflowInspector({
               <span>File in that thread's deliverables</span>
               <input value={node.source.ref ?? ""} onChange={(e) => patch({ source: { ...node.source!, ref: e.target.value } })} />
             </label>
+          )}
+          {node.source.type === "deliverable" && node.source.threadId?.trim() && (
+            <button type="button" className="ghost sm" onClick={() => onOpenThread(node.source!.threadId!.trim())}>
+              Open thread
+            </button>
           )}
         </>
       )}
