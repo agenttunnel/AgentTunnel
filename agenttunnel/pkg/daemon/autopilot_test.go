@@ -19,8 +19,9 @@ import (
 func TestAutopilotOverRPC(t *testing.T) {
 	decisions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{
-			"flow":  map[string]any{"choice": "solo", "confidence": 0.9},
-			"model": map[string]any{"choice": "opencode/small", "confidence": 0.9},
+			"flow":       map[string]any{"choice": "solo", "confidence": 0.9},
+			"model":      map[string]any{"choice": "opencode/small", "confidence": 0.9},
+			"subthreads": map[string]any{"choice": "keep", "confidence": 0.9},
 		}})
 	}))
 	defer decisions.Close()

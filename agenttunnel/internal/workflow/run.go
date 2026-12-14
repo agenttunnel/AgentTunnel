@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,8 +62,11 @@ type NodeRun struct {
 	ThreadID string     `json:"threadId,omitempty"`
 	// Turn is the thread turn this node is waiting on. The transport sets it
 	// when it sends a turn, so an older finished turn is never read as this one.
-	Turn     int               `json:"turn,omitempty"`
-	Loops    int               `json:"loops,omitempty"`
+	Turn  int `json:"turn,omitempty"`
+	Loops int `json:"loops,omitempty"`
+	// LoopCap is set while the node waits because its loop reached the cap;
+	// a human answers it with approve or revise (an autopilot with a pick).
+	LoopCap  bool              `json:"loopCap,omitempty"`
 	Verdict  string            `json:"verdict,omitempty"`
 	Winner   string            `json:"winner,omitempty"`
 	Vars     map[string]string `json:"vars,omitempty"`
@@ -103,6 +107,8 @@ type Outcome struct {
 	Winner  string
 	Report  string
 	Vars    map[string]string
+	// Note says how an autopilot decision was reached, or why it was not.
+	Note string
 }
 
 // DecisionKind is what a human does at a paused node.
@@ -116,8 +122,8 @@ const (
 	DecideStop    DecisionKind = "stop"
 )
 
-// Decision is a human's answer. Text carries the revision note, or the key of
-// the candidate a pick chose.
+// Decision is a human's answer. Text carries the revision note, the key of
+// the candidate a pick chose, or the option picked for an autopilot decision.
 type Decision struct {
 	Action DecisionKind
 	Text   string
@@ -235,8 +241,7 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 		if n.Mode == ModeMerge {
 			// A merge's branch is the compare's own thread, so it is the winner.
 			nr.Winner = run.keyOf(id)
-			nr.Status = StatusDone
-			break
+			return run.finish(id)
 		}
 		winner := out.Winner
 		if !run.isCandidate(id, winner) {
@@ -248,11 +253,23 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 			return []Action{{Kind: ActPause, Node: id}}
 		}
 		nr.Winner = winner
-		nr.Status = StatusDone
+		return run.finish(id)
+
+	case KindAutopilot:
+		// The answer is the node's verdict, which its arrows branch on. An
+		// answer that is not one of its options is a human's call.
+		nr.Verdict, nr.Note = "", out.Note
+		if !slices.ContainsFunc(n.DecisionOptions(), func(o Option) bool { return o.Name == out.Verdict }) {
+			nr.Status = StatusWaiting
+			return []Action{{Kind: ActPause, Node: id}}
+		}
+		nr.Verdict = out.Verdict
+		return run.finish(id)
 
 	default:
-		nr.Status = StatusDone
+		return run.finish(id)
 	}
+	// An approving review: reviews do not start loops.
 	return run.advance()
 }
 
@@ -268,18 +285,43 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 	n := run.node(id)
 	switch d.Action {
 	case DecideApprove:
-		if nr.Status != StatusWaiting || (n.Kind != KindHuman && n.Kind != KindReview) {
+		if run.atLoopCap(id) {
+			if n.Kind == KindAutopilot {
+				// Its answer is what took the loop, so approving it would
+				// keep looping or end the run; the human picks an option.
+				return nil, fmt.Errorf("pick an option for %q; approve does not apply at its loop cap", id)
+			}
+			// Approving at the cap leaves the loop: the node's result stands.
+			nr.Note = "approved by a human"
+			nr.Status, nr.LoopCap = StatusDone, false
+			return run.advance(), nil
+		}
+		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for approval", id)
 		}
-		if n.Kind == KindReview {
-			nr.Verdict = "APPROVE"
-		}
 		nr.Note = "approved by a human"
+		switch n.Kind {
+		case KindReview:
+			nr.Verdict = "APPROVE"
+		case KindAutopilot:
+			// A human's approval continues: every arrow that holds is taken,
+			// and so is the loop when it holds.
+			nr.Verdict = OptionContinue
+			return run.finish(id), nil
+		}
 		nr.Status = StatusDone
 		return run.advance(), nil
 
 	case DecideRevise:
-		if nr.Status != StatusWaiting || (n.Kind != KindHuman && n.Kind != KindReview) {
+		if run.atLoopCap(id) {
+			if strings.TrimSpace(d.Text) == "" {
+				return nil, errors.New("a revision needs text")
+			}
+			// A human's revision gives the loop a fresh budget of passes.
+			nr.Loops = 0
+			return run.revise(run.loopEdge(id).To, d.Text), nil
+		}
+		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for a decision", id)
 		}
 		if strings.TrimSpace(d.Text) == "" {
@@ -296,6 +338,15 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		return run.revise(target, d.Text), nil
 
 	case DecidePick:
+		if nr.Status == StatusWaiting && n.Kind == KindAutopilot {
+			// A human answers the decision the model could not make.
+			if !slices.ContainsFunc(n.DecisionOptions(), func(o Option) bool { return o.Name == d.Text }) {
+				return nil, fmt.Errorf("%q is not an option of %q", d.Text, id)
+			}
+			nr.Verdict = d.Text
+			nr.Note = "decided by a human"
+			return run.finish(id), nil
+		}
 		if nr.Status != StatusWaiting || n.Kind != KindCompare {
 			return nil, fmt.Errorf("node %q is not waiting for a pick", id)
 		}
@@ -305,8 +356,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		}
 		nr.Winner = winner
 		nr.Note = "picked by a human"
-		nr.Status = StatusDone
-		return run.advance(), nil
+		return run.finish(id), nil
 
 	case DecideRetry:
 		if nr.Status != StatusFailed {
@@ -454,9 +504,12 @@ func (r *Run) advance() []Action {
 			acts = append(acts, Action{Kind: ActPause, Node: id})
 		case KindCompare:
 			if len(taken) == 1 {
-				// A lone candidate passes through: nothing to compare.
+				// A lone candidate passes through: nothing to compare, but
+				// its loop is still checked.
 				nr.Winner = r.keyOf(taken[0].From)
-				nr.Status = StatusDone
+				if more := r.loopBack(id); more != nil {
+					acts = live(r, append(acts, more...))
+				}
 				continue
 			}
 			nr.Status = StatusRunning
@@ -473,17 +526,120 @@ func (r *Run) advance() []Action {
 	return acts
 }
 
+// finish settles a node whose result is in. When its loop edge is taken the
+// loop target runs again with the node's report as feedback, and at the loop
+// cap the node waits for a human instead; otherwise the node is done and the
+// run advances.
+func (r *Run) finish(id string) []Action {
+	if acts := r.loopBack(id); acts != nil {
+		return acts
+	}
+	return r.advance()
+}
+
+// loopBack takes id's loop when it holds and returns the revise or pause; when
+// it does not, id is done and loopBack returns nil.
+func (r *Run) loopBack(id string) []Action {
+	nr := r.Nodes[id]
+	nr.LoopCap = false
+	e := r.loopEdge(id)
+	if e == nil || !r.loopTaken(id, *e) {
+		nr.Status = StatusDone
+		return nil
+	}
+	if nr.Loops >= e.loopCap() {
+		nr.Status, nr.LoopCap = StatusWaiting, true
+		nr.Note = fmt.Sprintf("loop cap of %d reached", e.loopCap())
+		return []Action{{Kind: ActPause, Node: id}}
+	}
+	nr.Loops++
+	return r.revise(e.To, r.loopFeedback(id))
+}
+
+// live drops the starts and pauses of nodes a revise in the same pass reset,
+// so the transport never runs a turn the run no longer waits on.
+func live(r *Run, acts []Action) []Action {
+	return slices.DeleteFunc(acts, func(a Action) bool {
+		switch a.Kind {
+		case ActStart, ActRevise:
+			return r.Nodes[a.Node].Status != StatusRunning
+		case ActPause:
+			return r.Nodes[a.Node].Status != StatusWaiting
+		}
+		return false
+	})
+}
+
+// loopTaken reports whether a finished node goes round its loop: When holds,
+// read with the node's own result in place, or, for an unconditioned loop out of
+// an autopilot decision, the answer was not stop.
+func (r *Run) loopTaken(id string, e Edge) bool {
+	if e.When == "" {
+		return r.node(id).Kind != KindAutopilot || r.Nodes[id].Verdict != OptionStop
+	}
+	expr, err := ParseExpr(e.When)
+	return err == nil && expr.Eval(r.Vars())
+}
+
+// loopFeedback is what a loop sends back: the node's report, or for an
+// autopilot decision (which writes none) the work it judged.
+func (r *Run) loopFeedback(id string) string {
+	if rep := r.Nodes[id].Report; rep != "" || r.node(id).Kind != KindAutopilot {
+		return rep
+	}
+	var parts []string
+	for _, up := range r.Taken(id) {
+		if rep := r.Nodes[up].Report; rep != "" {
+			parts = append(parts, rep)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// loopEdge is the loop edge out of id, or nil.
+func (r *Run) loopEdge(id string) *Edge {
+	for i := range r.Def.Edges {
+		if e := &r.Def.Edges[i]; e.Loop && e.From == id {
+			return e
+		}
+	}
+	return nil
+}
+
+// atLoopCap reports whether id is waiting because its loop reached the cap, not
+// for a missing winner or an autopilot answer.
+func (r *Run) atLoopCap(id string) bool {
+	nr := r.Nodes[id]
+	return nr.Status == StatusWaiting && nr.LoopCap
+}
+
+// backTarget is where id's loop or revise edge points, or "".
+func (r *Run) backTarget(id string) string {
+	if e := r.loopEdge(id); e != nil {
+		return e.To
+	}
+	return r.reviseEdgeTarget(id)
+}
+
 // revise sends feedback to target and resets everything downstream of it, so
 // the stages after it run again once it finishes. The target starts at once.
+//
+// A loop or review nested inside the reset (its own edge points strictly
+// after target) starts a fresh budget of passes. One whose edge points at
+// target or before it keeps counting: it is the loop that called this revise,
+// or an outer one, and resetting it would let two loops refill each other.
 func (r *Run) revise(target, feedback string) []Action {
-	ordinary := ordinaryEdges(r.Def)
-	for _, id := range descendants(target, ordinary) {
+	down := descendants(target, ordinaryEdges(r.Def))
+	for _, id := range down {
 		nr := r.Nodes[id]
-		nr.Status = StatusPending
+		nr.Status, nr.LoopCap = StatusPending, false
 		nr.Verdict, nr.Winner, nr.Vars, nr.Report, nr.Feedback, nr.Note = "", "", nil, "", "", ""
+		if bt := r.backTarget(id); bt != "" && slices.Contains(down, bt) {
+			nr.Loops = 0
+		}
 	}
 	tn := r.Nodes[target]
-	tn.Status = StatusRunning
+	tn.Status, tn.LoopCap = StatusRunning, false
 	tn.Verdict, tn.Winner, tn.Vars, tn.Report, tn.Note = "", "", nil, "", ""
 	tn.Feedback = feedback
 	return []Action{{Kind: ActRevise, Node: target, Feedback: feedback}}
@@ -513,7 +669,7 @@ func (r *Run) complete() bool {
 }
 
 // takenEdges are the incoming edges that carry work now: the source is done, its
-// condition holds, and a review source approved.
+// condition holds, a review source approved, and an autopilot source did not stop.
 func (r *Run) takenEdges(ins []Edge) []Edge {
 	var vars map[string]string
 	var out []Edge
@@ -522,8 +678,17 @@ func (r *Run) takenEdges(ins []Edge) []Edge {
 		if src.Status != StatusDone {
 			continue
 		}
-		if r.node(e.From).Kind == KindReview && src.Verdict != "APPROVE" {
-			continue
+		switch r.node(e.From).Kind {
+		case KindReview:
+			if src.Verdict != "APPROVE" {
+				continue
+			}
+		case KindAutopilot:
+			// A conditioned arrow branches on the answer below; a plain one
+			// carries work unless the answer was stop.
+			if e.When == "" && src.Verdict == OptionStop {
+				continue
+			}
 		}
 		if e.When != "" {
 			if vars == nil {

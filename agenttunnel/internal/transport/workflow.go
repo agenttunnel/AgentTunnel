@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
@@ -29,6 +30,12 @@ type workflowRunner struct {
 	mu   sync.Mutex
 	runs map[string]*workflow.Run
 	wake chan struct{}
+	// ctx bounds the autopilot asks the runner starts; asking holds the ask
+	// out for each autopilot node, by run and node, as the node's turn.
+	ctx    context.Context
+	asking map[string]int
+	// ask replaces the decision model in tests.
+	ask autopilot.Ask
 }
 
 // SetWorkflowNotifier installs the callback the daemon uses to tell clients a
@@ -53,7 +60,7 @@ func (d *Dispatcher) StartWorkflows(ctx context.Context) func() {
 	// The wake channel is read under the runner lock elsewhere (wfWake), so
 	// the write takes it too.
 	d.wf.mu.Lock()
-	d.wf.wake = wake
+	d.wf.wake, d.wf.ctx = wake, loopCtx
 	d.wf.mu.Unlock()
 	d.wfLoad()
 
@@ -155,6 +162,7 @@ func (d *Dispatcher) wfScan(ctx context.Context) {
 	d.wf.mu.Lock()
 	defer d.wf.mu.Unlock()
 	for _, r := range d.wf.runs {
+		d.wfResumeDecisions(r)
 		d.wfSettle(ctx, r)
 	}
 }
@@ -203,6 +211,10 @@ func (d *Dispatcher) wfDrain(ctx context.Context, r *workflow.Run, acts []workfl
 		a := queue[0]
 		queue = queue[1:]
 		if a.Kind != workflow.ActStart && a.Kind != workflow.ActRevise {
+			continue
+		}
+		if n := r.NodeDef(a.Node); n != nil && n.Kind == workflow.KindAutopilot {
+			d.wfDecide(r, a.Node)
 			continue
 		}
 		if err := d.wfStart(ctx, r, a.Node, a.Feedback); err != nil {
@@ -520,7 +532,7 @@ func (d *Dispatcher) wfUpstream(ctx context.Context, r *workflow.Run, id string)
 }
 
 // wfThreadOf resolves the thread that carries a node's work: its own thread,
-// a compare's winner, or the stage a human gate passed through.
+// a compare's winner, or the stage a gate passed through.
 func (d *Dispatcher) wfThreadOf(r *workflow.Run, id string) string {
 	n := r.NodeDef(id)
 	nr := r.Nodes[id]
@@ -532,7 +544,7 @@ func (d *Dispatcher) wfThreadOf(r *workflow.Run, id string) string {
 		if w := r.NodeByKey(nr.Winner); w != nil && w.ID != id {
 			return d.wfThreadOf(r, w.ID)
 		}
-	case workflow.KindHuman:
+	case workflow.KindHuman, workflow.KindAutopilot:
 		for _, up := range r.Taken(id) {
 			if t := d.wfThreadOf(r, up); t != "" {
 				return t

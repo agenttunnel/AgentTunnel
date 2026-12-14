@@ -6,25 +6,49 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 )
 
-// TestServeHelperProcess is the fake llama-server: the test binary re-executed
-// with AT_SERVE_HELPER set. It answers /health on the --port it was given until
+// TestServeHelperProcess is the fake llama-server and docker: the test binary
+// re-executed with AT_SERVE_HELPER set. It appends its arguments to
+// AT_SERVE_RECORD when that is set. As "docker rm" it exits; otherwise it
+// answers /health on the host side of a -p mapping, or else on --port, until
 // the daemon kills it. Without the variable it does nothing.
 func TestServeHelperProcess(t *testing.T) {
 	if os.Getenv("AT_SERVE_HELPER") != "1" {
 		return
 	}
-	port := ""
-	for i, a := range os.Args {
-		if a == "--port" && i+1 < len(os.Args) {
-			port = os.Args[i+1]
+	args := os.Args
+	for i, a := range args {
+		if a == "--" {
+			args = args[i+1:]
+			break
 		}
 	}
+	if rec := os.Getenv("AT_SERVE_RECORD"); rec != "" {
+		f, err := os.OpenFile(rec, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintln(f, strings.Join(args, " "))
+			f.Close()
+		}
+	}
+	if len(args) > 0 && args[0] == "rm" {
+		os.Exit(0)
+	}
+	port := ""
+	for i, a := range args {
+		if a == "--port" && i+1 < len(args) && port == "" {
+			port = args[i+1]
+		}
+		if a == "-p" && i+1 < len(args) {
+			port = strings.Split(args[i+1], ":")[1]
+		}
+	}
+	fmt.Println("loading model")
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -43,7 +67,7 @@ func newTestServer(t *testing.T) (*Server, <-chan struct{}) {
 	t.Setenv("AT_SERVE_HELPER", "1")
 	changes := make(chan struct{}, 64)
 	s := NewServer(context.Background(), func() { changes <- struct{}{} })
-	s.binary = os.Args[0]
+	s.binary, s.docker = os.Args[0], os.Args[0]
 	// "--" ends the test binary's own flags, so llama-server flags pass through.
 	s.prefix = []string{"-test.run=^TestServeHelperProcess$", "--"}
 	return s, changes
@@ -125,5 +149,107 @@ func TestServeRefusesANonLoopbackEndpoint(t *testing.T) {
 	st := s.Status()
 	if st.State != Failed || !strings.Contains(st.Error, "loopback") {
 		t.Fatalf("remote endpoint: %+v, want failed with a loopback hint", st)
+	}
+}
+
+func TestServeDockerRunsAndRemovesItsOwnContainer(t *testing.T) {
+	s, changes := newTestServer(t)
+	record := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("AT_SERVE_RECORD", record)
+	port := freePort(t)
+	name := containerName(port)
+
+	s.Apply(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimeDocker, Endpoint: "http://127.0.0.1:" + port})
+	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimeDocker {
+		t.Fatalf("running status %+v, want the docker runtime", st)
+	}
+	s.Stop()
+
+	raw, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	rm := "rm -f " + name
+	// A leftover is removed before the run, and the container after it.
+	if len(calls) != 3 || calls[0] != rm || calls[2] != rm {
+		t.Fatalf("docker calls:\n%s\nwant %q, the run, %q", raw, rm, rm)
+	}
+	for _, want := range []string{"run --rm --name " + name, "-p 127.0.0.1:" + port + ":8080", ServeImage, ServeModel} {
+		if !strings.Contains(calls[1], want) {
+			t.Fatalf("docker run %q lacks %q", calls[1], want)
+		}
+	}
+	if conn, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+		conn.Close()
+		t.Fatal("port still answers after Stop")
+	}
+}
+
+func TestServeSwitchingRuntimeRestarts(t *testing.T) {
+	s, changes := newTestServer(t)
+	cfg := contracts.AutopilotConfig{Serve: true, Endpoint: "http://127.0.0.1:" + freePort(t)}
+	s.Apply(cfg)
+	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimeLocal {
+		t.Fatalf("status %+v, want the local runtime", st)
+	}
+	cfg.Runtime = contracts.AutopilotRuntimeDocker
+	s.Apply(cfg)
+	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimeDocker {
+		t.Fatalf("status %+v, want the docker runtime", st)
+	}
+	s.Stop()
+}
+
+func TestServeMissingDockerFailsWithAHint(t *testing.T) {
+	s, changes := newTestServer(t)
+	s.docker = "agenttunnel-no-such-docker"
+	s.Apply(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimeDocker, Endpoint: "http://127.0.0.1:" + freePort(t)})
+
+	st := waitState(t, s, changes, Failed)
+	if !strings.Contains(st.Error, "docker is not on PATH") {
+		t.Fatalf("error %q does not say docker is missing", st.Error)
+	}
+	if _, text, _ := s.Logs(0); !strings.Contains(text, "docker is not on PATH") {
+		t.Fatalf("logs %q do not carry the failure", text)
+	}
+}
+
+func TestServeLogsAreSentOnlyWhenTheyChange(t *testing.T) {
+	s, changes := newTestServer(t)
+	s.Apply(contracts.AutopilotConfig{Serve: true, Endpoint: "http://127.0.0.1:" + freePort(t)})
+	waitState(t, s, changes, Running)
+	defer s.Stop()
+
+	seq, text, changed := s.Logs(0)
+	if !changed || !strings.Contains(text, "loading model") || !strings.Contains(text, "$ ") {
+		t.Fatalf("first read: changed=%v text=%q, want the command and the model's output", changed, text)
+	}
+	if again, text, changed := s.Logs(seq); changed || text != "" || again != seq {
+		t.Fatalf("read at the current seq: seq=%d changed=%v text=%q, want nothing new", again, changed, text)
+	}
+}
+
+func TestLogsKeepTheLastDrawOfAProgressBar(t *testing.T) {
+	got := readable("start\r\ndownload 10%\rdownload 50%\rdownload 100%\nready")
+	if want := "start\ndownload 100%\nready"; got != want {
+		t.Fatalf("readable = %q, want %q", got, want)
+	}
+}
+
+func TestLogBufferKeepsWholeLinesWithinItsBound(t *testing.T) {
+	var l logBuffer
+	line := strings.Repeat("x", 99) + "\n"
+	for range logMax/len(line) + 50 {
+		_, _ = l.Write([]byte(line))
+	}
+	text := l.text()
+	if len(text) > logMax || !strings.HasPrefix(text, "x") || strings.Contains(text, "\nx\n") {
+		t.Fatalf("kept %d bytes, starting %q", len(text), text[:20])
+	}
+	for _, ln := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if len(ln) != 99 {
+			t.Fatalf("a cut line survived: %d bytes", len(ln))
+		}
 	}
 }

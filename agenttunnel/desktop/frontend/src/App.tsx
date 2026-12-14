@@ -19,6 +19,7 @@ import {
   rediscover,
   Rpc,
   setKeepRunning as emitKeepRunning,
+  setIslandEnabled as emitIslandEnabled,
   type Conn,
 } from "./lib/rpc";
 import {
@@ -435,6 +436,8 @@ export default function App() {
   // daemon WebSocket.
   const [conn, setConn] = useState<Conn | null>(null);
   const [keepRunning, setKeepRunningState] = useState(false);
+  // null: this shell has no status island to toggle.
+  const [island, setIslandState] = useState<boolean | null>(null);
 
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1362,6 +1365,7 @@ export default function App() {
       });
       setConn(conn);
       setKeepRunningState(!!conn.keepRunning);
+      setIslandState(typeof conn.island === "boolean" ? conn.island : null);
       // The titlebar's Updates checks for updates themselves.
       // Read-and-clear on the daemon: a null answer means nothing is pending.
       rpc
@@ -2467,6 +2471,19 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Turns Autopilot on or off for the active thread alone. Off keeps the
+   * thread on the runtime its user picked, whatever the environment setting. */
+  const setAutopilot = async (enabled: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setAutopilot", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Sets how often a running turn reports workflow status; 0 turns it off. */
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
@@ -2899,12 +2916,6 @@ export default function App() {
     pendingTab.current = null;
     setTab(p.tab);
   }, [activeId, setTab]);
-  // A starter prompt from the empty chat lands in the composer, unsent.
-  const pickStarter = useLatestCallback((text: string) => {
-    setInput(text);
-    pendingCaret.current = text.length;
-    taRef.current?.focus();
-  });
   // The empty chat's "Change setup": back to the setup view for this thread.
   const changeSetup = useLatestCallback(() => setSetupReadyId(null));
   // The Review tab unmounts when left; each thread keeps its place in it.
@@ -3121,6 +3132,12 @@ export default function App() {
   const toggleKeepRunning = useCallback((enabled: boolean) => {
     setKeepRunningState(enabled);
     emitKeepRunning(enabled);
+  }, []);
+
+  /** Persists the shell's status island flag; it applies on the next launch. */
+  const toggleIsland = useCallback((enabled: boolean) => {
+    setIslandState(enabled);
+    emitIslandEnabled(enabled);
   }, []);
 
   const updateRole = useCallback((id: string, patch: Partial<RoleConfigView>) => {
@@ -3747,6 +3764,8 @@ export default function App() {
       attached={!!conn?.attached}
       keepRunning={keepRunning}
       onToggleKeepRunning={toggleKeepRunning}
+      island={island}
+      onToggleIsland={toggleIsland}
       onSaveThreadDefaults={saveThreadDefaults}
       onClose={closeSettings}
       harnessOptionsFor={harnessOptionsFor}
@@ -4700,7 +4719,6 @@ export default function App() {
                     persistRole={persistRole}
                     refreshModels={refreshModels}
                     addModel={addModel}
-                    modelOptions={modelOptions}
                     harnessOptionsFor={harnessOptionsFor}
                     toggleRoleEnabled={toggleRoleEnabled}
                     setStatusPeriod={setStatusPeriod}
@@ -4717,6 +4735,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
+                    setAutopilot={setAutopilot}
                     openReview={openReviewLinks}
                     workflows={
                       settings?.workflows
@@ -4738,7 +4757,6 @@ export default function App() {
                   mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
-                  onStarter={pickStarter}
                 />
               )}
               <MessageActionsContext.Provider value={messageActions}>
@@ -4905,7 +4923,6 @@ export default function App() {
                 mode={thread.interview ? "interview" : runMode(thread)}
                 summary={setupSummary(thread)}
                 onChangeSetup={changeSetup}
-                onStarter={pickStarter}
               />
             )}
           </>
@@ -5022,7 +5039,6 @@ export default function App() {
                   persistRole={persistRole}
                   refreshModels={refreshModels}
                   addModel={addModel}
-                  modelOptions={modelOptions}
                   harnessOptionsFor={harnessOptionsFor}
                   toggleRoleEnabled={toggleRoleEnabled}
                   setStatusPeriod={setStatusPeriod}

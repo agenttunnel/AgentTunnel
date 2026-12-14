@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,11 @@ var openOnConnect atomic.Value // string
 // the window) instead of attaching as a second app that would stack a second
 // pill on the same housing.
 var islandLive atomic.Bool
+
+// islandEnabled mirrors desktop-prefs.json's island flag. newApp reads it once
+// to decide whether to install the island, so a toggle applies on the next
+// launch; later reads give the settings toggle the saved value.
+var islandEnabled atomic.Bool
 
 // relock, set by the app that owns the launch lock (only runOwned), rewrites
 // it after a keep-running close dropped it: while this process can show a
@@ -143,7 +149,9 @@ func main() {
 		return
 	}
 
-	keepRunning.Store(loadPrefs(state).KeepRunning)
+	saved := loadPrefs(state)
+	keepRunning.Store(saved.KeepRunning)
+	islandEnabled.Store(saved.Island)
 
 	// A daemon someone else owns (an `agenttunnel` autostart, or a desktop left in the
 	// background) answers discovery. Attach to it: never start a second daemon
@@ -264,7 +272,7 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 			// back, the launch lock stays too: a fresh `agenttunnel` forwards
 			// to the pill (which recreates this window) instead of attaching
 			// as a second app — and a second pill on the same notch. Without
-			// the island (other platforms), the old behaviour stands: drop
+			// the island (other platforms, or turned off), the old behaviour stands: drop
 			// the lock so a fresh start attaches and gets a window.
 			if !islandLive.Load() {
 				_ = os.Remove(lockPath(state))
@@ -335,7 +343,17 @@ func (c shellConn) payload() map[string]any {
 		"host":         c.host,
 		"attached":     c.attached,
 		"keepRunning":  keepRunning.Load(),
+		// Only where the island can run; the UI hides its toggle otherwise.
+		"island": islandPayload(),
 	}
+}
+
+// islandPayload is the saved island flag, or nil on platforms without one.
+func islandPayload() any {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	return islandEnabled.Load()
 }
 
 // clientAssets serves the embedded SPA. The index is seeded with the saved
@@ -545,7 +563,9 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 	// An owned daemon has no standalone atd to hold the chord, so this process
 	// does. An attached app leaves it to the daemon it talks to.
 	launcher := installOverlay(app, mode)
-	installIsland(app, mode)
+	if islandEnabled.Load() {
+		installIsland(app, mode)
+	}
 	if mode == overlaySpawned {
 		// The daemon started this process for a press that has already happened:
 		// show the panel once the event loop is up, then it dismisses as usual.
@@ -617,7 +637,17 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 		data, _ := e.Data.(map[string]any)
 		enabled, _ := data["enabled"].(bool)
 		keepRunning.Store(enabled)
-		if err := savePrefs(state, prefs{KeepRunning: enabled}); err != nil {
+		if err := updatePrefs(state, func(p *prefs) { p.KeepRunning = enabled }); err != nil {
+			log.Printf("agenttunnel-desktop: save desktop preferences: %v", err)
+		}
+	})
+	// Persist the status island flag. The island is built at launch, so the
+	// change takes effect on the next start.
+	app.Event.On("at:island-enabled", func(e *application.CustomEvent) {
+		data, _ := e.Data.(map[string]any)
+		enabled, _ := data["enabled"].(bool)
+		islandEnabled.Store(enabled)
+		if err := updatePrefs(state, func(p *prefs) { p.Island = enabled }); err != nil {
 			log.Printf("agenttunnel-desktop: save desktop preferences: %v", err)
 		}
 	})

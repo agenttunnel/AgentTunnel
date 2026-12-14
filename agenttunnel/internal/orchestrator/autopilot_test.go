@@ -3,20 +3,27 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
 // decisionServer is a System One server that gives each question the answer
-// listed for its name.
-func decisionServer(t *testing.T, answers map[string]string) string {
+// listed for its name. Unless a test says otherwise, nothing is split and no
+// workflow fits.
+func decisionServer(t *testing.T, listed map[string]string) string {
 	t.Helper()
+	answers := map[string]string{"subthreads": "keep", "workflow": "none"}
+	maps.Copy(answers, listed)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Questions map[string]json.RawMessage `json:"questions"`
@@ -93,6 +100,24 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	state, notes = autopilotNotes(t, eng, ctx)
 	if state.SoloRuntime.Model != "mine" || len(notes) != 1 {
 		t.Fatalf("user's choice was overridden: %+v %q", state.SoloRuntime, notes)
+	}
+}
+
+func TestAutopilotOptedOutThreadKeepsItsRuntime(t *testing.T) {
+	r, eng, ctx := modelHarness(t)
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/small"}))
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode, Model: "mine"})
+	off := false
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "ap-off", Type: contracts.CmdAutopilotSet, ThreadID: "t1", Autopilot: &off}); err != nil {
+		t.Fatal(err)
+	}
+	beginTurn(t, eng, ctx, "turn", "fix the typo")
+	if err := New(r).RunTurn(ctx, "t1", "fix the typo"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if !state.AutopilotOff || state.SoloRuntime.Model != "mine" || len(notes) != 0 {
+		t.Fatalf("opted-out thread was routed: off=%v runtime=%+v notes=%q", state.AutopilotOff, state.SoloRuntime, notes)
 	}
 }
 
@@ -225,5 +250,102 @@ func TestAutopilotRecoversALeadThatOnlyAnnouncedItsLimit(t *testing.T) {
 	state, notes := autopilotNotes(t, eng, ctx)
 	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
 		t.Fatalf("lead = %s on %q: %q", a.Status, a.Model, notes)
+	}
+}
+
+// promptHarness answers every run and keeps what it was told. Title
+// generation spawns off the turn and can still be appending when the turn
+// returns, so the log is locked and its snapshot drops title sessions.
+func promptHarness(t *testing.T) (*Runner, *domain.Engine, context.Context, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var prompts []string
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		if !strings.Contains(spec.Prompt, "Name this coding session") {
+			mu.Lock()
+			prompts = append(prompts, spec.SystemPrompt+spec.Prompt)
+			mu.Unlock()
+		}
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", `printf '{"type":"text","text":"done"}\n'`}, PromptVia: "stdin"}, nil
+	})
+	return r, eng, ctx, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), prompts...)
+	}
+}
+
+func TestAutopilotDecidesSubthreads(t *testing.T) {
+	const offered, told = "## Subthreads", "Autopilot decided this request should be split"
+	for _, flow := range []string{contracts.FlowSolo, contracts.FlowTeam} {
+		for choice, split := range map[string]bool{"split": true, "keep": false} {
+			t.Run(flow+" "+choice, func(t *testing.T) {
+				r, eng, ctx, prompts := promptHarness(t)
+				useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": flow, "model": "opencode/small", "subthreads": choice}))
+				beginTurn(t, eng, ctx, "turn", "build both halves")
+				if err := New(r).RunTurn(ctx, "t1", "build both halves"); err != nil {
+					t.Fatalf("run turn: %v", err)
+				}
+				got := strings.Join(prompts(), "\n")
+				if strings.Contains(got, offered) != split || strings.Contains(got, told) != split {
+					t.Fatalf("split=%v, prompt:\n%s", split, got)
+				}
+				_, notes := autopilotNotes(t, eng, ctx)
+				want := "without subthreads"
+				if split {
+					want = "split into subthreads"
+				}
+				if len(notes) != 1 || !strings.Contains(notes[0], want) {
+					t.Fatalf("notes = %q", notes)
+				}
+				// The decision was about that turn alone.
+				if _, ok := r.pilot.split["t1"]; ok {
+					t.Fatal("the decision outlived its turn")
+				}
+			})
+		}
+	}
+}
+
+func TestAutopilotHandsARequestToAWorkflow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode     contracts.AutopilotMode
+		startErr error
+		starts   int
+		runs     bool // whether the thread works the request itself
+		note     string
+	}{
+		"on":           {mode: contracts.AutopilotOn, starts: 1, note: `Autopilot started the workflow "Ship it"`},
+		"shadow":       {mode: contracts.AutopilotShadow, runs: true, note: `would start the workflow "Ship it"`},
+		"cannot start": {mode: contracts.AutopilotOn, startErr: errors.New("no harness"), starts: 1, runs: true, note: "could not start it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, eng, ctx, prompts := promptHarness(t)
+			var started []string
+			r.workflows = func() []autopilot.Workflow {
+				return []autopilot.Workflow{{Name: "Ship it", Start: func(_ context.Context, id contracts.ThreadID, task string) error {
+					started = append(started, string(id)+": "+task)
+					return tc.startErr
+				}}}
+			}
+			useAutopilot(r, tc.mode, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/small", "workflow": "Ship it"}))
+			beginTurn(t, eng, ctx, "turn", "ship the feature")
+			if err := New(r).RunTurn(ctx, "t1", "ship the feature"); err != nil {
+				t.Fatalf("run turn: %v", err)
+			}
+			state, notes := autopilotNotes(t, eng, ctx)
+			if len(started) != tc.starts || tc.starts == 1 && started[0] != "t1: ship the feature" {
+				t.Fatalf("started = %q", started)
+			}
+			if ran := len(prompts()); (ran > 0) != tc.runs {
+				t.Fatalf("thread ran %d times", ran)
+			}
+			if len(notes) == 0 || !strings.Contains(notes[0], tc.note) {
+				t.Fatalf("notes = %q", notes)
+			}
+			if turnOf(t, state).EndedAt.IsZero() {
+				t.Fatal("the turn did not end")
+			}
+		})
 	}
 }

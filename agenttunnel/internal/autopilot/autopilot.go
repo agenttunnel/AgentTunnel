@@ -90,13 +90,49 @@ func quota(m contracts.AutopilotModel, limits []contracts.HarnessLimits, now tim
 	return strings.Join(used, ", "), spent
 }
 
-// Route is who should take a piece of work. Flow is empty when it was not
-// asked for.
+// Workflow is a saved workflow a request may be handed to. About says what it
+// does, for the decision model. Start runs it on a thread; an error means it did
+// not get going and the thread should work the request itself.
+type Workflow struct {
+	Name  string
+	About string
+	Start func(ctx context.Context, threadID contracts.ThreadID, task string) error
+}
+
+// Extra says what Pick decides besides the model.
+type Extra struct {
+	// Flow asks how the request should be worked.
+	Flow bool
+	// Subthreads asks whether it should be split into subthreads.
+	Subthreads bool
+	// Workflows offers these saved workflows for the request.
+	Workflows []Workflow
+}
+
+// Route is who should take a piece of work. Flow is empty, Split is nil and
+// Workflow is nil when they were not asked for; a nil Workflow also means none
+// fits.
 type Route struct {
-	Flow           string
-	FlowConfidence float64
-	Model          Candidate
-	Confidence     float64
+	Flow               string
+	FlowConfidence     float64
+	Model              Candidate
+	Confidence         float64
+	Split              *bool
+	SplitConfidence    float64
+	Workflow           *Workflow
+	WorkflowConfidence float64
+}
+
+const (
+	splitYes = "split"
+	splitNo  = "keep"
+	// noWorkflow is the choice that leaves a request in its thread.
+	noWorkflow = "none"
+)
+
+var splitCriteria = map[string]string{
+	splitYes: "several parts that could each ship as their own pull request: each reviewed, tested and merged on its own, without waiting on the rest",
+	splitNo:  "one pull request: a single change, parts that depend on each other, or a request that changes nothing",
 }
 
 var flowCriteria = map[string]string{
@@ -105,9 +141,9 @@ var flowCriteria = map[string]string{
 	contracts.FlowPlan: "write a plan for the user to approve before changing anything: vague, risky or architectural work",
 }
 
-// Pick asks which model should do task and, withFlow, how it should be worked.
+// Pick asks which model should do task, and whatever else extra asks for.
 // candidates must not be empty.
-func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candidate, withFlow bool) (Route, error) {
+func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candidate, extra Extra) (Route, error) {
 	questions := map[string]Question{}
 	if len(candidates) > 1 {
 		questions["model"] = Question{
@@ -116,11 +152,33 @@ func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candida
 			Criteria:     criteria(candidates),
 		}
 	}
-	if withFlow {
+	if extra.Flow {
 		questions["flow"] = Question{
 			Type:         "choice",
 			Instructions: withRules("How should this task be worked?", rules),
 			Criteria:     flowCriteria,
+		}
+	}
+	if extra.Subthreads {
+		questions["subthreads"] = Question{
+			Type:         "choice",
+			Instructions: withRules("Should this task be split into subthreads, separate threads that each open their own pull request?", rules),
+			Criteria:     splitCriteria,
+		}
+	}
+	workflows := map[string]Workflow{}
+	if len(extra.Workflows) > 0 {
+		choices := map[string]string{noWorkflow: "no saved workflow: work the request in this thread, the right answer unless one clearly calls for a workflow's stages"}
+		for _, w := range extra.Workflows {
+			if _, taken := choices[w.Name]; taken || len(choices) == maxOptions {
+				continue
+			}
+			choices[w.Name], workflows[w.Name] = w.About, w
+		}
+		questions["workflow"] = Question{
+			Type:         "choice",
+			Instructions: withRules("Does this task need one of the saved multi-stage workflows?", rules),
+			Criteria:     choices,
 		}
 	}
 	route := Route{Model: candidates[0], Confidence: 1}
@@ -136,6 +194,15 @@ func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candida
 	}
 	if a, ok := answers["flow"]; ok {
 		route.Flow, route.FlowConfidence = a.Choice, a.Confidence
+	}
+	if a, ok := answers["subthreads"]; ok {
+		split := a.Choice == splitYes
+		route.Split, route.SplitConfidence = &split, a.Confidence
+	}
+	if a, ok := answers["workflow"]; ok {
+		if w, ok := workflows[a.Choice]; ok {
+			route.Workflow, route.WorkflowConfidence = &w, a.Confidence
+		}
 	}
 	return route, nil
 }
@@ -293,4 +360,20 @@ func ReviewReason(files []string, changedLines int) string {
 		return fmt.Sprintf("it changes %d files and %d lines", len(files), changedLines)
 	}
 	return ""
+}
+
+// Decide answers a workflow's decision point: which of options (name to
+// meaning) the work so far calls for under the user's rule. state is what the
+// decision model reads: the task and the work before the decision.
+func Decide(ctx context.Context, ask Ask, rules, rule, state string, options map[string]string) (Answer, error) {
+	instructions := "A coding workflow has reached a decision point. Decide by this rule:\n" + strings.TrimSpace(rule)
+	answers, err := ask(ctx, state, map[string]Question{"decision": {
+		Type:         "choice",
+		Instructions: withRules(instructions, rules),
+		Criteria:     options,
+	}})
+	if err != nil {
+		return Answer{}, err
+	}
+	return answers["decision"], nil
 }
