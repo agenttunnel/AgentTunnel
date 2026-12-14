@@ -838,8 +838,8 @@ export function StatusReportsSection({ thread, setStatusPeriod }: StatusReportsS
 }
 
 /** Rows in the flow diagram: one per waited-on thread, so the wires line up with the pills. */
-const FLOW_ROW = 24;
-const FLOW_WIRE = 48;
+const FLOW_ROW = 36;
+const FLOW_WIRE = 64;
 
 /** A thread the schedule waits on, drawn as a pill feeding the scheduled thread. */
 type FlowSource = { id: string; label: string };
@@ -998,7 +998,7 @@ export function ScheduleSection({
       />
       <textarea
         className="schedule-prompt-input"
-        rows={3}
+        rows={5}
         placeholder="Prompt to run when the threads finish…"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
