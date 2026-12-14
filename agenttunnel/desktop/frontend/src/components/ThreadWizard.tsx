@@ -8,11 +8,13 @@ import {
   ModeCards,
   PlanPickers,
   RuntimePickers,
+  ScheduleButton,
   ScheduleSection,
   setupSummary,
   StatusReportsSection,
   TeamSettings,
   threadModeHarness,
+  useSchedule,
   type ModeCard,
   type ThreadSetupProps,
 } from "./ThreadSetup";
@@ -76,9 +78,16 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
   const [reviewText, setReviewText] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
-  // The optional section starts closed. A waiting schedule opens it, and
-  // cancelling that schedule leaves it open where the user was.
-  const [whenOpen, setWhenOpen] = useState(!!summary?.waiting);
+  // When sits beside the choices on wide windows, so it starts open; the user can
+  // fold it away and the choice sticks.
+  const [whenOpen, setWhenOpen] = useState(true);
+  // The schedule's picks, prompt and single action, shown in the footer.
+  const sched = useSchedule({
+    summary,
+    candidates: setup.scheduleCandidates,
+    schedule: setup.schedule,
+    unschedule: setup.unschedule,
+  });
   const linkRef = useRef<HTMLTextAreaElement>(null);
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
@@ -360,13 +369,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
           <>
             <StatusReportsSection thread={thread} setStatusPeriod={setup.setStatusPeriod} />
             {summary && !summary.parentThreadId ? (
-              <ScheduleSection
-                summary={summary}
-                candidates={setup.scheduleCandidates}
-                threadTitle={setup.threadTitle}
-                schedule={setup.schedule}
-                unschedule={setup.unschedule}
-              />
+              <ScheduleSection summary={summary} threadTitle={setup.threadTitle} draft={sched} />
             ) : (
               <p className="hint">Subthreads run when their parent dispatches them — they can't be scheduled.</p>
             )}
@@ -374,15 +377,23 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
         )}
       </details>
 
+      {/* One footer button: it starts the thread, or it is the schedule's action
+       * while threads are picked or a schedule waits. */}
       <div className="wizard-foot">
         <span className="wizard-summary">
-          {workflows?.pick
-            ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
-            : setupSummary(thread)}
+          {sched.action?.primary
+            ? `Starts after ${sched.chosen.length} running ${sched.chosen.length === 1 ? "thread" : "threads"}`
+            : workflows?.pick
+              ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
+              : setupSummary(thread)}
         </span>
-        <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
-          {opening ? "Fetching the request..." : startLabel}
-        </button>
+        {sched.action ? (
+          <ScheduleButton action={sched.action} className="wizard-start" />
+        ) : (
+          <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
+            {opening ? "Fetching the request..." : startLabel}
+          </button>
+        )}
       </div>
     </div>
   );
