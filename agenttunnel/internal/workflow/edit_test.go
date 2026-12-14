@@ -160,3 +160,25 @@ func TestEditRefusesAFinishedRun(t *testing.T) {
 		t.Fatal("editing a stopped run succeeded")
 	}
 }
+
+func TestEditKeepsTheLoopArrowOfANodeAtItsCap(t *testing.T) {
+	def := loopExample(loop("i", "d", "", 1))
+	r := newTestRun(t, def)
+	Start(r)
+	StageDone(r, "d", Outcome{Report: "v1"})
+	StageDone(r, "i", Outcome{Report: "fails"}) // loop 1 of 1
+	StageDone(r, "d", Outcome{Report: "v2"})
+	StageDone(r, "i", Outcome{Report: "still fails"})
+	if !r.Nodes["i"].LoopCap {
+		t.Fatalf("implement = %+v, want waiting at its loop cap", r.Nodes["i"])
+	}
+	// The human answers through the loop arrow, so it can't be taken away.
+	cut := loopExample(loop("i", "d", "", 1))
+	cut.Edges = cut.Edges[:3]
+	if _, err := Edit(r, cut); err == nil || !strings.Contains(err.Error(), "loop arrow") {
+		t.Fatalf("err = %v, want the loop arrow kept", err)
+	}
+	if _, err := Decide(r, "i", Decision{Action: DecideRevise, Text: "try again"}); err != nil {
+		t.Fatalf("revise at the cap: %v", err)
+	}
+}

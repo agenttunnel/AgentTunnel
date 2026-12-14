@@ -413,6 +413,12 @@ func Edit(run *Run, def Workflow) ([]Action, error) {
 			return nil, fmt.Errorf("%s has already started; its key can't change", name)
 		}
 	}
+	for id, nr := range run.Nodes {
+		// A node waiting at its loop cap is answered through its loop edge.
+		if nr.LoopCap && !slices.ContainsFunc(def.Edges, func(e Edge) bool { return e.Loop && e.From == id }) {
+			return nil, fmt.Errorf("%s is waiting at its loop cap; its loop arrow can't be removed", byID[id].Label)
+		}
+	}
 	for _, e := range ordinaryEdges(def) {
 		if started(e.To) && !started(e.From) {
 			return nil, fmt.Errorf("%s has already started; a step can't be added before it", byID[e.To].Label)
