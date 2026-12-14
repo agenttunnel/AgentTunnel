@@ -2297,6 +2297,26 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.logs.AgentEntries(p.ThreadID, p.AgentID), nil
 
+	case "autopilot.logs":
+		// The served decision model's output. A client passes the seq it has,
+		// and gets the text again only when something was written since.
+		var p struct {
+			Since uint64 `json:"since"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		out := struct {
+			Seq  uint64 `json:"seq"`
+			Logs string `json:"logs,omitempty"`
+		}{Seq: p.Since}
+		if d.autopilotServe != nil {
+			if seq, text, changed := d.autopilotServe.Logs(p.Since); changed {
+				out.Seq, out.Logs = seq, text
+			}
+		}
+		return out, nil
+
 	case "usage.get":
 		return d.ledger.Snapshot(), nil
 

@@ -5,6 +5,7 @@
 import { useState } from "react";
 import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
+import { DecisionServer } from "./DecisionServer";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
 const MODES: DropdownOption[] = [
@@ -17,13 +18,6 @@ const RULES_EXAMPLE = `- Typos, renames and questions go to haiku
 - Use opus for architecture, migrations and bugs that are hard to reproduce
 - Plan first when the request is vague
 - When rate limited, switch to another harness before waiting`;
-
-const SERVE_LABEL: Record<AutopilotServeStatus["state"], string> = {
-  stopped: "Stopped",
-  starting: "Starting (downloads the model on first start)…",
-  running: "Running",
-  failed: "Failed",
-};
 
 export function AutopilotSection({
   rpc,
@@ -74,24 +68,16 @@ export function AutopilotSection({
         Each decision shows in the thread. A model you change on a thread afterwards is kept.
         The decision server receives your request text and a failed run's error output.
       </p>
-      <label className="field">
-        <input
-          type="checkbox"
-          checked={draft.serve}
-          onChange={(e) => {
-            const next = { ...draft, serve: e.target.checked };
-            setDraft(next);
-            void save(next);
-          }}
-        />
-        <span>Serve the decision model here (llama.cpp, d1 2B, Q4_K_M)</span>
-      </label>
-      {draft.serve && serving && (
-        <p className={serving.state === "failed" ? "hint warn" : "hint"}>
-          Decision model: {SERVE_LABEL[serving.state]}
-          {serving.error ? ` — ${serving.error}` : ""}
-        </p>
-      )}
+      <DecisionServer
+        rpc={rpc}
+        draft={draft}
+        serving={serving}
+        apply={async (serve, runtime) => {
+          const next = { ...draft, serve, runtime };
+          setDraft(next);
+          await save(next);
+        }}
+      />
       <Dropdown
         value={draft.mode}
         options={MODES}
