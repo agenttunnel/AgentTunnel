@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,6 +104,8 @@ type Outcome struct {
 	Winner  string
 	Report  string
 	Vars    map[string]string
+	// Note says how an autopilot decision was reached, or why it was not.
+	Note string
 }
 
 // DecisionKind is what a human does at a paused node.
@@ -116,8 +119,8 @@ const (
 	DecideStop    DecisionKind = "stop"
 )
 
-// Decision is a human's answer. Text carries the revision note, or the key of
-// the candidate a pick chose.
+// Decision is a human's answer. Text carries the revision note, the key of
+// the candidate a pick chose, or the option picked for an autopilot decision.
 type Decision struct {
 	Action DecisionKind
 	Text   string
@@ -250,6 +253,17 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 		nr.Winner = winner
 		nr.Status = StatusDone
 
+	case KindAutopilot:
+		// The answer is the node's verdict, which its arrows branch on. An
+		// answer that is not one of its options is a human's call.
+		nr.Verdict, nr.Note = "", out.Note
+		if !slices.ContainsFunc(n.DecisionOptions(), func(o Option) bool { return o.Name == out.Verdict }) {
+			nr.Status = StatusWaiting
+			return []Action{{Kind: ActPause, Node: id}}
+		}
+		nr.Verdict = out.Verdict
+		nr.Status = StatusDone
+
 	default:
 		nr.Status = StatusDone
 	}
@@ -268,18 +282,22 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 	n := run.node(id)
 	switch d.Action {
 	case DecideApprove:
-		if nr.Status != StatusWaiting || (n.Kind != KindHuman && n.Kind != KindReview) {
+		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for approval", id)
 		}
-		if n.Kind == KindReview {
+		switch n.Kind {
+		case KindReview:
 			nr.Verdict = "APPROVE"
+		case KindAutopilot:
+			// A human's approval continues: every arrow that holds is taken.
+			nr.Verdict = OptionContinue
 		}
 		nr.Note = "approved by a human"
 		nr.Status = StatusDone
 		return run.advance(), nil
 
 	case DecideRevise:
-		if nr.Status != StatusWaiting || (n.Kind != KindHuman && n.Kind != KindReview) {
+		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for a decision", id)
 		}
 		if strings.TrimSpace(d.Text) == "" {
@@ -296,6 +314,16 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		return run.revise(target, d.Text), nil
 
 	case DecidePick:
+		if nr.Status == StatusWaiting && n.Kind == KindAutopilot {
+			// A human answers the decision the model could not make.
+			if !slices.ContainsFunc(n.DecisionOptions(), func(o Option) bool { return o.Name == d.Text }) {
+				return nil, fmt.Errorf("%q is not an option of %q", d.Text, id)
+			}
+			nr.Verdict = d.Text
+			nr.Note = "decided by a human"
+			nr.Status = StatusDone
+			return run.advance(), nil
+		}
 		if nr.Status != StatusWaiting || n.Kind != KindCompare {
 			return nil, fmt.Errorf("node %q is not waiting for a pick", id)
 		}
@@ -444,7 +472,7 @@ func (r *Run) complete() bool {
 }
 
 // takenEdges are the incoming edges that carry work now: the source is done, its
-// condition holds, and a review source approved.
+// condition holds, a review source approved, and an autopilot source did not stop.
 func (r *Run) takenEdges(ins []Edge) []Edge {
 	var vars map[string]string
 	var out []Edge
@@ -453,8 +481,17 @@ func (r *Run) takenEdges(ins []Edge) []Edge {
 		if src.Status != StatusDone {
 			continue
 		}
-		if r.node(e.From).Kind == KindReview && src.Verdict != "APPROVE" {
-			continue
+		switch r.node(e.From).Kind {
+		case KindReview:
+			if src.Verdict != "APPROVE" {
+				continue
+			}
+		case KindAutopilot:
+			// A conditioned arrow branches on the answer below; a plain one
+			// carries work unless the answer was stop.
+			if e.When == "" && src.Verdict == OptionStop {
+				continue
+			}
 		}
 		if e.When != "" {
 			if vars == nil {

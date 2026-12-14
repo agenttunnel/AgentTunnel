@@ -29,6 +29,7 @@ export const PALETTE: NodeKind[] = [
   "review",
   "compare",
   "human",
+  "autopilot",
   "context",
   "output",
 ];
@@ -240,7 +241,7 @@ export function WorkflowCanvas({
         <div className="wf-palette" role="toolbar" aria-label="Add a node">
           {PALETTE.map((k) => (
             <button key={k} className={`wf-pal wf-kind-${k}`} onClick={() => addNode(k)}>
-              {k}
+              {k === "autopilot" ? "autopilot decision" : k}
             </button>
           ))}
         </div>
@@ -394,6 +395,7 @@ const NodeView = memo(function NodeView({
       <text className="wf-kind" x={10} y={18}>
         {node.kind}
         {node.kind === "review" && status?.loops ? ` · loop ${status.loops}` : ""}
+        {node.kind === "autopilot" && status?.verdict ? ` · ${status.verdict}` : ""}
       </text>
       <text className="wf-label" x={10} y={38}>
         {(node.label || node.key).slice(0, 22)}

@@ -294,3 +294,19 @@ func ReviewReason(files []string, changedLines int) string {
 	}
 	return ""
 }
+
+// Decide answers a workflow's decision point: which of options (name to
+// meaning) the work so far calls for under the user's rule. state is what the
+// decision model reads: the task and the work before the decision.
+func Decide(ctx context.Context, ask Ask, rules, rule, state string, options map[string]string) (Answer, error) {
+	instructions := "A coding workflow has reached a decision point. Decide by this rule:\n" + strings.TrimSpace(rule)
+	answers, err := ask(ctx, state, map[string]Question{"decision": {
+		Type:         "choice",
+		Instructions: withRules(instructions, rules),
+		Criteria:     options,
+	}})
+	if err != nil {
+		return Answer{}, err
+	}
+	return answers["decision"], nil
+}

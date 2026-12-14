@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { type WfNode, type WorkflowRun } from "../lib/workflow";
+import { decisionOptions, type WfNode, type WorkflowRun } from "../lib/workflow";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 
 /** RELOAD_DEBOUNCE_MS coalesces a burst of change notices into one reload. */
@@ -143,7 +143,11 @@ export function WorkflowRunView({
               </div>
               {sel.note && <p className="hint">{sel.note}</p>}
               {sel.loops ? <p className="hint">Revise passes: {sel.loops}</p> : null}
-              {sel.verdict && <p className="hint">Verdict: {sel.verdict}</p>}
+              {sel.verdict && (
+                <p className="hint">
+                  {node.kind === "autopilot" ? "Decision" : "Verdict"}: {sel.verdict}
+                </p>
+              )}
               {sel.winner && <p className="hint">Winner: {sel.winner}</p>}
               {sel.vars && Object.keys(sel.vars).length > 0 && (
                 <dl className="wf-vars">
@@ -181,6 +185,16 @@ export function WorkflowRunView({
                   {candidatesOf(run, node).map((c) => (
                     <button key={c.id} onClick={() => act("workflow.decide", { nodeId: node.id, action: "pick", text: c.key })}>
                       {c.label || c.key}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {active && sel.status === "waiting" && node.kind === "autopilot" && (
+                <div className="wf-actions">
+                  <span className="hint">Decide in Autopilot&apos;s place:</span>
+                  {decisionOptions(node).map((o) => (
+                    <button key={o.name} onClick={() => act("workflow.decide", { nodeId: node.id, action: "pick", text: o.name })}>
+                      {o.name}
                     </button>
                   ))}
                 </div>

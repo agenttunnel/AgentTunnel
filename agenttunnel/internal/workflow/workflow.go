@@ -26,6 +26,9 @@ const (
 	KindReview    Kind = "review"
 	KindCompare   Kind = "compare"
 	KindHuman     Kind = "human"
+	// KindAutopilot is an AutoPilot Decision: the decision model reads what
+	// came before and decides, by the user's rule, whether the run continues.
+	KindAutopilot Kind = "autopilot"
 	KindContext   Kind = "context"
 	KindOutput    Kind = "output"
 )
@@ -79,7 +82,8 @@ type Node struct {
 	MaxLoops int `json:"maxLoops,omitempty"`
 	// Mode is a compare's pick or merge; a blank mode picks.
 	Mode Mode `json:"mode,omitempty"`
-	// Criteria is what a compare judges its candidates by, in the user's words.
+	// Criteria is what a compare judges its candidates by, or the rule an
+	// autopilot decision decides by, in the user's words.
 	Criteria string `json:"criteria,omitempty"`
 	// Source is what a context node brings into the stages it points at.
 	Source *Source `json:"source,omitempty"`
@@ -87,6 +91,37 @@ type Node struct {
 	Format string `json:"format,omitempty"`
 	// Instructions are the node's own guidance, added to its turn.
 	Instructions string `json:"instructions,omitempty"`
+	// Options are what an autopilot decision chooses between; none means
+	// continue or stop.
+	Options []Option `json:"options,omitempty"`
+}
+
+// Option is one answer an autopilot decision may give. Arrows out of the node
+// branch on it with key.verdict == "name"; an arrow without a condition is
+// taken unless the answer is stop.
+type Option struct {
+	Name    string `json:"name"`
+	Meaning string `json:"meaning,omitempty"`
+}
+
+// Autopilot decision answers every decision without options of its own has.
+const (
+	OptionContinue = "continue"
+	OptionStop     = "stop"
+)
+
+// maxOptions is the most answers one decision takes (the decision server's limit).
+const maxOptions = 26
+
+// DecisionOptions are the answers an autopilot node chooses between.
+func (n Node) DecisionOptions() []Option {
+	if len(n.Options) > 0 {
+		return n.Options
+	}
+	return []Option{
+		{Name: OptionContinue, Meaning: "the work so far meets the rule: go on to the next steps"},
+		{Name: OptionStop, Meaning: "the work so far does not meet the rule: end the run here"},
+	}
 }
 
 // Source names material a context node brings in.
@@ -112,11 +147,15 @@ type Edge struct {
 // a join. Context and output nodes only shape the turns around them.
 func (k Kind) executable() bool {
 	switch k {
-	case KindPrompt, KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman:
+	case KindPrompt, KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot:
 		return true
 	}
 	return false
 }
+
+// gate reports whether a kind passes work through without a thread of its own:
+// a human gate or an autopilot decision.
+func (k Kind) gate() bool { return k == KindHuman || k == KindAutopilot }
 
 // stage reports whether a kind is a stage thread: design, plan, implement or
 // review. Compare is listed separately because it has its own rules.
@@ -166,7 +205,7 @@ func Validate(w Workflow) error {
 		switch n.Kind {
 		case KindPrompt:
 			prompts++
-		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindContext, KindOutput:
+		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot, KindContext, KindOutput:
 		default:
 			return fmt.Errorf("node %q has unknown kind %q", n.ID, n.Kind)
 		}
@@ -255,8 +294,8 @@ func Validate(w Workflow) error {
 	return validateConditions(w, byID, ordinary)
 }
 
-// validateTemplates checks the {{ref}}s in a prompt and in each node's
-// instructions. A ref reads the task, a declared input, or the key of the node
+// validateTemplates checks the {{ref}}s in a prompt, an autopilot rule and each
+// node's instructions. A ref reads the task, a declared input, or the key of the node
 // itself or one before it: anything else would render blank at run time.
 func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error {
 	inputs := map[string]bool{}
@@ -265,8 +304,11 @@ func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error
 	}
 	for _, n := range w.Nodes {
 		text := n.Instructions
-		if n.Kind == KindPrompt {
+		switch n.Kind {
+		case KindPrompt:
 			text = n.Prompt
+		case KindAutopilot:
+			text = n.Criteria
 		}
 		if text == "" {
 			continue
@@ -311,9 +353,9 @@ func validateConditions(w Workflow, byID map[string]*Node, ordinary []Edge) erro
 			return fmt.Errorf("%s: a revise edge takes no condition", where)
 		}
 		switch k := byID[e.From].Kind; k {
-		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman:
+		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot:
 		default:
-			return fmt.Errorf("%s: only an arrow out of a stage, compare or human gate can have one, not %s", where, k)
+			return fmt.Errorf("%s: only an arrow out of a stage, compare or gate can have one, not %s", where, k)
 		}
 		expr, err := ParseExpr(e.When)
 		if err != nil {
@@ -349,6 +391,24 @@ func validateNode(n *Node) error {
 	}
 	if n.Kind == KindCompare && n.Mode != "" && n.Mode != ModePick && n.Mode != ModeMerge {
 		return fmt.Errorf("compare %q has unknown mode %q", n.Label, n.Mode)
+	}
+	if n.Kind == KindAutopilot {
+		if strings.TrimSpace(n.Criteria) == "" {
+			return fmt.Errorf("autopilot decision %q needs a rule to decide by", n.Label)
+		}
+		if len(n.Options) == 1 || len(n.Options) > maxOptions {
+			return fmt.Errorf("autopilot decision %q needs between 2 and %d options", n.Label, maxOptions)
+		}
+		seen := map[string]bool{}
+		for _, o := range n.Options {
+			if !keyRe.MatchString(o.Name) {
+				return fmt.Errorf("autopilot decision %q: option %q needs lowercase letters, digits and dashes", n.Label, o.Name)
+			}
+			if seen[o.Name] {
+				return fmt.Errorf("autopilot decision %q has option %q twice", n.Label, o.Name)
+			}
+			seen[o.Name] = true
+		}
 	}
 	if n.Kind == KindOutput && n.Format != "" && n.Format != "markdown" && n.Format != "html" {
 		return fmt.Errorf("output %q has unknown format %q", n.Label, n.Format)

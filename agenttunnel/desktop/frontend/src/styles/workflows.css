@@ -411,3 +411,7 @@
   min-height: 0;
 }
 
+.wf-kind-autopilot rect {
+  stroke: var(--agent, var(--accent));
+  stroke-dasharray: 6 2;
+}

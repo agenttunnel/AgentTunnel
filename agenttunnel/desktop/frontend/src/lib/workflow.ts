@@ -11,6 +11,7 @@ export type NodeKind =
   | "review"
   | "compare"
   | "human"
+  | "autopilot"
   | "context"
   | "output";
 
@@ -34,7 +35,12 @@ export type WfNode = {
   source?: Source;
   format?: "markdown" | "html";
   instructions?: string;
+  /** What an autopilot decision chooses between; none means continue or stop. */
+  options?: WfOption[];
 };
+
+/** One answer an autopilot decision may give. Arrows branch on it with `key.verdict == "name"`. */
+export type WfOption = { name: string; meaning?: string };
 
 /** when is a condition on the arrow (`design.risk == "high"`); the server parses it. */
 export type WfEdge = { from: string; to: string; revise?: boolean; when?: string };
@@ -81,7 +87,7 @@ export type WorkflowRun = {
 };
 
 const stageKinds: NodeKind[] = ["design", "plan", "implement", "review"];
-const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review", "compare", "human"];
+const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review", "compare", "human", "autopilot"];
 
 /** Node sizes on the canvas; edges attach to the box edges. */
 export const NODE_W = 168;
@@ -136,7 +142,21 @@ function defaults(kind: NodeKind): Partial<WfNode> {
 }
 
 function defaultLabel(kind: NodeKind): string {
+  return kindLabel(kind);
+}
+
+/** kindLabel is how the canvas names a kind. */
+export function kindLabel(kind: NodeKind): string {
+  if (kind === "autopilot") return "AutoPilot Decision";
   return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+/** The answers an autopilot decision chooses between when it names none. */
+export const DEFAULT_OPTIONS: WfOption[] = [{ name: "continue" }, { name: "stop" }];
+
+/** decisionOptions are the answers an autopilot node chooses between. */
+export function decisionOptions(n: WfNode): WfOption[] {
+  return n.options && n.options.length > 0 ? n.options : DEFAULT_OPTIONS;
 }
 
 /** slugify turns a label into a key: lowercase letters, digits and dashes. */
