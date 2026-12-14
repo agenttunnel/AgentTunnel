@@ -5,6 +5,7 @@ import {
   connect,
   connectionError,
   contextNode,
+  decisionOptions,
   edgePath,
   fitView,
   newNode,
@@ -153,4 +154,17 @@ test("fitView frames every node in the box without zooming past 1:1", () => {
 
   // Zoom never drops below the canvas floor.
   expect(fitView([{ x: 0, y: 0 }, { x: 10000, y: 0 }], 300, 300).k).toBe(0.3);
+});
+
+test("an autopilot decision chooses continue or stop unless it names its own options", () => {
+  const w = base();
+  const n = newNode(w, "autopilot", 0, 0);
+  expect(n.label).toBe("AutoPilot Decision");
+  expect(decisionOptions(n).map((o) => o.name)).toEqual(["continue", "stop"]);
+  expect(decisionOptions({ ...n, options: [{ name: "ship" }, { name: "fix" }] }).map((o) => o.name)).toEqual(["ship", "fix"]);
+  // A decision gates the run, so it joins the graph like any executable node.
+  const d = w.nodes.find((x) => x.kind === "design")!;
+  const withGate = { ...w, nodes: [...w.nodes, n] };
+  expect(connectionError(withGate, d.id, n.id, false)).toBe("");
+  expect(connectionError(withGate, n.id, d.id, true)).toBe("only a review or a human gate can revise");
 });
