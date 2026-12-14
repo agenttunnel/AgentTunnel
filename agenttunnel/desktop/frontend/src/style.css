@@ -9725,6 +9725,16 @@ section.turn {
   border-radius: 12px;
   background: var(--panel);
 }
+.dv-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
 @media (max-width: 760px) {
   .dv-body {
     grid-template-columns: minmax(0, 1fr);
