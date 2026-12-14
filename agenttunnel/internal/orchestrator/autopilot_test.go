@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
@@ -252,13 +253,26 @@ func TestAutopilotRecoversALeadThatOnlyAnnouncedItsLimit(t *testing.T) {
 	}
 }
 
-// promptHarness answers every run and keeps what it was told.
-func promptHarness(t *testing.T, prompts *[]string) (*Runner, *domain.Engine, context.Context) {
+// promptHarness answers every run and keeps what it was told. Title
+// generation spawns off the turn and can still be appending when the turn
+// returns, so the log is locked and its snapshot drops title sessions.
+func promptHarness(t *testing.T) (*Runner, *domain.Engine, context.Context, func() []string) {
 	t.Helper()
-	return newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		*prompts = append(*prompts, spec.SystemPrompt+spec.Prompt)
+	var mu sync.Mutex
+	var prompts []string
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		if !strings.Contains(spec.Prompt, "Name this coding session") {
+			mu.Lock()
+			prompts = append(prompts, spec.SystemPrompt+spec.Prompt)
+			mu.Unlock()
+		}
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", `printf '{"type":"text","text":"done"}\n'`}, PromptVia: "stdin"}, nil
 	})
+	return r, eng, ctx, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), prompts...)
+	}
 }
 
 func TestAutopilotDecidesSubthreads(t *testing.T) {
@@ -266,14 +280,13 @@ func TestAutopilotDecidesSubthreads(t *testing.T) {
 	for _, flow := range []string{contracts.FlowSolo, contracts.FlowTeam} {
 		for choice, split := range map[string]bool{"split": true, "keep": false} {
 			t.Run(flow+" "+choice, func(t *testing.T) {
-				var prompts []string
-				r, eng, ctx := promptHarness(t, &prompts)
+				r, eng, ctx, prompts := promptHarness(t)
 				useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": flow, "model": "opencode/small", "subthreads": choice}))
 				beginTurn(t, eng, ctx, "turn", "build both halves")
 				if err := New(r).RunTurn(ctx, "t1", "build both halves"); err != nil {
 					t.Fatalf("run turn: %v", err)
 				}
-				got := strings.Join(prompts, "\n")
+				got := strings.Join(prompts(), "\n")
 				if strings.Contains(got, offered) != split || strings.Contains(got, told) != split {
 					t.Fatalf("split=%v, prompt:\n%s", split, got)
 				}
@@ -307,8 +320,7 @@ func TestAutopilotHandsARequestToAWorkflow(t *testing.T) {
 		"cannot start": {mode: contracts.AutopilotOn, startErr: errors.New("no harness"), starts: 1, runs: true, note: "could not start it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var prompts []string
-			r, eng, ctx := promptHarness(t, &prompts)
+			r, eng, ctx, prompts := promptHarness(t)
 			var started []string
 			r.workflows = func() []autopilot.Workflow {
 				return []autopilot.Workflow{{Name: "Ship it", Start: func(_ context.Context, id contracts.ThreadID, task string) error {
@@ -325,8 +337,8 @@ func TestAutopilotHandsARequestToAWorkflow(t *testing.T) {
 			if len(started) != tc.starts || tc.starts == 1 && started[0] != "t1: ship the feature" {
 				t.Fatalf("started = %q", started)
 			}
-			if (len(prompts) > 0) != tc.runs {
-				t.Fatalf("thread ran %d times", len(prompts))
+			if ran := len(prompts()); (ran > 0) != tc.runs {
+				t.Fatalf("thread ran %d times", ran)
 			}
 			if len(notes) == 0 || !strings.Contains(notes[0], tc.note) {
 				t.Fatalf("notes = %q", notes)
