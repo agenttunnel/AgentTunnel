@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { type WfNode, type WorkflowRun } from "../lib/workflow";
+import { type WfNode, type Workflow, type WorkflowRun } from "../lib/workflow";
 import { WorkflowCanvas } from "./WorkflowCanvas";
+import { EdgeInspector, WorkflowInspector } from "./WorkflowInspector";
 
 /** RELOAD_DEBOUNCE_MS coalesces a burst of change notices into one reload. */
 const RELOAD_DEBOUNCE_MS = 120;
@@ -55,10 +56,13 @@ function candidatesOf(run: WorkflowRun, node: WfNode): WfNode[] {
 }
 
 /**
- * WorkflowRunView shows one run on the canvas, read-only, with each node's
- * status. The selected node's panel carries what a person can do there:
- * approve or revise a gate, pick a compare winner, retry a failure, open the
- * node's thread, or stop the run. It reloads on every workflow.changed for it.
+ * WorkflowRunView shows one run on the canvas with each node's status. The
+ * selected node's panel carries what a person can do there: approve or revise a
+ * gate, pick a compare winner, retry a failure, open the node's thread, or stop
+ * the run. "Edit steps" turns the canvas into an editor over the run's own copy
+ * of the workflow; applying it sends workflow.runEdit, which keeps the steps
+ * that have started and runs the new ones. It reloads on every workflow.changed
+ * for it.
  */
 export function WorkflowRunView({
   rpc,
@@ -73,6 +77,10 @@ export function WorkflowRunView({
   const [selected, setSelected] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The edited copy of the run's workflow while "Edit steps" is open, else null.
+  const [draft, setDraft] = useState<Workflow | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<number | null>(null);
+  const [harness, setHarness] = useState<{ all: string[]; models: Record<string, string[]> }>({ all: [], models: {} });
 
   const load = useCallback(async () => {
     if (!rpc) return;
@@ -90,23 +98,59 @@ export function WorkflowRunView({
     return onRunChange(rpc, runId, () => void load());
   }, [rpc, runId, load]);
 
-  const act = async (method: string, params: Record<string, unknown>) => {
-    if (!rpc) return;
+  const act = async (method: string, params: Record<string, unknown>): Promise<boolean> => {
+    if (!rpc) return false;
     try {
       setRun(await rpc.call<WorkflowRun>(method, { runId, ...params }));
       setNote("");
       setError(null);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   };
 
-  const node = useMemo(() => run?.def.nodes.find((n) => n.id === selected) ?? null, [run, selected]);
-  if (run === null) {
+  const startEdit = () => {
+    if (!run) return;
+    setDraft(structuredClone(run.def));
+    setSelectedEdge(null);
+    setError(null);
+    if (rpc && harness.all.length === 0) {
+      rpc
+        .call<{ all: string[]; models: Record<string, string[]> | null }>("harness.list")
+        .then((h) => setHarness({ all: h.all ?? [], models: h.models ?? {} }))
+        .catch(() => undefined);
+    }
+  };
+  const endEdit = () => {
+    setDraft(null);
+    setSelectedEdge(null);
+    setError(null);
+  };
+  const applyEdit = async () => {
+    if (draft && (await act("workflow.runEdit", { def: draft }))) endEdit();
+  };
+  const pickNode = useCallback((id: string | null) => {
+    setSelected(id);
+    setSelectedEdge(null);
+  }, []);
+
+  const shown = draft ?? run?.def;
+  const node = useMemo(() => shown?.nodes.find((n) => n.id === selected) ?? null, [shown, selected]);
+  // A run that ends while it is being edited has nothing left to edit.
+  useEffect(() => {
+    if (run && run.status !== "active") setDraft(null);
+  }, [run]);
+  if (run === null || shown === undefined) {
     return <p className="hint">{error ?? "Loading run…"}</p>;
   }
   const sel = node ? run.nodes[node.id] : undefined;
   const active = run.status === "active";
+  const started = (id: string) => {
+    const s = run.nodes[id]?.status;
+    return s !== undefined && s !== "pending";
+  };
 
   return (
     <div className="wf-run">
@@ -115,84 +159,128 @@ export function WorkflowRunView({
         <span className="hint">
           {run.status} · {new Date(run.startedAt).toLocaleString()}
         </span>
-        {active && (
-          <button className="wf-del" onClick={() => act("workflow.stop", {})}>
+        {active && draft === null && <button onClick={startEdit}>Edit steps</button>}
+        {draft !== null && (
+          <>
+            <button onClick={() => void applyEdit()}>Apply changes</button>
+            <button onClick={endEdit}>Cancel</button>
+          </>
+        )}
+        {active && draft === null && (
+          <button className="wf-del" onClick={() => void act("workflow.stop", {})}>
             Stop run
           </button>
         )}
       </header>
-      <p className="hint">Task: {run.task}</p>
+      <p className="hint">
+        {draft !== null ? "Steps that have started stay as they are; add, remove or rewire the rest." : `Task: ${run.task}`}
+      </p>
       <div className="wf-body wf-body-run">
         <WorkflowCanvas
-          workflow={run.def}
+          workflow={shown}
           selectedId={selected}
-          onSelect={setSelected}
-          onChange={() => undefined}
+          onSelect={pickNode}
+          selectedEdge={selectedEdge}
+          onSelectEdge={draft !== null ? setSelectedEdge : undefined}
+          onChange={(next) => draft !== null && setDraft(next)}
+          onError={setError}
           runStatus={run.nodes}
-          readOnly
+          readOnly={draft === null}
           error={error}
         />
-        <aside className="wf-inspector" aria-label="Run node">
-          {node === null || sel === undefined ? (
-            <p className="hint">Select a node to see its status and act on it.</p>
-          ) : (
-            <>
-              <div className="wf-insp-head">
-                <strong>{node.label || node.key}</strong>
-                <span>{sel.status}</span>
-              </div>
-              {sel.note && <p className="hint">{sel.note}</p>}
-              {sel.loops ? <p className="hint">Revise passes: {sel.loops}</p> : null}
-              {sel.verdict && <p className="hint">Verdict: {sel.verdict}</p>}
-              {sel.winner && <p className="hint">Winner: {sel.winner}</p>}
-              {sel.vars && Object.keys(sel.vars).length > 0 && (
-                <dl className="wf-vars">
-                  {Object.entries(sel.vars).map(([k, v]) => (
-                    <div key={k}>
-                      <dt>{k}</dt>
-                      <dd>{v}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-              {sel.threadId && (
-                <button onClick={() => onOpenThread(sel.threadId as string)}>Open thread</button>
-              )}
-              {active && sel.status === "waiting" && (node.kind === "human" || node.kind === "review") && (
-                <div className="wf-actions">
-                  <button onClick={() => act("workflow.decide", { nodeId: node.id, action: "approve" })}>Approve</button>
-                  <textarea
-                    rows={3}
-                    placeholder="What should change?"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                  />
-                  <button
-                    disabled={note.trim() === ""}
-                    onClick={() => act("workflow.decide", { nodeId: node.id, action: "revise", text: note })}
-                  >
-                    Revise
-                  </button>
+        {draft !== null && selectedEdge !== null && draft.edges[selectedEdge] ? (
+          <EdgeInspector
+            workflow={draft}
+            index={selectedEdge}
+            onChange={setDraft}
+            onDelete={() => {
+              setDraft({ ...draft, edges: draft.edges.filter((_, i) => i !== selectedEdge) });
+              setSelectedEdge(null);
+            }}
+          />
+        ) : draft !== null && node !== null ? (
+          <WorkflowInspector
+            workflow={draft}
+            node={node}
+            harnesses={harness.all}
+            models={harness.models}
+            onChange={setDraft}
+            onDelete={() => {
+              if (started(node.id)) {
+                setError(`${node.label || node.key} has already started; it can't be removed`);
+                return;
+              }
+              setDraft({
+                ...draft,
+                nodes: draft.nodes.filter((n) => n.id !== node.id),
+                edges: draft.edges.filter((e) => e.from !== node.id && e.to !== node.id),
+              });
+              setSelected(null);
+            }}
+          />
+        ) : (
+          <aside className="wf-inspector" aria-label="Run node">
+            {node === null || sel === undefined ? (
+              <p className="hint">Select a node to see its status and act on it.</p>
+            ) : (
+              <>
+                <div className="wf-insp-head">
+                  <strong>{node.label || node.key}</strong>
+                  <span>{sel.status}</span>
                 </div>
-              )}
-              {active && sel.status === "waiting" && node.kind === "compare" && (
-                <div className="wf-actions">
-                  <span className="hint">Pick the winner:</span>
-                  {candidatesOf(run, node).map((c) => (
-                    <button key={c.id} onClick={() => act("workflow.decide", { nodeId: node.id, action: "pick", text: c.key })}>
-                      {c.label || c.key}
+                {sel.note && <p className="hint">{sel.note}</p>}
+                {sel.loops ? <p className="hint">Revise passes: {sel.loops}</p> : null}
+                {sel.verdict && <p className="hint">Verdict: {sel.verdict}</p>}
+                {sel.winner && <p className="hint">Winner: {sel.winner}</p>}
+                {sel.vars && Object.keys(sel.vars).length > 0 && (
+                  <dl className="wf-vars">
+                    {Object.entries(sel.vars).map(([k, v]) => (
+                      <div key={k}>
+                        <dt>{k}</dt>
+                        <dd>{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                {sel.threadId && (
+                  <button onClick={() => onOpenThread(sel.threadId as string)}>Open thread</button>
+                )}
+                {active && sel.status === "waiting" && (node.kind === "human" || node.kind === "review") && (
+                  <div className="wf-actions">
+                    <button onClick={() => act("workflow.decide", { nodeId: node.id, action: "approve" })}>Approve</button>
+                    <textarea
+                      rows={3}
+                      placeholder="What should change?"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                    <button
+                      disabled={note.trim() === ""}
+                      onClick={() => act("workflow.decide", { nodeId: node.id, action: "revise", text: note })}
+                    >
+                      Revise
                     </button>
-                  ))}
-                </div>
-              )}
-              {active && sel.status === "failed" && (
-                <div className="wf-actions">
-                  <button onClick={() => act("workflow.decide", { nodeId: node.id, action: "retry" })}>Retry</button>
-                </div>
-              )}
-            </>
-          )}
-        </aside>
+                  </div>
+                )}
+                {active && sel.status === "waiting" && node.kind === "compare" && (
+                  <div className="wf-actions">
+                    <span className="hint">Pick the winner:</span>
+                    {candidatesOf(run, node).map((c) => (
+                      <button key={c.id} onClick={() => act("workflow.decide", { nodeId: node.id, action: "pick", text: c.key })}>
+                        {c.label || c.key}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {active && sel.status === "failed" && (
+                  <div className="wf-actions">
+                    <button onClick={() => act("workflow.decide", { nodeId: node.id, action: "retry" })}>Retry</button>
+                  </div>
+                )}
+              </>
+            )}
+          </aside>
+        )}
       </div>
     </div>
   );

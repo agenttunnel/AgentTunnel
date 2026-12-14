@@ -701,6 +701,24 @@ func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, d
 	return wfCopy(r), nil
 }
 
+// WorkflowEdit replaces a running run's definition, so a step can be added or
+// removed mid-run, and starts whatever the new graph makes ready.
+func (d *Dispatcher) WorkflowEdit(ctx context.Context, runID string, def workflow.Workflow) (*workflow.Run, error) {
+	d.wf.mu.Lock()
+	defer d.wf.mu.Unlock()
+	r, err := d.wfRunOf(runID)
+	if err != nil {
+		return nil, err
+	}
+	acts, err := workflow.Edit(r, def)
+	if err != nil {
+		return nil, err
+	}
+	d.wfDrain(ctx, r, acts)
+	d.wfPersist(r)
+	return wfCopy(r), nil
+}
+
 // wfRunOf returns a run the runner holds in memory, or loads it from the store.
 // The caller holds wf.mu.
 func (d *Dispatcher) wfRunOf(id string) (*workflow.Run, error) {
