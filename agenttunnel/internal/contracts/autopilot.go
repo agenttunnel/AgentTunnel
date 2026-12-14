@@ -29,14 +29,26 @@ type AutopilotModel struct {
 // sent to it.
 type AutopilotConfig struct {
 	Mode AutopilotMode `json:"mode"`
-	// Serve asks the daemon to run the decision model itself, as a llama-server
-	// child on the endpoint's loopback port.
-	Serve         bool             `json:"serve"`
+	// Serve asks the daemon to run the decision model itself on the endpoint's
+	// loopback port, as a llama-server child or, with Runtime docker, as a
+	// container.
+	Serve bool `json:"serve"`
+	// Runtime is how the served model runs: AutopilotRuntimeLocal (the default)
+	// or AutopilotRuntimeDocker.
+	Runtime       string           `json:"runtime,omitempty"`
 	Endpoint      string           `json:"endpoint"`
 	DecisionModel string           `json:"decisionModel"`
 	Rules         string           `json:"rules"`
 	Models        []AutopilotModel `json:"models"`
 }
+
+// How a served decision model runs.
+const (
+	// AutopilotRuntimeLocal runs llama-server from PATH. It is the default.
+	AutopilotRuntimeLocal = "local"
+	// AutopilotRuntimeDocker runs llama.cpp's server image under Docker.
+	AutopilotRuntimeDocker = "docker"
+)
 
 // Autopilot flows: who takes a new thread's first turn.
 const (

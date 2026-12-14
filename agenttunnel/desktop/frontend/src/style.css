@@ -2602,6 +2602,144 @@ body.is-resizing * {
   outline-offset: 2px;
 }
 
+/* The served decision model: deploy, state and its log. */
+.ap-serve {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-2);
+}
+.ap-serve[data-state="running"] {
+  border-color: var(--ok-line);
+}
+.ap-serve[data-state="failed"] {
+  border-color: var(--err-line);
+}
+.ap-serve-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.ap-serve-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-md);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+.ap-serve-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.ap-serve-title strong {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+}
+.ap-serve-title span {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--faint);
+}
+.ap-serve-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  border: 1px solid var(--border);
+}
+.ap-serve-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.ap-serve-pill[data-state="starting"] {
+  color: var(--warn);
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+}
+.ap-serve-pill[data-state="starting"] i {
+  background: var(--warn);
+}
+.ap-serve-pill[data-state="running"] {
+  color: var(--ok);
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+}
+.ap-serve-pill[data-state="running"] i {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.ap-serve-pill[data-state="failed"] {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+.ap-serve-pill[data-state="failed"] i {
+  background: var(--err);
+}
+.ap-serve-note {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--faint);
+}
+.ap-serve-note.warn {
+  color: var(--err);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  word-break: break-word;
+}
+.ap-serve-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+button.ap-deploy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+}
+button.ap-stop {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+button.ap-stop:hover:not(:disabled) {
+  border-color: var(--err);
+  background: var(--err-soft);
+}
+button.ap-logs-toggle {
+  margin-left: auto;
+}
+.ap-logs {
+  margin: var(--sp-3) 0 0;
+  padding: var(--sp-2) var(--sp-3);
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-soft);
+  background: var(--log-code-bg);
+  color: var(--log-text);
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  contain: content;
+}
 .autopilot-model {
   display: grid;
   grid-template-columns: 130px 170px 1fr auto;

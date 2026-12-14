@@ -248,15 +248,19 @@ export type RoleConfigView = {
   experimental: boolean;
 };
 export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotRuntime = "local" | "docker";
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";
+  runtime?: AutopilotRuntime;
   error?: string;
 };
 /** The experimental Autopilot's setup. */
 export type AutopilotView = {
   mode: "off" | "shadow" | "on";
-  /** The daemon runs the decision model itself as a llama-server child. */
+  /** The daemon runs the decision model itself, as a llama-server child or a Docker container. */
   serve: boolean;
+  /** How the served model runs. Absent on a daemon that predates Docker serving. */
+  runtime?: AutopilotRuntime;
   endpoint: string;
   decisionModel: string;
   rules: string;
