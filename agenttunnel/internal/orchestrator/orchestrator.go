@@ -490,9 +490,10 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// Autopilot, when on, picks this turn's flow and model by setting the
 	// thread's runtimes, so the turn shapes below need not know about it.
-	o.runner.routeTurn(ctx, threadID, userMessage)
-	defer o.runner.forgetMoves(threadID)
-	if err := ctx.Err(); err != nil {
+	// A saved workflow it hands the request to runs on its own threads.
+	handedOff := o.runner.routeTurn(ctx, threadID, userMessage, len(images) > 0)
+	defer o.runner.forgetTurn(threadID)
+	if err := ctx.Err(); err != nil || handedOff {
 		return err
 	}
 	if state, err = o.runner.engine.State(ctx, threadID); err != nil {
@@ -986,6 +987,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	if i == 0 && pass == 0 {
 		o.runner.seedLeadSession(ctx, state, orchID, harness, model, t.message)
 	}
+	offerSubthreads, split := o.runner.subthreadChoice(t.threadID, state)
 	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
@@ -1002,7 +1004,8 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		PendingSpawns:     pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
 		PeerMessages:      peerMessages,
 		PeerMailbox:       peerMailbox,
-		Subthreads:        subthreadsOffered(state),
+		Subthreads:        offerSubthreads,
+		SplitDecided:      split,
 		PRBase:            stackedBase(state),
 		Projects:          o.runner.projectChoices(),
 		Team:              teamBrief(t.leads, i, peerMailbox),

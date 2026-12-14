@@ -174,6 +174,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Limits:    limits,
+		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,

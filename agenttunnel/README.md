@@ -263,6 +263,12 @@ setup page can turn Autopilot off for that thread alone (`thread.setAutopilot`).
 A decision model picks, from your rules, quota and the request:
 
 - solo, team or plan-first on a thread's first turn, and the model to use;
+- whether that request should be split into subthreads: if so, the lead or solo
+  agent is told to start them, and if not, it is not offered them for that turn;
+- whether one of your saved workflows should take that request instead, when
+  workflows are on. Only workflows with a default for every input are offered,
+  not to a request with images or on a loop thread. A run that cannot start is
+  stopped and the thread works the request;
 - the model of each task a lead dispatches;
 - whether to resume, switch harness or model, or stop when a run fails or is
   rate limited (at most two retries per run).

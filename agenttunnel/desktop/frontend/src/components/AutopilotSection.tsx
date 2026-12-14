@@ -69,7 +69,8 @@ export function AutopilotSection({
       </h4>
       <p className="hint">
         A decision model picks solo, team or plan-first and the model for each request and task,
-        and decides whether to resume, switch model or stop when a run fails or is rate limited.
+        decides whether a new request is split into subthreads or handed to one of your saved
+        workflows, and whether to resume, switch model or stop when a run fails or is rate limited.
         Each decision shows in the thread. A model you change on a thread afterwards is kept.
         The decision server receives your request text and a failed run's error output.
       </p>

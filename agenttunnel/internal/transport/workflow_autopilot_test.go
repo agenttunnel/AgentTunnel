@@ -96,3 +96,50 @@ func TestWorkflowAutopilotFailureWaitsForAHuman(t *testing.T) {
 		t.Fatalf("build = %+v, want skipped without a thread", done.Nodes["i"])
 	}
 }
+
+func TestAutopilotWorkflows(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.disp.workflows = openWorkflowStore(t)
+	// A design stage with no harness of its own and none configured for the role
+	// cannot start.
+	stuck := workflow.Workflow{
+		Name: "stuck",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "{{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}},
+	}
+	asks := stuck
+	asks.Name, asks.Inputs = "asks", []workflow.Input{{Name: "ticket"}}
+	for _, w := range []workflow.Workflow{stuck, asks} {
+		if _, err := f.disp.workflows.Save(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := f.disp.AutopilotWorkflows(); len(got) != 0 {
+		t.Fatalf("offered with workflows off: %+v", got)
+	}
+	f.disp.settings.SetWorkflows(true)
+	got := f.disp.AutopilotWorkflows()
+	if len(got) != 1 || got[0].Name != "stuck" || got[0].About != "stages: Design" {
+		t.Fatalf("offered = %+v", got)
+	}
+
+	ctx := context.Background()
+	if err := f.eng.Dispatch(ctx, contracts.Command{ID: "c", Type: contracts.CmdThreadCreate, ThreadID: "t1", ProjectID: f.projectID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := got[0].Start(ctx, "t1", "do it"); err == nil {
+		t.Fatal("a run that cannot start was reported as started")
+	}
+	st, err := f.eng.State(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.disp.workflows.GetRun(st.WorkflowRun)
+	if err != nil || run.Status != workflow.RunStopped {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+}
