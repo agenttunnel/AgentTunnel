@@ -1,18 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Compartment, type Extension } from "@codemirror/state";
 import { glyphOf, langOf, type Lang } from "../lib/editorLangs";
-import { getPref, onPrefsChanged, setPref } from "../lib/prefs";
-
-const VIM_PREF = "at.editor.vim";
-
-/** loadVimPref reads the shared vim-mode preference (off by default). */
-export function loadVimPref(): boolean {
-  return getPref(VIM_PREF) === "1";
-}
-
-function saveVimPref(on: boolean) {
-  setPref(VIM_PREF, on ? "1" : "0");
-}
+import { setVimMode, useVimMode } from "../lib/vimMode";
 
 /** Language extension for a document's language; plain when null. Every
  * specifier is literal so Vite splits one lazy chunk per language. */
@@ -103,7 +92,7 @@ export function CodeEditor({
   // keystroke, so it must be captured once rather than used as an effect dep.
   const [start] = useState(initial);
   const [lang] = useState<Lang | null>(() => langOf(path));
-  const [vim, setVim] = useState(loadVimPref);
+  const vim = useVimMode();
   const [ready, setReady] = useState(false);
   const [fallback, setFallback] = useState(false);
   const [pos, setPos] = useState<Pos>({ line: 1, col: 1 });
@@ -292,21 +281,7 @@ export function CodeEditor({
     });
   }, [vim, ready]);
 
-  // Another client's toggle applies here too: saves are mirrored, not echoed.
-  useEffect(
-    () =>
-      onPrefsChanged((keys) => {
-        if (keys.includes(VIM_PREF)) setVim(loadVimPref());
-      }),
-    [],
-  );
-
-  const toggleVim = () => {
-    setVim((v) => {
-      saveVimPref(!v);
-      return !v;
-    });
-  };
+  const toggleVim = () => setVimMode(!vim);
 
   const glyph = glyphOf(path);
 

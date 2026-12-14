@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -77,6 +78,9 @@ type Deps struct {
 	// Limits reports subscription quota, which Autopilot weighs. Nil means no
 	// quota is known.
 	Limits *providers.LimitsProvider
+	// Workflows lists the saved workflows Autopilot may hand a request to. Nil
+	// offers none.
+	Workflows func() []autopilot.Workflow
 	// Knowledge is the environment's knowledge graph, where each turn's
 	// output is filed as a card. Nil files nothing.
 	Knowledge *knowledge.Graph
@@ -150,7 +154,9 @@ type Runner struct {
 	// other orchestrator.
 	background *Orchestrator
 
-	limits *providers.LimitsProvider
+	limits    *providers.LimitsProvider
+	workflows func() []autopilot.Workflow
+
 	// pilot is Autopilot's memory between decisions.
 	pilot autopilotState
 }
@@ -162,6 +168,7 @@ func NewRunner(d Deps) *Runner {
 	}
 	r := &Runner{
 		limits:        d.Limits,
+		workflows:     d.Workflows,
 		engine:        d.Engine,
 		registry:      d.Registry,
 		roles:         d.Roles,
@@ -916,7 +923,7 @@ func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.Thr
 		r.auditLog("session.fallback", map[string]any{"agentId": string(agentID), "pass": pass, "resume": spec.Resume, "error": err.Error()})
 		text, calls, produced, err = r.orchestratorRun(ctx, threadID, agentID, pass, passSpec(base, nil, prompt), fp)
 	}
-	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(err, calls) {
+	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(ctx, threadID, err, calls) {
 		// A pass that spoke or dispatched before its harness exited badly
 		// keeps what it did: failing the turn would throw away the lead's
 		// dispatches and the work behind them. The lead sees the error in its

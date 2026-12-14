@@ -26,6 +26,7 @@ const (
 	CmdThreadSeen           CommandType = "thread.seen"
 	CmdStatusPeriodSet      CommandType = "thread.status-period.set"
 	CmdPeerMailboxSet       CommandType = "thread.peer-mailbox.set"
+	CmdAutopilotSet         CommandType = "thread.autopilot.set"
 	CmdLeadsSet             CommandType = "thread.leads.set"
 	CmdLeadRuntimeSet       CommandType = "thread.leads.runtime.set"
 	CmdSoloRuntimeSet       CommandType = "thread.solo.set"
@@ -135,6 +136,7 @@ type Command struct {
 	StatusPeriod    *int                       `json:"statusPeriod,omitempty"`
 	Archived        *bool                      `json:"archived,omitempty"`
 	PeerMailbox     *bool                      `json:"peerMailbox,omitempty"`
+	Autopilot       *bool                      `json:"autopilot,omitempty"`
 	Leads           *int                       `json:"leads,omitempty"`
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`

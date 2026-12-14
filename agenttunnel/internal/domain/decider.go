@@ -423,6 +423,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{contracts.StatusPeriodSet{PeriodSeconds: period}}, nil
 
+	case contracts.CmdAutopilotSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Autopilot == nil {
+			return nil, fmt.Errorf("%w: autopilot value is required", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.AutopilotSet{Enabled: *cmd.Autopilot}}, nil
+
 	case contracts.CmdPeerMailboxSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

@@ -29,14 +29,26 @@ type AutopilotModel struct {
 // sent to it.
 type AutopilotConfig struct {
 	Mode AutopilotMode `json:"mode"`
-	// Serve asks the daemon to run the decision model itself, as a llama-server
-	// child on the endpoint's loopback port.
-	Serve         bool             `json:"serve"`
+	// Serve asks the daemon to run the decision model itself on the endpoint's
+	// loopback port, as a llama-server child or, with Runtime docker, as a
+	// container.
+	Serve bool `json:"serve"`
+	// Runtime is how the served model runs: AutopilotRuntimeLocal (the default)
+	// or AutopilotRuntimeDocker.
+	Runtime       string           `json:"runtime,omitempty"`
 	Endpoint      string           `json:"endpoint"`
 	DecisionModel string           `json:"decisionModel"`
 	Rules         string           `json:"rules"`
 	Models        []AutopilotModel `json:"models"`
 }
+
+// How a served decision model runs.
+const (
+	// AutopilotRuntimeLocal runs llama-server from PATH. It is the default.
+	AutopilotRuntimeLocal = "local"
+	// AutopilotRuntimeDocker runs llama.cpp's server image under Docker.
+	AutopilotRuntimeDocker = "docker"
+)
 
 // Autopilot flows: who takes a new thread's first turn.
 const (
@@ -47,7 +59,8 @@ const (
 
 // Autopilot decision kinds.
 const (
-	// DecisionRoute picks the flow and model of a user turn.
+	// DecisionRoute picks the flow and model of a user turn, whether to split it
+	// into subthreads, and whether a saved workflow should take it.
 	DecisionRoute = "route"
 	// DecisionTask picks the model of one dispatched task.
 	DecisionTask = "task"
@@ -89,5 +102,9 @@ type AutopilotDecision struct {
 	Model      string  `json:"model,omitempty"`
 	Action     string  `json:"action,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
-	AgentID    AgentID `json:"agentId,omitempty"`
+	// Subthreads is set when Autopilot decided whether to split the request.
+	Subthreads *bool `json:"subthreads,omitempty"`
+	// Workflow names the saved workflow Autopilot picked for the request.
+	Workflow string  `json:"workflow,omitempty"`
+	AgentID  AgentID `json:"agentId,omitempty"`
 }
