@@ -47,7 +47,8 @@ const (
 
 // Autopilot decision kinds.
 const (
-	// DecisionRoute picks the flow and model of a user turn.
+	// DecisionRoute picks the flow and model of a user turn, whether to split it
+	// into subthreads, and whether a saved workflow should take it.
 	DecisionRoute = "route"
 	// DecisionTask picks the model of one dispatched task.
 	DecisionTask = "task"
@@ -80,5 +81,9 @@ type AutopilotDecision struct {
 	Model      string  `json:"model,omitempty"`
 	Action     string  `json:"action,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
-	AgentID    AgentID `json:"agentId,omitempty"`
+	// Subthreads is set when Autopilot decided whether to split the request.
+	Subthreads *bool `json:"subthreads,omitempty"`
+	// Workflow names the saved workflow Autopilot picked for the request.
+	Workflow string  `json:"workflow,omitempty"`
+	AgentID  AgentID `json:"agentId,omitempty"`
 }

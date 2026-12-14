@@ -1,14 +1,83 @@
 package transport
 
+// Workflows and Autopilot meet in two places: Autopilot may hand a request to
+// a saved workflow, and a workflow's autopilot node asks the decision model
+// mid-run. Both live here.
+
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
+	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
+
+// AutopilotWorkflows is the saved workflows Autopilot may hand a request to:
+// none while workflows are off, and only those that run on the request alone.
+func (d *Dispatcher) AutopilotWorkflows() []autopilot.Workflow {
+	if d.workflows == nil || d.settings == nil || !d.settings.Workflows() {
+		return nil
+	}
+	saved, err := d.workflows.List()
+	if err != nil {
+		d.auditLog("workflow.load.failed", map[string]any{"error": err.Error()})
+		return nil
+	}
+	var out []autopilot.Workflow
+	for _, w := range saved {
+		needsInput := slices.ContainsFunc(w.Inputs, func(in workflow.Input) bool { return in.Default == "" })
+		if needsInput || workflow.Validate(w) != nil {
+			continue
+		}
+		out = append(out, autopilot.Workflow{
+			Name:  w.Name,
+			About: workflowAbout(w),
+			Start: func(ctx context.Context, threadID contracts.ThreadID, task string) error {
+				return d.startAutopilotWorkflow(ctx, w, threadID, task)
+			},
+		})
+	}
+	return out
+}
+
+// workflowAbout tells the decision model what a workflow does: its stages.
+func workflowAbout(w workflow.Workflow) string {
+	var stages []string
+	for _, n := range w.Nodes {
+		if n.Kind == workflow.KindPrompt || n.Kind == workflow.KindContext || n.Kind == workflow.KindOutput {
+			continue
+		}
+		label := n.Label
+		if label == "" {
+			label = string(n.Kind)
+		}
+		stages = append(stages, label)
+	}
+	return "stages: " + strings.Join(stages, ", ")
+}
+
+// startAutopilotWorkflow runs w on the thread. A run whose stage cannot start
+// would sit paused with the request unworked, so it is stopped and reported.
+func (d *Dispatcher) startAutopilotWorkflow(ctx context.Context, w workflow.Workflow, threadID contracts.ThreadID, task string) error {
+	r, err := d.WorkflowBegin(ctx, WorkflowStart{Def: w, Task: task, ThreadID: string(threadID)})
+	if err != nil {
+		return err
+	}
+	for _, n := range r.Nodes {
+		if n.Status != workflow.StatusFailed {
+			continue
+		}
+		if _, err := d.WorkflowStop(r.ID); err != nil {
+			return err
+		}
+		return errors.New(n.Note)
+	}
+	return nil
+}
 
 // An autopilot decision node has no thread: the runner asks the decision model
 // itself. The ask can take seconds, so it runs off the runner lock and hands its

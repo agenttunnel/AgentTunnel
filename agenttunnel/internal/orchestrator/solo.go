@@ -132,7 +132,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		instructions := soloInstructions(handoff, subthreadsOffered(state), stackedBase(state))
+		offerSubthreads, split := o.runner.subthreadChoice(threadID, state)
+		instructions := soloInstructions(handoff, offerSubthreads, stackedBase(state))
+		if split {
+			instructions += "\n\n" + subthreadSplit
+		}
 		var fluid string
 		if o.runner.fluidUI() {
 			fluid = "\n\n## Fluid UI\n" + fluidUIHelp
