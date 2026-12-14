@@ -15,10 +15,10 @@ import (
 var errWorkflowsOff = errors.New("workflows are experimental; enable them in Settings")
 
 // workflowRPC serves the workflow.* methods. Saving, duplicating, starting a
-// run, editing one and scheduling one are the gated entry points. Reading, deleting,
-// deciding, stopping and unscheduling stay open, so a run already in flight
-// keeps moving when the setting is turned off, and a schedule can still be
-// taken down.
+// run, editing one and scheduling one are the gated entry points. Reading,
+// deleting, deciding, stopping, asking and unscheduling stay open, so a run
+// already in flight keeps moving and stays answerable when the setting is
+// turned off, and a schedule can still be taken down.
 func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if d.workflows == nil {
 		return nil, errors.New("workflows are unavailable")
@@ -173,6 +173,37 @@ func (d *Dispatcher) workflowRPC(ctx context.Context, method string, raw json.Ra
 			return nil, err
 		}
 		return d.WorkflowEdit(ctx, p.RunID, p.Def)
+
+	case "workflow.ask":
+		// The run's monitor: a question is answered from a snapshot of the
+		// run while it keeps moving. The run is detached under the runner's
+		// lock, so the model call never blocks the runner driving the run on.
+		var p struct {
+			RunID    string `json:"runId"`
+			Question string `json:"question"`
+		}
+		if err := decode(raw, &p); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.Question) == "" {
+			return nil, errors.New("question is required")
+		}
+		if d.runner == nil {
+			return nil, errors.New("workflow questions are unavailable")
+		}
+		d.wf.mu.Lock()
+		r, err := d.wfRunOf(p.RunID)
+		if err != nil {
+			d.wf.mu.Unlock()
+			return nil, err
+		}
+		snap := wfCopy(r)
+		d.wf.mu.Unlock()
+		answer, err := d.runner.WorkflowAsk(ctx, snap, p.Question)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"answer": answer}, nil
 
 	case "workflow.stop":
 		var p struct {
