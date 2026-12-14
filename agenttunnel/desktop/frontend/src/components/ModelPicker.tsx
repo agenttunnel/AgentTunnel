@@ -33,15 +33,20 @@ export type ModelPickerProps = {
   onPick: (harness: string, model: string, variant: string) => void;
   onRefresh: (harness: string) => Promise<unknown>;
   onAdd: (harness: string, model: string) => Promise<unknown>;
+  /** A setup row, not the composer: the popover hangs below the trigger. */
+  inline?: boolean;
+  disabled?: boolean;
+  /** A row that can follow another row's runtime; the footer offers it. */
+  inherit?: { label: string; onPick: () => void };
   /** The popover closed from the keyboard or a pick; focus goes back to typing. */
-  onDone: () => void;
+  onDone?: () => void;
 };
 
-/** The composer's harness, model and reasoning picker. */
+/** The harness, model and reasoning picker: the composer's, and each setup row's. */
 export function ModelPicker(props: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const { harness, model, variant, teamLabel } = props;
+  const { harness, model, variant, teamLabel, inline, disabled } = props;
 
   useEffect(() => {
     if (!open) return;
@@ -53,17 +58,20 @@ export function ModelPicker(props: ModelPickerProps) {
   }, [open]);
 
   return (
-    <div className="mp" ref={rootRef}>
+    <div className={inline ? "mp mp-inline" : "mp"} ref={rootRef}>
       <button
         type="button"
         className={`mp-trigger${open ? " open" : ""}`}
         onClick={() => setOpen((o) => !o)}
+        disabled={disabled}
         aria-expanded={open}
         aria-haspopup="dialog"
         title={
           harness
             ? `${harness}: pick the model and reasoning level`
-            : "Continue as one agent on a model: a new thread with this thread's turns, files and what its agents knew."
+            : inline
+              ? teamLabel
+              : "Continue as one agent on a model: a new thread with this thread's turns, files and what its agents knew."
         }
       >
         {harness ? (
@@ -82,7 +90,7 @@ export function ModelPicker(props: ModelPickerProps) {
           {...props}
           close={() => {
             setOpen(false);
-            props.onDone();
+            props.onDone?.();
           }}
         />
       )}
@@ -100,6 +108,7 @@ function PickerPopover({
   onPick,
   onRefresh,
   onAdd,
+  inherit,
   close,
 }: ModelPickerProps & { close: () => void }) {
   const listed = harness && !harnesses.includes(harness) ? [harness, ...harnesses] : harnesses;
@@ -333,6 +342,18 @@ function PickerPopover({
         </div>
       </div>
       <div className="mp-foot">
+        {inherit && (
+          <button
+            type="button"
+            className="mp-refresh"
+            onClick={() => {
+              inherit.onPick();
+              close();
+            }}
+          >
+            {inherit.label}
+          </button>
+        )}
         <span className={error ? "mp-note error" : "mp-note"} role={error ? "alert" : undefined}>
           {error ||
             (forks && tab !== FAVORITES_TAB && tab !== harness

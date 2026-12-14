@@ -191,8 +191,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
       setRuntime={setRuntime}
       refreshModels={setup.refreshModels}
       addModel={setup.addModel}
-      modelOptions={setup.modelOptions}
-      harnessOptionsFor={setup.harnessOptionsFor}
+      harnessInfo={setup.harnessInfo}
     />
   );
 
@@ -331,8 +330,6 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
                   persistRole={setup.persistRole}
                   refreshModels={setup.refreshModels}
                   addModel={setup.addModel}
-                  modelOptions={setup.modelOptions}
-                  harnessOptionsFor={setup.harnessOptionsFor}
                   toggleRoleEnabled={setup.toggleRoleEnabled}
                 />
               )}
@@ -381,8 +378,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
             setPlan={setup.setPlan}
             refreshModels={setup.refreshModels}
             addModel={setup.addModel}
-            modelOptions={setup.modelOptions}
-            harnessOptionsFor={setup.harnessOptionsFor}
+            harnessInfo={setup.harnessInfo}
           />
         )}
         {settings && interviewOn && runtimePickers("Solo", thread?.soloRuntime, setup.setSolo)}
