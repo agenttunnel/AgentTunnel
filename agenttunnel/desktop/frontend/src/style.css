@@ -5603,6 +5603,16 @@ button.danger-text {
   overflow: auto;
   padding: var(--sp-1) var(--sp-5) var(--sp-5);
 }
+/* The settings search sits above the sections and stays put while they scroll. */
+.set-search {
+  padding: var(--sp-3) var(--sp-5) 0;
+}
+.set-search input {
+  width: 100%;
+}
+.set-none {
+  margin: var(--sp-4) 0;
+}
 .set-section {
   padding: var(--sp-4) 0;
   border-bottom: 1px solid var(--border-soft);
