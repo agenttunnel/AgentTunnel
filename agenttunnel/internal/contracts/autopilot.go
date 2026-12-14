@@ -66,9 +66,18 @@ const (
 	DecisionTask = "task"
 	// DecisionRecovery says what to do about a failed run.
 	DecisionRecovery = "recovery"
+	// DecisionCompact says whether this turn resumes the thread's harness
+	// session or runs from the bounded history digest instead.
+	DecisionCompact = "compact"
 	// DecisionReview advises a review of what a turn changed. It is advice in
 	// every mode; Autopilot never starts a review itself.
 	DecisionReview = "review"
+)
+
+// Autopilot compact actions: what a compact decision did with the session.
+const (
+	CompactKeep   = "keep"
+	CompactDigest = "digest"
 )
 
 // Autopilot recovery actions.

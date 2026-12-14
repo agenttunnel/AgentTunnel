@@ -121,6 +121,39 @@ func TestPickSendsTheUsersRules(t *testing.T) {
 	}
 }
 
+func TestCompactCarriesTheConversationNumbers(t *testing.T) {
+	var state string
+	var asked map[string]Question
+	s := CompactState{Runtime: "claude/opus", Turns: 9, Messages: 40, Full: 90_000, Digest: 24_000}
+	ask := func(_ context.Context, st string, qs map[string]Question) (map[string]Answer, error) {
+		state, asked = st, qs
+		return answering(map[string]string{"compact": "digest"}, nil)(context.Background(), st, qs)
+	}
+	d, err := Compact(context.Background(), ask, "be frugal", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Digest || d.Confidence != 0.8 {
+		t.Fatalf("decision = %+v", d)
+	}
+	if _, ok := asked["compact"].Criteria[contracts.CompactKeep]; !ok {
+		t.Fatalf("choices = %v", asked["compact"].Criteria)
+	}
+	if !strings.Contains(asked["compact"].Instructions, "be frugal") {
+		t.Errorf("instructions are missing the rules: %q", asked["compact"].Instructions)
+	}
+	for _, want := range []string{"9 turns", "40 messages", "90000 characters", "24000 characters", "claude/opus"} {
+		if !strings.Contains(state, want) {
+			t.Errorf("state is missing %q: %q", want, state)
+		}
+	}
+
+	d, err = Compact(context.Background(), answering(map[string]string{"compact": "keep"}, nil), "", s)
+	if err != nil || d.Digest {
+		t.Fatalf("keep decision = %+v, err = %v", d, err)
+	}
+}
+
 func TestRecoverNeverRetriesARateLimitedModel(t *testing.T) {
 	cs := []Candidate{
 		model(contracts.HarnessClaude, "opus"), model(contracts.HarnessClaude, "haiku"), model(contracts.HarnessCodex, "gpt"),

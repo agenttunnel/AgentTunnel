@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -83,7 +84,7 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "fix the typo"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, notes := autopilotNotes(t, eng, ctx)
+	state, notes := autopilotNotes(t, eng, context.Background())
 	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" || state.Agents["agent-orchestrator"].Model != "small" {
 		t.Fatalf("solo runtime = %+v", state.SoloRuntime)
 	}
@@ -97,7 +98,7 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
 		t.Fatalf("second turn: %v", err)
 	}
-	state, notes = autopilotNotes(t, eng, ctx)
+	state, notes = autopilotNotes(t, eng, context.Background())
 	if state.SoloRuntime.Model != "mine" || len(notes) != 1 {
 		t.Fatalf("user's choice was overridden: %+v %q", state.SoloRuntime, notes)
 	}
@@ -129,7 +130,7 @@ func TestAutopilotShadowChangesNothing(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "do it"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, notes := autopilotNotes(t, eng, ctx)
+	state, notes := autopilotNotes(t, eng, context.Background())
 	if state.Planning() || state.SoloRuntime.Model != "mine" {
 		t.Fatalf("shadow changed the thread: %+v %+v", state.SoloRuntime, state.PlanRuntimes)
 	}
@@ -145,7 +146,7 @@ func TestAutopilotSwitchesModelWhenRateLimited(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "do the work"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, notes := autopilotNotes(t, eng, ctx)
+	state, notes := autopilotNotes(t, eng, context.Background())
 	a := state.Agents["agent-orchestrator"]
 	if a.Status != contracts.AgentSucceeded || a.Model != "small" {
 		t.Fatalf("agent = %s on %q", a.Status, a.Model)
@@ -163,7 +164,7 @@ func TestAutopilotMovesARateLimitedLeadAndSubagent(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "build it"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, _ := autopilotNotes(t, eng, ctx)
+	state, _ := autopilotNotes(t, eng, context.Background())
 	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
 		t.Fatalf("lead = %s on %q", a.Status, a.Model)
 	}
@@ -179,7 +180,7 @@ func TestAutopilotMovesARateLimitedLeadAndSubagent(t *testing.T) {
 	if err := r.Run(ctx, "t1", tasks); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	state, _ = autopilotNotes(t, eng, ctx)
+	state, _ = autopilotNotes(t, eng, context.Background())
 	if a := state.Agents["agent-a"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
 		t.Fatalf("subagent = %s on %q (%s)", a.Status, a.Model, a.Reason)
 	}
@@ -192,7 +193,7 @@ func TestAutopilotOffLeavesAFailureAlone(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "do the work"); err == nil {
 		t.Fatal("the rate limited turn should fail")
 	}
-	if _, notes := autopilotNotes(t, eng, ctx); len(notes) != 0 {
+	if _, notes := autopilotNotes(t, eng, context.Background()); len(notes) != 0 {
 		t.Fatalf("autopilot spoke while off: %q", notes)
 	}
 }
@@ -214,7 +215,7 @@ func TestAutopilotRecoversAPlanner(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "rework the store"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, notes := autopilotNotes(t, eng, ctx)
+	state, notes := autopilotNotes(t, eng, context.Background())
 	if !state.Planning() {
 		t.Fatalf("plan first was not applied: %q", notes)
 	}
@@ -247,9 +248,159 @@ func TestAutopilotRecoversALeadThatOnlyAnnouncedItsLimit(t *testing.T) {
 	if err := New(r).RunTurn(ctx, "t1", "build it"); err != nil {
 		t.Fatalf("run turn: %v", err)
 	}
-	state, notes := autopilotNotes(t, eng, ctx)
+	state, notes := autopilotNotes(t, eng, context.Background())
 	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
 		t.Fatalf("lead = %s on %q: %q", a.Status, a.Model, notes)
+	}
+}
+
+// specLog records the specs a fake harness ran, safely across the background
+// goroutines the turn spawns (title generation records its own runs).
+type specLog struct {
+	mu    sync.Mutex
+	specs []providers.SessionSpec
+}
+
+func (l *specLog) record(s providers.SessionSpec) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.specs = append(l.specs, s)
+}
+
+func (l *specLog) snapshot() []providers.SessionSpec {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.specs)
+}
+
+// compactHarness is a harness that answers with one session id, so a later
+// turn would resume it, and records every spec it ran.
+func compactHarness(t *testing.T) (*Runner, *domain.Engine, context.Context, *specLog) {
+	t.Helper()
+	log := &specLog{}
+	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		log.record(spec)
+		return shRun(`printf '{"type":"text","sessionID":"ses_solo","text":"done"}\n'`), nil
+	})
+	return r, eng, ctx, log
+}
+
+// dialogRuns keeps a thread's own runs, dropping the title runs generateTitle
+// spawns off the turn onto the same registry.
+func dialogRuns(specs []providers.SessionSpec) []providers.SessionSpec {
+	return slices.DeleteFunc(slices.Clone(specs), func(s providers.SessionSpec) bool {
+		return strings.Contains(s.Prompt, "Name this coding session")
+	})
+}
+
+// compactRun leaves a thread one turn deep whose request outgrew the history
+// digest, then runs a second turn under the given compact answer. It returns
+// the thread's own specs — title runs aside — with the number the second
+// turn's runs start at, and the first turn's long request, so a test can tell
+// the digest from the whole of it.
+func compactRun(t *testing.T, mode contracts.AutopilotMode, flow, compact string) (*domain.Engine, []providers.SessionSpec, int, string) {
+	t.Helper()
+	r, eng, ctx, log := compactHarness(t)
+	useAutopilot(r, mode, decisionServer(t, map[string]string{
+		"flow": flow, "model": "opencode/small", "compact": compact,
+	}))
+	long := strings.Repeat("earlier work on the tunnel. ", 1200)
+	beginTurn(t, eng, ctx, "turn", long)
+	if err := New(r).RunTurn(ctx, "t1", long); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	for _, note := range notes {
+		if strings.Contains(note, "compact") {
+			t.Fatalf("the first turn was asked about compacting: it has nothing to drop: %q", note)
+		}
+	}
+	beginTurn(t, eng, ctx, "turn2", "and again")
+	n := len(dialogRuns(log.snapshot()))
+	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	return eng, dialogRuns(log.snapshot()), n, long
+}
+
+func TestAutopilotCompactsATurnToTheDigest(t *testing.T) {
+	eng, runs, n, long := compactRun(t, contracts.AutopilotOn, "solo", "digest")
+	if len(runs) != n+1 {
+		t.Fatalf("the compacted turn ran %d times, want once", len(runs)-n)
+	}
+	s := runs[n]
+	if s.Resume || s.SessionID != "" {
+		t.Fatalf("the compacted turn resumed the session: %+v", s)
+	}
+	if !strings.Contains(s.Prompt, "## Conversation so far") || strings.Contains(s.Prompt, long) {
+		t.Fatalf("the compacted prompt must carry the digest, not the whole conversation")
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	if !slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, "compacted this turn") }) {
+		t.Fatalf("no note of the compaction: %q", notes)
+	}
+}
+
+func TestAutopilotKeepsTheSessionWhenToldTo(t *testing.T) {
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotOn, "solo", "keep")
+	s := runs[n]
+	if !s.Resume || s.SessionID != "ses_solo" {
+		t.Fatalf("the turn did not resume the session as it was: %+v", s)
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	if !slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, "kept this turn on the thread's session") }) {
+		t.Fatalf("no note of keeping the session: %q", notes)
+	}
+}
+
+func TestAutopilotShadowCompactsNothing(t *testing.T) {
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotShadow, "solo", "digest")
+	if s := runs[n]; !s.Resume || s.SessionID != "ses_solo" {
+		t.Fatalf("shadow mode touched the run: %+v", s)
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	if !slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, "(shadow) would compact") }) {
+		t.Fatalf("shadow said nothing about compacting: %q", notes)
+	}
+}
+
+// A conversation that fits inside the digest has nothing to drop, so the
+// question is not worth asking even with the model set to always compact.
+func TestAutopilotAsksNothingWhenTheDigestHoldsAllOfIt(t *testing.T) {
+	r, eng, ctx, log := compactHarness(t)
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{
+		"flow": "solo", "model": "opencode/small", "compact": "digest",
+	}))
+	beginTurn(t, eng, ctx, "turn", "do the thing")
+	if err := New(r).RunTurn(ctx, "t1", "do the thing"); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	beginTurn(t, eng, ctx, "turn2", "and again")
+	n := len(dialogRuns(log.snapshot()))
+	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if s := dialogRuns(log.snapshot())[n]; !s.Resume || s.SessionID != "ses_solo" {
+		t.Fatalf("a short conversation was compacted: %+v", s)
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	for _, note := range notes {
+		if strings.Contains(note, "compact") {
+			t.Fatalf("compaction was asked about a conversation that fits: %q", note)
+		}
+	}
+}
+
+// A team thread's leads read the conversation the same way: a compacted turn
+// takes none of their sessions and the digest rides the prompt.
+func TestAutopilotCompactsLeadSessionsToo(t *testing.T) {
+	eng, runs, n, _ := compactRun(t, contracts.AutopilotOn, "team", "digest")
+	if s := runs[n]; s.Resume || s.SessionID != "" {
+		t.Fatalf("the lead's compacted pass resumed its session: %+v", s)
+	}
+	_, notes := autopilotNotes(t, eng, context.Background())
+	if !slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, "compacted this turn") }) {
+		t.Fatalf("no note of the compaction: %q", notes)
 	}
 }
 

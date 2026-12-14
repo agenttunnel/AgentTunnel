@@ -36,6 +36,9 @@ type autopilotState struct {
 	mu sync.Mutex
 	// moved holds the runtime a lead was switched to, for the rest of its turn.
 	moved map[movedKey]contracts.LeadRuntime
+	// compacted holds the threads whose current turn runs from the history
+	// digest instead of the session holding the whole conversation.
+	compacted map[contracts.ThreadID]bool
 	// split holds, for the rest of a turn, whether Autopilot decided it should
 	// be split into subthreads. A thread with no entry was not asked about.
 	split   map[contracts.ThreadID]bool
@@ -355,6 +358,81 @@ func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, ta
 	}
 }
 
+// compactTurn decides, before a turn runs, whether that turn resumes the
+// session holding the whole conversation or runs from the bounded history
+// digest instead. The ask is worth making only when there is something to
+// drop: an earlier conversation that outgrows the digest. A thread in a mode
+// picked for a purpose (plan, design, review, an interview) is left alone, as
+// routeTurn leaves it.
+func (r *Runner) compactTurn(ctx context.Context, threadID contracts.ThreadID, state *domain.ThreadState, current string) {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok || state.Designing() || state.Planning() || state.Interview || state.ReviewURL != "" {
+		return
+	}
+	prior := conversation(priorMessages(state, current))
+	if len(prior) == 0 {
+		return
+	}
+	digest := len(renderHistory(prior))
+	full, turns := 0, 0
+	for i, m := range prior {
+		full += len(strings.TrimSpace(m.Text))
+		if i == 0 || m.Turn != prior[i-1].Turn {
+			turns++
+		}
+	}
+	if full <= digest {
+		// The digest carries the whole conversation; there is nothing to drop.
+		return
+	}
+	rt := state.LeadRuntimeFor(0)
+	if state.SoloRuntime != nil {
+		rt = *state.SoloRuntime
+	}
+	d, err := autopilot.Compact(ctx, askFor(cfg), cfg.Rules, autopilot.CompactState{
+		Runtime: autopilot.Label(rt.Harness, rt.Model), Turns: turns, Messages: len(prior), Full: full, Digest: digest,
+	})
+	decision := contracts.AutopilotDecision{Kind: contracts.DecisionCompact, Confidence: d.Confidence}
+	if err != nil {
+		if ctx.Err() == nil {
+			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+				"Autopilot could not decide whether to compact this turn, so the thread resumes its session: %v", err))
+		}
+		return
+	}
+	if !d.Digest {
+		decision.Action = contracts.CompactKeep
+		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot kept this turn on the thread's session (%s sure).", sure(d.Confidence)))
+		return
+	}
+	decision.Action = contracts.CompactDigest
+	if cfg.Mode != contracts.AutopilotOn {
+		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+			"Autopilot (shadow) would compact this turn and run it from the conversation's digest (%s sure). Nothing changed.", sure(d.Confidence)))
+		return
+	}
+	decision.Applied = true
+	r.markCompacted(threadID)
+	r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+		"Autopilot compacted this turn (%s sure): it runs from the conversation's digest rather than the session holding all of it.", sure(d.Confidence)))
+}
+
+// compacted reports whether this thread's current turn runs from the digest.
+func (r *Runner) compacted(threadID contracts.ThreadID) bool {
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	return r.pilot.compacted[threadID]
+}
+
+func (r *Runner) markCompacted(threadID contracts.ThreadID) {
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	if r.pilot.compacted == nil {
+		r.pilot.compacted = map[contracts.ThreadID]bool{}
+	}
+	r.pilot.compacted[threadID] = true
+}
+
 // harnessError is a failed run together with the end of what the harness said,
 // which is where it explains itself: the error alone is usually an exit status.
 type harnessError struct {
@@ -515,6 +593,7 @@ func (r *Runner) forgetTurn(threadID contracts.ThreadID) {
 			delete(r.pilot.moved, k)
 		}
 	}
+	delete(r.pilot.compacted, threadID)
 }
 
 // redispatch records that a running agent now runs on rt, so its row, stats and

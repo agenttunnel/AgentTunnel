@@ -207,6 +207,49 @@ func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candida
 	return route, nil
 }
 
+// CompactState is what a turn's compaction decision is made from: how much
+// conversation the thread has, and how much of it the bounded digest carries.
+type CompactState struct {
+	// Runtime is the label of the harness and model the turn will run on.
+	Runtime string
+	// Turns and Messages count the conversation before this turn.
+	Turns, Messages int
+	// Full is the conversation's size in characters; Digest is the size of
+	// the bounded digest the turn would run from instead of the session.
+	Full, Digest int
+}
+
+// CompactDecision says what a turn does with the thread's session.
+type CompactDecision struct {
+	// Digest is true when the turn runs from the bounded digest instead of
+	// resuming — or writing out — the session holding the whole conversation.
+	Digest     bool
+	Confidence float64
+}
+
+var compactCriteria = map[string]string{
+	contracts.CompactKeep:   "resume the session: the conversation is short, or its older turns still matter and are worth the context they cost",
+	contracts.CompactDigest: "run from the digest: the conversation is long, its older turns cost more than they're worth in context and price, and the recent turns carry what matters",
+}
+
+// Compact asks whether this turn should resume the session holding the whole
+// conversation or run from the bounded digest instead.
+func Compact(ctx context.Context, ask Ask, rules string, s CompactState) (CompactDecision, error) {
+	state := fmt.Sprintf(
+		"A turn is about to run on %s. The thread's conversation before it: %d turns, %d messages, %d characters, held by the harness session the turn would resume. A bounded digest — the newest messages, older ones dropped — would carry %d characters instead.",
+		s.Runtime, s.Turns, s.Messages, s.Full, s.Digest)
+	answers, err := ask(ctx, state, map[string]Question{"compact": {
+		Type:         "choice",
+		Instructions: withRules("Should this turn resume the session, or run from the digest of the conversation?", rules),
+		Criteria:     compactCriteria,
+	}})
+	if err != nil {
+		return CompactDecision{}, err
+	}
+	a := answers["compact"]
+	return CompactDecision{Digest: a.Choice == contracts.CompactDigest, Confidence: a.Confidence}, nil
+}
+
 // rateLimit matches how harnesses say a subscription or key is spent. It must
 // not match the daemon's own "check its auth or quota" for a silent exit.
 var rateLimit = regexp.MustCompile(`(?i)rate.?limit|usage limit|session limit|weekly limit|hit your .{0,20}limit|limit reached|too many requests|\b429\b|quota (?:exceeded|exhausted)|exceeded .{0,30}quota|out of (?:quota|credits)|insufficient (?:quota|credits|balance|funds)|credit balance`)

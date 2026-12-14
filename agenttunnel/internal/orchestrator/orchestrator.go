@@ -501,6 +501,13 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		return err
 	}
 
+	// Autopilot also decides, before the turn runs, whether it resumes the
+	// session holding the whole conversation or runs from the digest instead.
+	o.runner.compactTurn(ctx, threadID, state, userMessage)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// A design thread draws a design and changes nothing; see runDesignTurn.
 	if state.Designing() {
 		return o.runDesignTurn(ctx, threadID, userMessage, images, *state.DesignRuntime)
