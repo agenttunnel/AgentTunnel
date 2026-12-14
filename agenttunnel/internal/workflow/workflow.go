@@ -134,13 +134,38 @@ type Source struct {
 }
 
 // Edge joins two nodes. A revise edge points a review or human gate back at an
-// upstream stage; every other edge is ordinary and must form a DAG.
+// upstream stage. A loop edge points a stage, compare or autopilot decision back
+// at an earlier stage or compare, and runs it again while When holds, at most
+// MaxLoops times before a human decides. Every other edge is ordinary and must
+// form a DAG.
 type Edge struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Revise bool   `json:"revise,omitempty"`
-	// When is an optional condition: the arrow carries work only while it holds.
+	Loop   bool   `json:"loop,omitempty"`
+	// MaxLoops caps a loop's passes; 0 means the default of 3.
+	MaxLoops int `json:"maxLoops,omitempty"`
+	// When is an optional condition: an ordinary arrow carries work only while
+	// it holds, and a loop is taken while it holds. An unconditioned loop out of
+	// an autopilot decision is taken unless the answer is stop.
 	When string `json:"when,omitempty"`
+}
+
+// loopSource reports whether a node of kind k may start a loop edge.
+func (k Kind) loopSource() bool {
+	switch k {
+	case KindDesign, KindPlan, KindImplement, KindCompare, KindAutopilot:
+		return true
+	}
+	return false
+}
+
+// loopCap is the most passes a loop edge takes before a human decides.
+func (e Edge) loopCap() int {
+	if e.MaxLoops == 0 {
+		return defaultMaxLoops
+	}
+	return e.MaxLoops
 }
 
 // executable reports whether a kind runs in the graph: it has a turn, a gate or
@@ -225,6 +250,21 @@ func Validate(w Workflow) error {
 		if e.From == e.To {
 			return fmt.Errorf("node %q cannot point at itself", e.From)
 		}
+		if e.MaxLoops < 0 {
+			return fmt.Errorf("edge %s -> %s has a negative loop cap", e.From, e.To)
+		}
+		if e.Loop {
+			if e.Revise {
+				return fmt.Errorf("edge %s -> %s cannot both loop and revise", e.From, e.To)
+			}
+			if !src.Kind.loopSource() {
+				return fmt.Errorf("a loop starts at a design, plan, implement, compare or autopilot decision, not %s", src.Kind)
+			}
+			if !dst.Kind.revisable() {
+				return fmt.Errorf("a loop edge must point at a stage or compare, not %s", dst.Kind)
+			}
+			continue
+		}
 		if e.Revise {
 			if src.Kind != KindReview && src.Kind != KindHuman {
 				return fmt.Errorf("only a review or a human gate can revise, not %s", src.Kind)
@@ -248,12 +288,18 @@ func Validate(w Workflow) error {
 		}
 	}
 
-	revisePer := map[string]int{}
+	revisePer, loopPer := map[string]int{}, map[string]int{}
 	for _, e := range w.Edges {
 		if e.Revise {
 			revisePer[e.From]++
 			if revisePer[e.From] > 1 {
 				return fmt.Errorf("node %q has more than one revise edge", e.From)
+			}
+		}
+		if e.Loop {
+			loopPer[e.From]++
+			if loopPer[e.From] > 1 {
+				return fmt.Errorf("node %q has more than one loop edge", e.From)
 			}
 		}
 	}
@@ -281,11 +327,15 @@ func Validate(w Workflow) error {
 		}
 	}
 	for _, e := range w.Edges {
-		if !e.Revise {
+		if !e.Revise && !e.Loop {
 			continue
 		}
 		if !slices.Contains(ancestors(e.From, ordinary), e.To) {
-			return fmt.Errorf("the revise target of %q must come before it", e.From)
+			what := "revise"
+			if e.Loop {
+				what = "loop"
+			}
+			return fmt.Errorf("the %s target of %q must come before it", what, e.From)
 		}
 	}
 	if err := validateTemplates(w, byID, ordinary); err != nil {
@@ -337,7 +387,7 @@ func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error
 }
 
 // validateConditions checks every edge condition: it parses, it sits on an
-// ordinary arrow out of a stage, compare or human gate, and it reads only the
+// ordinary or loop arrow out of a stage, compare or gate, and it reads only the
 // task, declared inputs, and the keys of the source node and its ancestors.
 func validateConditions(w Workflow, byID map[string]*Node, ordinary []Edge) error {
 	inputs := map[string]bool{}
@@ -425,7 +475,7 @@ func validateNode(n *Node) error {
 }
 
 // ordinaryEdges are the edges that order executable nodes: both ends run, and
-// the edge is not a revise. Context and output arrows are excluded.
+// the edge is not a revise or loop. Context and output arrows are excluded.
 func ordinaryEdges(w Workflow) []Edge {
 	kind := make(map[string]Kind, len(w.Nodes))
 	for _, n := range w.Nodes {
@@ -433,7 +483,7 @@ func ordinaryEdges(w Workflow) []Edge {
 	}
 	var out []Edge
 	for _, e := range w.Edges {
-		if !e.Revise && kind[e.From].executable() && kind[e.To].executable() {
+		if !e.Revise && !e.Loop && kind[e.From].executable() && kind[e.To].executable() {
 			out = append(out, e)
 		}
 	}
@@ -501,7 +551,7 @@ func topoOrder(w Workflow, edges []Edge) ([]string, error) {
 			progressed = true
 		}
 		if !progressed {
-			return nil, errors.New("the arrows form a loop that no revise edge closes")
+			return nil, errors.New("the arrows form a cycle; draw it as a loop or revise edge")
 		}
 	}
 	return order, nil
