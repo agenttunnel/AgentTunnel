@@ -318,8 +318,12 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 				return nil, errors.New("a revision needs text")
 			}
 			// A human's revision gives the loop a fresh budget of passes.
+			e := run.loopEdge(id)
+			if e == nil {
+				return nil, fmt.Errorf("node %q has no loop to revise", id)
+			}
 			nr.Loops = 0
-			return run.revise(run.loopEdge(id).To, d.Text), nil
+			return run.revise(e.To, d.Text), nil
 		}
 		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for a decision", id)
