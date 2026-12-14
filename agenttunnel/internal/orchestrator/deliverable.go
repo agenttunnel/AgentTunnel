@@ -2,9 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"io/fs"
 	"strings"
 	"time"
 
@@ -14,7 +11,8 @@ import (
 
 // fileTurnDeliverable makes sure every finished turn leaves an artifact: when
 // the agents filed no deliverable in the thread's folder since turnStart, the
-// closing report is written there as turn-<UTC time>.md. A General thread runs
+// closing report is written there as turn-<UTC time to the millisecond>.md.
+// Either way the deliverables folder is kept out of git. A General thread runs
 // in the user's home folder and files nothing. A failed write is audited,
 // never the turn's failure.
 func (r *Runner) fileTurnDeliverable(ctx context.Context, threadID contracts.ThreadID, turnStart time.Time, output string) {
@@ -34,6 +32,11 @@ func (r *Runner) fileTurnDeliverable(ctx context.Context, threadID contracts.Thr
 		r.auditDeliverable(threadID, err)
 		return
 	}
+	if len(existing) > 0 {
+		if err := files.IgnoreDeliverables(root); err != nil {
+			r.auditDeliverable(threadID, err)
+		}
+	}
 	// File mtimes can be coarser than the clock, so a file from the turn's
 	// first second counts as the turn's own.
 	since := turnStart.Truncate(time.Second)
@@ -42,18 +45,8 @@ func (r *Runner) fileTurnDeliverable(ctx context.Context, threadID contracts.Thr
 			return
 		}
 	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	for i := 1; ; i++ {
-		name := "turn-" + stamp + ".md"
-		if i > 1 {
-			name = fmt.Sprintf("turn-%s-%d.md", stamp, i)
-		}
-		_, err = files.WriteDeliverable(root, string(threadID), name, output)
-		if !errors.Is(err, fs.ErrExist) || i >= 100 {
-			break
-		}
-	}
-	if err != nil {
+	name := "turn-" + time.Now().UTC().Format("20060102T150405.000Z") + ".md"
+	if _, err := files.WriteDeliverable(root, string(threadID), name, output); err != nil {
 		r.auditDeliverable(threadID, err)
 	}
 }

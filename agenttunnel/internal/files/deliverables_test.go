@@ -144,6 +144,32 @@ func TestWriteDeliverableWritesWithoutOverwriting(t *testing.T) {
 	}
 }
 
+// The folder ignores itself in git, and the ignore file is never listed or
+// replaced.
+func TestWriteDeliverableKeepsTheFolderOutOfGit(t *testing.T) {
+	root := t.TempDir()
+	if _, err := WriteDeliverable(root, "t1", "turn-1.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	ignore := filepath.Join(root, DeliverablesDir, ".gitignore")
+	body, err := os.ReadFile(ignore)
+	if err != nil || string(body) != "*\n" {
+		t.Fatalf(".gitignore = %q, %v", body, err)
+	}
+	if got, _ := ListDeliverables(root, "t1"); len(got) != 1 || got[0].Name != "turn-1.md" {
+		t.Fatalf("listing = %+v", got)
+	}
+	if err := os.WriteFile(ignore, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteDeliverable(root, "t2", "turn-1.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := os.ReadFile(ignore); string(body) != "mine\n" {
+		t.Fatalf("an existing .gitignore was replaced: %q", body)
+	}
+}
+
 func TestWriteDeliverableRejectsBadIDsAndNames(t *testing.T) {
 	root := t.TempDir()
 	for _, id := range []string{"", ".", "..", "a/b", `a\b`} {

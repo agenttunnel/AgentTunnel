@@ -32,12 +32,6 @@ func TestTurnFilesItsReportAsADeliverable(t *testing.T) {
 	if !strings.Contains(string(body), "One worker.") {
 		t.Fatalf("body = %q", body)
 	}
-
-	// A second turn in the same second gets its own file.
-	r.fileTurnDeliverable(ctx, "t1", time.Now().Add(time.Hour), "again")
-	if got, _ := files.ListDeliverables(r.settings.Workdir(), "t1"); len(got) != 2 {
-		t.Fatalf("after a second turn: %+v", got)
-	}
 }
 
 // A deliverable the agent filed during the turn is the turn's artifact; one
@@ -77,8 +71,33 @@ func TestTurnDeliverableDefersToTheAgents(t *testing.T) {
 	}
 }
 
+// An agent that files its own deliverable (every workflow stage does) still
+// gets the folder kept out of git, though no turn-*.md is written.
+func TestAgentDeliverableStillIgnoresTheFolder(t *testing.T) {
+	r, _, ctx := planHarness(t, func(providers.SessionSpec) (string, bool) { return "", true })
+	root := r.settings.Workdir()
+	dir := filepath.Join(root, files.DeliverablesDir, "t1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := os.WriteFile(filepath.Join(dir, "stage.md"), []byte("agent"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.fileTurnDeliverable(ctx, "t1", start, "report")
+	got, _ := files.ListDeliverables(root, "t1")
+	if len(got) != 1 || got[0].Name != "stage.md" {
+		t.Fatalf("want only the agent's file: %+v", got)
+	}
+	body, err := os.ReadFile(filepath.Join(root, files.DeliverablesDir, ".gitignore"))
+	if err != nil || string(body) != "*\n" {
+		t.Fatalf(".gitignore = %q, %v", body, err)
+	}
+}
+
 // A General thread runs in the user's home folder and files nothing there.
 func TestGeneralThreadFilesNoDeliverable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	r, _, ctx := newGeneralRunner(t)
 	r.fileTurnDeliverable(ctx, "g1", time.Now(), "report")
 	if root := r.workdirFor(ctx, "g1"); root != "" {
