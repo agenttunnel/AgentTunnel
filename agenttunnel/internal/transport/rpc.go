@@ -2433,7 +2433,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		return d.reviewFix(ctx, p)
 
 	case "workflow.list", "workflow.get", "workflow.save", "workflow.delete", "workflow.duplicate",
-		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop":
+		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop", "workflow.ask":
 		return d.workflowRPC(ctx, req.Method, req.Params)
 
 	case "review.publish":

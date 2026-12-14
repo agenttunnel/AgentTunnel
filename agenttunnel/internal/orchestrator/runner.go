@@ -137,6 +137,11 @@ type Runner struct {
 	btwMu       sync.Mutex
 	btwSessions map[contracts.ThreadID]*btwSession
 
+	// wfAskSessions holds each workflow run's remembered questions, keyed by
+	// run id. The lock is never held across a model call.
+	wfAskMu       sync.Mutex
+	wfAskSessions map[string][]btwExchange
+
 	// curator single-flights the auto context manager per thread.
 	curator contextCurator
 
@@ -186,6 +191,7 @@ func NewRunner(d Deps) *Runner {
 		notebooks:     map[contracts.ThreadID]*notebookSlot{},
 		notebookStore: d.Notebooks,
 		btwSessions:   map[contracts.ThreadID]*btwSession{},
+		wfAskSessions: map[string][]btwExchange{},
 		launchTurn:    d.LaunchThreadTurn,
 	}
 	r.background = New(r)

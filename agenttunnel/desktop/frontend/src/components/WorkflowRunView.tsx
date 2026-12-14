@@ -54,6 +54,65 @@ function candidatesOf(run: WorkflowRun, node: WfNode): WfNode[] {
   return run.def.nodes.filter((n) => ids.includes(n.id) && (n.kind === "implement" || n.kind === "compare"));
 }
 
+/** AskEntry is one answered question, newest first in the view. */
+type AskEntry = { q: string; a: string };
+
+/**
+ * WorkflowAsk puts a question to the run's orchestrator over workflow.ask: the
+ * monitor agent that answers from the live run while it keeps moving. The
+ * server keeps the follow-up memory per run, so a question asked here reads
+ * what was asked and answered before.
+ */
+function WorkflowAsk({ rpc, runId, active }: { rpc: Rpc | null; runId: string; active: boolean }) {
+  const [question, setQuestion] = useState("");
+  const [entries, setEntries] = useState<AskEntry[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const ask = async () => {
+    if (!rpc || busy || question.trim() === "") return;
+    const text = question;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await rpc.call<{ answer: string }>("workflow.ask", { runId, question: text });
+      setEntries((prev) => [{ q: text, a: res.answer }, ...prev]);
+      setQuestion("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="wf-ask">
+      <div className="wf-ask-bar">
+        <input
+          className="wf-ask-q"
+          value={question}
+          placeholder={active ? "Ask the run's orchestrator…" : "Ask about this run…"}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void ask();
+          }}
+          disabled={!rpc}
+        />
+        <button disabled={!rpc || busy || question.trim() === ""} onClick={() => void ask()}>
+          {busy ? "Asking…" : "Ask"}
+        </button>
+      </div>
+      {error && <p className="wf-error">{error}</p>}
+      {entries.map((entry, i) => (
+        <div className="wf-ask-x" key={i}>
+          <p className="hint">{entry.q}</p>
+          <p>{entry.a}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * WorkflowRunView shows one run on the canvas, read-only, with each node's
  * status. The selected node's panel carries what a person can do there:
@@ -122,6 +181,7 @@ export function WorkflowRunView({
         )}
       </header>
       <p className="hint">Task: {run.task}</p>
+      <WorkflowAsk rpc={rpc} runId={runId} active={active} />
       <div className="wf-body wf-body-run">
         <WorkflowCanvas
           workflow={run.def}
