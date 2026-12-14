@@ -1,6 +1,6 @@
 // Pure tests for the workflow model: edge rules, keys, geometry and waiting counts.
 // Run with: bun test tests
-import { setEdgeWhen, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   connect,
   connectionError,
@@ -11,14 +11,18 @@ import {
   newNode,
   parseDragged,
   runOfThread,
+  setEdgeMaxLoops,
   setEdgeWhen,
   slugify,
   statusTint,
   stepProgress,
   uniqueKey,
   waitingRuns,
+  type NodeKind,
+  type WfNode,
   type Workflow,
   type WorkflowRun,
+  waitingActions,
 } from "../src/lib/workflow";
 
 const base = (): Workflow => ({
@@ -38,27 +42,27 @@ const base = (): Workflow => ({
 });
 
 test("connect adds an ordinary arrow the server would accept", () => {
-  const w = connect(base(), "r", "i", false);
+  const w = connect(base(), "r", "i", "arrow");
   expect(w.edges).toContainEqual({ from: "r", to: "i" });
 });
 
 test("connect refuses what Validate refuses, with a reason", () => {
   const w = base();
-  expect(connectionError(w, "d", "d", false)).toContain("itself");
-  expect(connectionError(w, "d", "r", false)).toContain("already");
-  expect(connectionError(w, "d", "p", false)).toContain("prompt takes no arrows");
-  expect(connectionError(w, "o", "i", false)).toContain("output node has no outgoing");
-  expect(connectionError(w, "c", "o", false)).toContain("points only at a stage");
-  expect(connectionError(w, "r", "d", false)).toContain("loop");
-  expect(connectionError(w, "i", "d", true)).toContain("only a review or a human gate");
-  expect(connectionError(w, "r", "i", true)).toBe("");
-  expect(connect(w, "i", "d", true)).toBe(w);
+  expect(connectionError(w, "d", "d", "arrow")).toContain("itself");
+  expect(connectionError(w, "d", "r", "arrow")).toContain("already");
+  expect(connectionError(w, "d", "p", "arrow")).toContain("prompt takes no arrows");
+  expect(connectionError(w, "o", "i", "arrow")).toContain("output node has no outgoing");
+  expect(connectionError(w, "c", "o", "arrow")).toContain("points only at a stage");
+  expect(connectionError(w, "r", "d", "arrow")).toContain("loop");
+  expect(connectionError(w, "i", "d", "revise")).toContain("only a review or a human gate");
+  expect(connectionError(w, "r", "i", "revise")).toBe("");
+  expect(connect(w, "i", "d", "revise")).toBe(w);
 });
 
 test("a review can have one revise edge", () => {
-  const w = connect(base(), "r", "d", true);
+  const w = connect(base(), "r", "d", "revise");
   expect(w.edges.filter((e) => e.revise)).toHaveLength(1);
-  expect(connectionError(w, "r", "i", true)).toContain("already has a revise edge");
+  expect(connectionError(w, "r", "i", "revise")).toContain("already has a revise edge");
 });
 
 test("keys are slugs and never collide", () => {
@@ -165,6 +169,96 @@ test("an autopilot decision chooses continue or stop unless it names its own opt
   // A decision gates the run, so it joins the graph like any executable node.
   const d = w.nodes.find((x) => x.kind === "design")!;
   const withGate = { ...w, nodes: [...w.nodes, n] };
-  expect(connectionError(withGate, d.id, n.id, false)).toBe("");
-  expect(connectionError(withGate, n.id, d.id, true)).toBe("only a review or a human gate can revise");
+  expect(connectionError(withGate, d.id, n.id, "arrow")).toBe("");
+  expect(connectionError(withGate, n.id, d.id, "revise")).toBe("only a review or a human gate can revise");
+});
+
+// A chain prompt → design → plan → implement, with a review and an autopilot hanging off implement.
+const loopBase = (): Workflow => ({
+  name: "loops",
+  nodes: [
+    { id: "p", key: "prompt", kind: "prompt", x: 0, y: 0 },
+    { id: "d", key: "design", kind: "design", x: 200, y: 0 },
+    { id: "l", key: "plan", kind: "plan", x: 400, y: 0 },
+    { id: "i", key: "build", kind: "implement", x: 600, y: 0 },
+    { id: "r", key: "review", kind: "review", x: 800, y: 0 },
+    { id: "a", key: "decide", kind: "autopilot", x: 800, y: 200 },
+    { id: "o", key: "out", kind: "output", x: 1000, y: 0 },
+  ],
+  edges: [
+    { from: "p", to: "d" },
+    { from: "d", to: "l" },
+    { from: "l", to: "i" },
+    { from: "i", to: "r" },
+    { from: "i", to: "a" },
+  ],
+});
+
+test("a loop arrow goes back to an earlier stage from a stage or autopilot", () => {
+  const w = loopBase();
+  expect(connectionError(w, "i", "d", "loop")).toBe("");
+  expect(connectionError(w, "a", "l", "loop")).toBe("");
+  const next = connect(w, "a", "d", "loop");
+  expect(next.edges).toContainEqual({ from: "a", to: "d", loop: true });
+});
+
+test("a loop must point back, not forward", () => {
+  const w = loopBase();
+  expect(connectionError(w, "d", "i", "loop")).toContain("point back");
+  expect(connect(w, "d", "i", "loop")).toBe(w);
+});
+
+test("a node has at most one loop arrow", () => {
+  const w = connect(loopBase(), "i", "d", "loop");
+  expect(connectionError(w, "i", "l", "loop")).toContain("already has a loop");
+  expect(connectionError(w, "i", "d", "loop")).toContain("already connected");
+});
+
+test("reviews, prompts and outputs cannot loop, and a loop targets only a stage or compare", () => {
+  const w = loopBase();
+  expect(connectionError(w, "r", "d", "loop")).toContain("can loop");
+  expect(connectionError(w, "p", "d", "loop")).toContain("can loop");
+  expect(connectionError(w, "o", "d", "loop")).toContain("can loop");
+  expect(connectionError(w, "a", "p", "loop")).toContain("must point back at a stage or compare");
+  // A review is a stage: a decision downstream of it may loop back to re-review.
+  const reviewed: Workflow = { ...w, edges: [...w.edges, { from: "r", to: "a" }] };
+  expect(connectionError(reviewed, "a", "r", "loop")).toBe("");
+});
+
+test("a plain cycle is still refused, and loop arrows do not count as a path", () => {
+  const w = loopBase();
+  expect(connectionError(w, "i", "d", "arrow")).toContain("hold Alt");
+  expect(connectionError(w, "r", "d", "arrow")).toContain("hold Shift");
+  // With a loop i → d in place, an ordinary d → … chain is unaffected by it.
+  const looped = connect(w, "i", "d", "loop");
+  expect(connectionError(looped, "a", "o", "arrow")).toContain("only from a stage or compare");
+  expect(connectionError(looped, "l", "o", "arrow")).toBe("");
+  // A loop edge alone never makes a forward arrow look like a cycle.
+  const g: Workflow = { ...w, edges: [{ from: "d", to: "l" }, { from: "l", to: "d", loop: true }] };
+  expect(connectionError(g, "d", "i", "arrow")).toBe("");
+  expect(connectionError(g, "i", "l", "arrow")).toBe("");
+});
+
+test("setEdgeMaxLoops sets a cap and clears it back to the default", () => {
+  const w = connect(loopBase(), "i", "d", "loop");
+  const at = w.edges.length - 1;
+  expect(setEdgeMaxLoops(w, at, 5).edges[at].maxLoops).toBe(5);
+  expect(setEdgeMaxLoops(setEdgeMaxLoops(w, at, 5), at, undefined).edges[at]).toEqual({ from: "i", to: "d", loop: true });
+  expect(setEdgeMaxLoops(w, at, 0).edges[at].maxLoops).toBeUndefined();
+});
+
+test("waitingActions offers approve and revise at a loop cap, picks to an autopilot", () => {
+  const at = (kind: NodeKind, loopCap?: boolean) =>
+    waitingActions({ id: "x", key: "x", kind, x: 0, y: 0 } as WfNode, { status: "waiting", loopCap });
+  expect(at("implement")).toEqual({ approve: false, pick: null });
+  expect(at("implement", true)).toEqual({ approve: true, pick: null });
+  expect(at("compare", true)).toEqual({ approve: true, pick: "compare" });
+  expect(at("compare")).toEqual({ approve: false, pick: "compare" });
+  expect(at("autopilot", true)).toEqual({ approve: false, pick: "autopilot" });
+  expect(at("review")).toEqual({ approve: true, pick: null });
+  expect(at("human")).toEqual({ approve: true, pick: null });
+  expect(waitingActions({ id: "x", key: "x", kind: "human", x: 0, y: 0 } as WfNode, { status: "running" })).toEqual({
+    approve: false,
+    pick: null,
+  });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Rpc } from "../lib/rpc";
-import { decisionOptions, type WfNode, type WorkflowRun } from "../lib/workflow";
+import { decisionOptions, waitingActions, type WfNode, type WorkflowRun } from "../lib/workflow";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 
 /** RELOAD_DEBOUNCE_MS coalesces a burst of change notices into one reload. */
@@ -50,7 +50,7 @@ export function useActiveRuns(rpc: Rpc | null, enabled: boolean): WorkflowRun[] 
 /** candidatesOf lists the keys a compare node can pick: the implement and compare
  * nodes that feed it directly. */
 function candidatesOf(run: WorkflowRun, node: WfNode): WfNode[] {
-  const ids = run.def.edges.filter((e) => !e.revise && e.to === node.id).map((e) => e.from);
+  const ids = run.def.edges.filter((e) => !e.revise && !e.loop && e.to === node.id).map((e) => e.from);
   return run.def.nodes.filter((n) => ids.includes(n.id) && (n.kind === "implement" || n.kind === "compare"));
 }
 
@@ -107,6 +107,7 @@ export function WorkflowRunView({
   }
   const sel = node ? run.nodes[node.id] : undefined;
   const active = run.status === "active";
+  const waits = node && sel ? waitingActions(node, sel) : { approve: false, pick: null };
 
   return (
     <div className="wf-run">
@@ -142,7 +143,11 @@ export function WorkflowRunView({
                 <span>{sel.status}</span>
               </div>
               {sel.note && <p className="hint">{sel.note}</p>}
-              {sel.loops ? <p className="hint">Revise passes: {sel.loops}</p> : null}
+              {sel.loops ? (
+                <p className="hint">
+                  {run.def.edges.some((e) => e.loop && e.from === node.id) ? "Loop passes" : "Revise passes"}: {sel.loops}
+                </p>
+              ) : null}
               {sel.verdict && (
                 <p className="hint">
                   {node.kind === "autopilot" ? "Decision" : "Verdict"}: {sel.verdict}
@@ -162,7 +167,7 @@ export function WorkflowRunView({
               {sel.threadId && (
                 <button onClick={() => onOpenThread(sel.threadId as string)}>Open thread</button>
               )}
-              {active && sel.status === "waiting" && (node.kind === "human" || node.kind === "review") && (
+              {active && waits.approve && (
                 <div className="wf-actions">
                   <button onClick={() => act("workflow.decide", { nodeId: node.id, action: "approve" })}>Approve</button>
                   <textarea
@@ -179,7 +184,7 @@ export function WorkflowRunView({
                   </button>
                 </div>
               )}
-              {active && sel.status === "waiting" && node.kind === "compare" && (
+              {active && waits.pick === "compare" && (
                 <div className="wf-actions">
                   <span className="hint">Pick the winner:</span>
                   {candidatesOf(run, node).map((c) => (
@@ -189,7 +194,7 @@ export function WorkflowRunView({
                   ))}
                 </div>
               )}
-              {active && sel.status === "waiting" && node.kind === "autopilot" && (
+              {active && waits.pick === "autopilot" && (
                 <div className="wf-actions">
                   <span className="hint">Decide in Autopilot&apos;s place:</span>
                   {decisionOptions(node).map((o) => (
