@@ -19,6 +19,7 @@ import {
   rediscover,
   Rpc,
   setKeepRunning as emitKeepRunning,
+  setIslandEnabled as emitIslandEnabled,
   type Conn,
 } from "./lib/rpc";
 import {
@@ -435,6 +436,8 @@ export default function App() {
   // daemon WebSocket.
   const [conn, setConn] = useState<Conn | null>(null);
   const [keepRunning, setKeepRunningState] = useState(false);
+  // null: this shell has no status island to toggle.
+  const [island, setIslandState] = useState<boolean | null>(null);
 
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1362,6 +1365,7 @@ export default function App() {
       });
       setConn(conn);
       setKeepRunningState(!!conn.keepRunning);
+      setIslandState(typeof conn.island === "boolean" ? conn.island : null);
       // The titlebar's Updates checks for updates themselves.
       // Read-and-clear on the daemon: a null answer means nothing is pending.
       rpc
@@ -3123,6 +3127,12 @@ export default function App() {
     emitKeepRunning(enabled);
   }, []);
 
+  /** Persists the shell's status island flag; it applies on the next launch. */
+  const toggleIsland = useCallback((enabled: boolean) => {
+    setIslandState(enabled);
+    emitIslandEnabled(enabled);
+  }, []);
+
   const updateRole = useCallback((id: string, patch: Partial<RoleConfigView>) => {
     setSettings((prev) =>
       prev
@@ -3747,6 +3757,8 @@ export default function App() {
       attached={!!conn?.attached}
       keepRunning={keepRunning}
       onToggleKeepRunning={toggleKeepRunning}
+      island={island}
+      onToggleIsland={toggleIsland}
       onSaveThreadDefaults={saveThreadDefaults}
       onClose={closeSettings}
       harnessOptionsFor={harnessOptionsFor}

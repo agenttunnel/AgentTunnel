@@ -17,6 +17,9 @@ export type Conn = {
   attached?: boolean;
   /** The shell's saved keep-running preference. */
   keepRunning?: boolean;
+  /** The shell's saved status island (notch) flag; absent or null where the
+   * platform has no island. */
+  island?: boolean | null;
 };
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
@@ -535,6 +538,20 @@ export function setKeepRunning(enabled: boolean): void {
   if (!inDesktopShell()) return;
   try {
     Events.Emit("at:keep-running", { enabled });
+  } catch {
+    /* not running under the desktop shell */
+  }
+}
+
+/**
+ * setIslandEnabled asks the desktop shell to persist whether the status island
+ * (the notch pill) is shown. The shell builds the island at launch, so the
+ * change applies on the next start. A no-op outside the shell.
+ */
+export function setIslandEnabled(enabled: boolean): void {
+  if (!inDesktopShell()) return;
+  try {
+    Events.Emit("at:island-enabled", { enabled });
   } catch {
     /* not running under the desktop shell */
   }

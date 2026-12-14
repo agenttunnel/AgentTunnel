@@ -77,6 +77,8 @@ export const SettingsSheet = memo(function SettingsSheet({
   attached,
   keepRunning,
   onToggleKeepRunning,
+  island,
+  onToggleIsland,
   onSaveThreadDefaults,
   onClose,
   harnessOptionsFor,
@@ -95,6 +97,9 @@ export const SettingsSheet = memo(function SettingsSheet({
   attached: boolean;
   keepRunning: boolean;
   onToggleKeepRunning: (enabled: boolean) => void;
+  /** The saved status island flag; null where the shell has no island. */
+  island: boolean | null;
+  onToggleIsland: (enabled: boolean) => void;
   onSaveThreadDefaults: () => void;
   onClose: () => void;
   harnessOptionsFor: (current: string) => DropdownOption[];
@@ -285,6 +290,21 @@ export const SettingsSheet = memo(function SettingsSheet({
                 {...switchProps(keepRunning, () => onToggleKeepRunning(!keepRunning))}
               >
                 <span className="sw" /> Keep daemon running after the window closes
+              </div>
+            </section>
+          )}
+          {island !== null && (
+            <section className="set-section">
+              <h4>Status island</h4>
+              <p className="hint">
+                The pill around the notch that shows running threads and questions waiting on
+                you. Changes apply the next time the app starts.
+              </p>
+              <div
+                className={`toggle ${island ? "on" : ""}`}
+                {...switchProps(island, () => onToggleIsland(!island))}
+              >
+                <span className="sw" /> Show the status island in the notch
               </div>
             </section>
           )}
