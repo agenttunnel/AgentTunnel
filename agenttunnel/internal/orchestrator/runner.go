@@ -78,6 +78,9 @@ type Deps struct {
 	// Limits reports subscription quota, which Autopilot weighs. Nil means no
 	// quota is known.
 	Limits *providers.LimitsProvider
+	// Catalog prices usage a harness reported at $0 (codex never reports a
+	// cost) against the shared model catalog. Nil leaves costs as reported.
+	Catalog *providers.ModelCatalogProvider
 	// Workflows lists the saved workflows Autopilot may hand a request to. Nil
 	// offers none.
 	Workflows func() []autopilot.Workflow
@@ -101,6 +104,7 @@ type Runner struct {
 	settings  *settings.Store
 	knowledge *knowledge.Graph
 	models    *models.Service
+	catalog   *providers.ModelCatalogProvider
 	tools     *toolbox.Box
 	steering  *steering.Box
 	audit     actionlog.Func
@@ -173,6 +177,7 @@ func NewRunner(d Deps) *Runner {
 	}
 	r := &Runner{
 		limits:        d.Limits,
+		catalog:       d.Catalog,
 		workflows:     d.Workflows,
 		engine:        d.Engine,
 		registry:      d.Registry,
@@ -594,7 +599,7 @@ stream:
 		}
 		r.recordEvent(ctx, threadID, t.AgentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, t.AgentID, t.Role, false, *ev.Usage)
+			r.recordUsage(ctx, threadID, t.AgentID, t.Role, false, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" {
 			// A protocol action frame is a tool call, not a finding: routes
@@ -993,7 +998,7 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 		}
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, agentID, contracts.RoleOrchestrator, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, agentID, contracts.RoleOrchestrator, true, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		text.add(ev)
 	}
@@ -1138,7 +1143,7 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 		run.produced = run.produced || stdoutOutput(ev)
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage)
+			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		text.add(ev)
 	}
@@ -1674,7 +1679,18 @@ func (r *Runner) autoAllowed(ctx context.Context, threadID contracts.ThreadID, h
 	return false
 }
 
-func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, role contracts.RoleID, orchestrator bool, u contracts.TokenUsage) {
+// recordUsage ledgers one usage frame and appends it to the thread log.
+// harness and model name the run that produced it; a frame-reported model
+// (ev.Model) wins over the requested one when the caller passes it through
+// model. When the harness reported no cost — codex never does — the spend
+// is priced from the model catalog, so it does not read as $0.0000. A cost
+// the harness did report is authoritative and never recomputed.
+func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, role contracts.RoleID, orchestrator bool, u contracts.TokenUsage, harness contracts.Harness, model string) {
+	if u.CostUSD == 0 && r.catalog != nil && model != "" {
+		if price := r.catalog.Price(ctx, harness, model); price != nil {
+			u.CostUSD = price.CostUSD(u)
+		}
+	}
 	r.ledger.Record(agent, role, orchestrator, u)
 
 	// Stamp the spend with the turn it belongs to, so usage can be read per turn.
@@ -1686,6 +1702,16 @@ func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, a
 		ThreadID: threadID,
 		Usage:    &contracts.UsageRecorded{AgentID: agent, Role: role, Usage: u, Turn: turn},
 	})
+}
+
+// usageModel is the model a usage frame prices against: the model the
+// harness reported running, when a frame names one, else the model the
+// run was asked for.
+func usageModel(ev providers.Event, requested string) string {
+	if ev.Model != "" {
+		return ev.Model
+	}
+	return requested
 }
 
 // recordModel stores the model a harness reported for an agent. The decider
@@ -1939,7 +1965,7 @@ func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID,
 	var text []string
 	for ev := range events {
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, orchAgent, contracts.RoleOrchestrator, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, orchAgent, contracts.RoleOrchestrator, true, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" {
 			text = append(text, ev.Text)

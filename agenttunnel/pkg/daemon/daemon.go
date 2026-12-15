@@ -132,7 +132,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	modelService := models.NewService(opts.Registry, store)
+	// One model catalog, shared by the model lists and by pricing: it
+	// fills claude/codex lists (no listing command) and prices usage a
+	// harness reported at $0. Fetched bodies persist under the state dir,
+	// so restarts within the day-long TTL read prices from disk and this
+	// costs about one public read a day.
+	catalog := providers.NewModelCatalogProvider().WithCachePath(filepath.Join(opts.StateDir, "model-catalog.json"))
+	modelService := models.NewService(opts.Registry, store).WithCatalog(catalog)
 	harnessUpdates := providers.NewHarnessUpdater(providers.HarnessUpdaterOptions{})
 
 	// The tool inbox, the steering queue, and the address/path agents use.
@@ -174,6 +180,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Limits:    limits,
+		Catalog:   catalog,
 		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
 		Engine:    eng,
 		Registry:  opts.Registry,
