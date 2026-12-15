@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -11,21 +13,31 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
-// The workflow commands are a thin headless face on the workflow store the
-// desktop draws: saved graphs are listed and started from the shell, runs are
-// watched and stopped. Definitions are still created in the app.
+// The workflow commands are a headless face on the workflow store the desktop
+// draws: saved graphs are listed, inspected, copied, deleted and started from
+// the shell, runs are watched, decided and stopped, and schedules are managed.
+// The canvas editor stays desktop-only; a definition round-trips here as JSON.
 
 func init() {
 	Register(Command{
 		Name:    "workflow",
-		Summary: "List and run saved workflows, and inspect, question or stop their runs",
-		Usage:   "agenttunnel workflow <list|run|runs|ask|stop> [args]",
+		Summary: "List workflows, run and decide their runs, and manage schedules",
+		Usage:   "agenttunnel workflow",
 		Subcommands: []Command{
 			{Name: "list", Summary: "List saved workflows", Usage: "agenttunnel workflow list", Run: runWorkflowList},
+			{Name: "get", Summary: "Print one saved workflow definition as JSON", Usage: "agenttunnel workflow get <name-or-id>", Run: runWorkflowGet},
+			{Name: "save", Summary: "Create or replace a workflow from a JSON file (or stdin)", Usage: "agenttunnel workflow save [file]", Run: runWorkflowSave},
+			{Name: "duplicate", Summary: "Copy a saved workflow", Usage: "agenttunnel workflow duplicate <name-or-id> [--name <text>]", Run: runWorkflowDuplicate},
+			{Name: "delete", Summary: "Delete a saved workflow", Usage: "agenttunnel workflow delete <name-or-id>", Run: runWorkflowDelete},
 			{Name: "run", Summary: "Start a run of a saved workflow and follow it", Usage: workflowRunUsage, Run: runWorkflowRun},
 			{Name: "runs", Summary: "List workflow runs, newest first", Usage: "agenttunnel workflow runs [workflow]", Run: runWorkflowRuns},
+			{Name: "run-get", Summary: "Print one workflow run with its stage statuses", Usage: "agenttunnel workflow run-get <run-id>", Run: runWorkflowRunGet},
+			{Name: "decide", Summary: "Answer a paused run: approve, revise, retry, or pick a compare winner", Usage: workflowDecideUsage, Run: runWorkflowDecide},
 			{Name: "ask", Summary: "Ask a run's orchestrator a question while it runs", Usage: "agenttunnel workflow ask <run-id> <question>", Run: runWorkflowAsk},
 			{Name: "stop", Summary: "Stop a workflow run by id", Usage: "agenttunnel workflow stop <run-id>", Run: runWorkflowStop},
+			{Name: "schedule", Summary: "Schedule a workflow run on a cron", Usage: workflowScheduleUsage, Run: runWorkflowSchedule},
+			{Name: "schedules", Summary: "List workflow schedules", Usage: "agenttunnel workflow schedules", Run: runWorkflowSchedules},
+			{Name: "unschedule", Summary: "Remove a workflow schedule", Usage: "agenttunnel workflow unschedule <schedule-id>", Run: runWorkflowUnschedule},
 		},
 	})
 }
@@ -304,6 +316,692 @@ func fetchWorkflowRun(ctx context.Context, c cliCaller, runID string) (*workflow
 		return nil, err
 	}
 	return &run, nil
+}
+
+const workflowDecideUsage = "agenttunnel workflow decide <run-id> <approve|revise|retry|pick> [--node <key>] [--text <text>]"
+
+const workflowScheduleUsage = "agenttunnel workflow schedule <name-or-id> --cron <expr> --task <text> [--input name=value]... [--project <id|path|name> | --general]"
+
+// fetchWorkflows reads every saved workflow.
+func fetchWorkflows(ctx context.Context, c cliCaller) ([]workflow.Workflow, error) {
+	var defs []workflow.Workflow
+	if err := c.Call(ctx, "workflow.list", nil, &defs); err != nil {
+		return nil, err
+	}
+	return defs, nil
+}
+
+// connectWorkflow opens a workflow connection with the raised frame cap.
+func connectWorkflow(ctx context.Context, env *Env) (*Client, error) {
+	c, err := connectReadOnly(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	c.SetReadLimit(workflowReadLimit)
+	return c, nil
+}
+
+// oneWorkflowRef validates exactly one non-flag workflow reference argument.
+func oneWorkflowRef(args []string, usage string) (string, error) {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return "", usageError("usage: %s", usage)
+	}
+	return args[0], nil
+}
+
+// resolveWorkflowRef loads the saved workflows and matches one reference.
+func resolveWorkflowRef(ctx context.Context, c cliCaller, ref string) (workflow.Workflow, error) {
+	defs, err := fetchWorkflows(ctx, c)
+	if err != nil {
+		return workflow.Workflow{}, err
+	}
+	return matchWorkflow(defs, ref)
+}
+
+// runWorkflowGet prints one saved definition as JSON: the round-trip form
+// `workflow save` accepts back.
+func runWorkflowGet(ctx context.Context, env *Env, args []string) error {
+	ref, err := oneWorkflowRef(args, "agenttunnel workflow get <name-or-id>")
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	def, err := resolveWorkflowRef(ctx, c, ref)
+	if err != nil {
+		return err
+	}
+	var got workflow.Workflow
+	if err := c.Call(ctx, "workflow.get", map[string]string{"id": def.ID}, &got); err != nil {
+		return err
+	}
+	return env.PrintJSON(got)
+}
+
+// runWorkflowSave creates or replaces a workflow from a JSON definition file,
+// or stdin. The daemon validates the graph; the canvas editor stays the place
+// to draw one by hand.
+func runWorkflowSave(ctx context.Context, env *Env, args []string) error {
+	const usage = "agenttunnel workflow save [file]"
+	var data []byte
+	var err error
+	switch len(args) {
+	case 0:
+		data, err = io.ReadAll(os.Stdin)
+	case 1:
+		if strings.HasPrefix(args[0], "-") {
+			return usageError("usage: %s", usage)
+		}
+		data, err = os.ReadFile(args[0])
+	default:
+		return usageError("usage: %s", usage)
+	}
+	if err != nil {
+		return err
+	}
+	var def workflow.Workflow
+	if err := json.Unmarshal(data, &def); err != nil {
+		return fmt.Errorf("workflow save: invalid JSON: %w", err)
+	}
+	if err := workflow.Validate(def); err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	var saved workflow.Workflow
+	if err := c.Call(ctx, "workflow.save", def, &saved); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(saved)
+	}
+	fmt.Fprintf(env.Out, "saved workflow %s (%q)\n", saved.ID, saved.Name)
+	return nil
+}
+
+// runWorkflowDuplicate copies a saved workflow.
+func runWorkflowDuplicate(ctx context.Context, env *Env, args []string) error {
+	const usage = "agenttunnel workflow duplicate <name-or-id> [--name <text>]"
+	var ref, name string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, _, _ := strings.Cut(arg, "=")
+		switch {
+		case flag == "--name":
+			value, next, err := usageFlagValue(args, i, "--name")
+			if err != nil {
+				return err
+			}
+			if name != "" {
+				return usageError("--name is given twice (usage: %s)", usage)
+			}
+			name, i = strings.TrimSpace(value), next
+		case strings.HasPrefix(arg, "-"):
+			return usageError("unknown flag %q (usage: %s)", arg, usage)
+		case ref != "":
+			return usageError("usage: %s", usage)
+		default:
+			ref = arg
+		}
+	}
+	if ref == "" {
+		return usageError("usage: %s", usage)
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	def, err := resolveWorkflowRef(ctx, c, ref)
+	if err != nil {
+		return err
+	}
+	params := map[string]string{"id": def.ID}
+	if name != "" {
+		params["name"] = name
+	}
+	var dup workflow.Workflow
+	if err := c.Call(ctx, "workflow.duplicate", params, &dup); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(dup)
+	}
+	fmt.Fprintf(env.Out, "duplicated workflow %s as %s (%q)\n", def.ID, dup.ID, dup.Name)
+	return nil
+}
+
+// runWorkflowDelete deletes a saved workflow. Existing runs keep their own copy
+// of the definition, so they stay inspectable.
+func runWorkflowDelete(ctx context.Context, env *Env, args []string) error {
+	ref, err := oneWorkflowRef(args, "agenttunnel workflow delete <name-or-id>")
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	def, err := resolveWorkflowRef(ctx, c, ref)
+	if err != nil {
+		return err
+	}
+	if err := c.Call(ctx, "workflow.delete", map[string]string{"id": def.ID}, nil); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(map[string]any{"ok": true, "id": def.ID})
+	}
+	fmt.Fprintf(env.Out, "deleted workflow %s (%q)\n", def.ID, def.Name)
+	return nil
+}
+
+// runWorkflowRunGet prints one run and its stage statuses.
+func runWorkflowRunGet(ctx context.Context, env *Env, args []string) error {
+	ref, err := oneWorkflowRef(args, "agenttunnel workflow run-get <run-id>")
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	runs, err := fetchWorkflowRuns(ctx, c)
+	if err != nil {
+		return err
+	}
+	target, err := matchWorkflowRun(runs, ref)
+	if err != nil {
+		return err
+	}
+	run, err := fetchWorkflowRun(ctx, c, target.ID)
+	if err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(run)
+	}
+	printWorkflowRunDetail(env.Out, run)
+	return nil
+}
+
+// printWorkflowRunDetail renders one run: header, task, inputs and stages.
+func printWorkflowRunDetail(w io.Writer, run *workflow.Run) {
+	fmt.Fprintf(w, "run %s  %q  %s\n", run.ID, run.Def.Name, workflowRunStatusLabel(run))
+	fmt.Fprintf(w, "started %s\n", run.StartedAt.Format(time.RFC3339))
+	if run.ProjectID != "" {
+		fmt.Fprintf(w, "project %s\n", run.ProjectID)
+	}
+	if run.General {
+		fmt.Fprintln(w, "project general")
+	}
+	fmt.Fprintf(w, "task: %s\n", run.Task)
+	if len(run.Inputs) > 0 {
+		names := workflowInputNames(run.Inputs)
+		parts := make([]string, 0, len(names))
+		for _, n := range names {
+			parts = append(parts, n+"="+run.Inputs[n])
+		}
+		fmt.Fprintf(w, "inputs: %s\n", strings.Join(parts, ", "))
+	}
+	fmt.Fprintln(w, "stages:")
+	for _, n := range workflowNodesInOrder(run.Def) {
+		nr := run.Nodes[n.ID]
+		if nr == nil {
+			continue
+		}
+		line := fmt.Sprintf("  %s: %s (%s, key %s)", nodeLabelFor(run.Def, n.ID), nr.Status, n.Kind, n.Key)
+		if nr.ThreadID != "" {
+			line += " thread " + nr.ThreadID
+		}
+		if nr.Note != "" {
+			line += " — " + firstLine(nr.Note)
+		}
+		fmt.Fprintln(w, line)
+	}
+}
+
+func workflowInputNames(inputs map[string]string) []string {
+	names := make([]string, 0, len(inputs))
+	for n := range inputs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// workflowDecideOptions is the parsed `workflow decide` invocation.
+type workflowDecideOptions struct {
+	runRef string
+	action string
+	node   string
+	text   string
+}
+
+func parseWorkflowDecideArgs(args []string) (workflowDecideOptions, error) {
+	var opts workflowDecideOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, _, _ := strings.Cut(arg, "=")
+		switch {
+		case flag == "--node":
+			value, next, err := usageFlagValue(args, i, "--node")
+			if err != nil {
+				return opts, err
+			}
+			if opts.node != "" {
+				return opts, usageError("--node is given twice (usage: %s)", workflowDecideUsage)
+			}
+			opts.node, i = strings.TrimSpace(value), next
+		case flag == "--text":
+			value, next, err := usageFlagValue(args, i, "--text")
+			if err != nil {
+				return opts, err
+			}
+			if opts.text != "" {
+				return opts, usageError("--text is given twice (usage: %s)", workflowDecideUsage)
+			}
+			opts.text, i = value, next
+		case strings.HasPrefix(arg, "-"):
+			return opts, usageError("unknown flag %q (usage: %s)", arg, workflowDecideUsage)
+		case opts.runRef == "":
+			opts.runRef = arg
+		case opts.action == "":
+			opts.action = arg
+		default:
+			return opts, usageError("usage: %s", workflowDecideUsage)
+		}
+	}
+	if opts.runRef == "" || opts.action == "" {
+		return opts, usageError("usage: %s", workflowDecideUsage)
+	}
+	switch workflow.DecisionKind(opts.action) {
+	case workflow.DecideApprove, workflow.DecideRevise, workflow.DecideRetry, workflow.DecidePick:
+	default:
+		return opts, usageError("unknown decision %q; want approve, revise, retry or pick (usage: %s)", opts.action, workflowDecideUsage)
+	}
+	return opts, nil
+}
+
+// runWorkflowDecide answers a paused run. Without --node the run's one halted
+// stage is the target; with --node the stage is named by key, label or id.
+func runWorkflowDecide(ctx context.Context, env *Env, args []string) error {
+	opts, err := parseWorkflowDecideArgs(args)
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	runs, err := fetchWorkflowRuns(ctx, c)
+	if err != nil {
+		return err
+	}
+	target, err := matchWorkflowRun(runs, opts.runRef)
+	if err != nil {
+		return err
+	}
+	run, err := fetchWorkflowRun(ctx, c, target.ID)
+	if err != nil {
+		return err
+	}
+	nodeID, text, err := resolveWorkflowDecision(run, opts)
+	if err != nil {
+		return err
+	}
+	var decided workflow.Run
+	params := map[string]string{"runId": run.ID, "nodeId": nodeID, "action": opts.action}
+	if text != "" {
+		params["text"] = text
+	}
+	if err := c.Call(ctx, "workflow.decide", params, &decided); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(decided)
+	}
+	fmt.Fprintf(env.Out, "%s run %s at %q; run is %s\n", opts.action, decided.ID, nodeLabelFor(decided.Def, nodeID), workflowRunStatusLabel(&decided))
+	return nil
+}
+
+// resolveWorkflowDecision names the node a decision lands on and returns its
+// text: the revision note, or the winning candidate's key for a pick.
+func resolveWorkflowDecision(run *workflow.Run, opts workflowDecideOptions) (nodeID, text string, err error) {
+	nodeID = workflowHaltedNode(run, opts.node)
+	if nodeID == "" {
+		if opts.node != "" {
+			return "", "", fmt.Errorf("no stage matches %q in run %s", opts.node, run.ID)
+		}
+		return "", "", fmt.Errorf("run %s is %s, not waiting on a stage; its stages: %s", run.ID, workflowRunStatusLabel(run), workflowStageList(run))
+	}
+	nr := run.Nodes[nodeID]
+	node := run.NodeDef(nodeID)
+	switch workflow.DecisionKind(opts.action) {
+	case workflow.DecideApprove:
+		if nr.Status != workflow.StatusWaiting || (node != nil && node.Kind != workflow.KindHuman && node.Kind != workflow.KindReview) {
+			return "", "", fmt.Errorf("stage %q is not waiting for approval", nodeLabelFor(run.Def, nodeID))
+		}
+	case workflow.DecideRevise:
+		if nr.Status != workflow.StatusWaiting || (node != nil && node.Kind != workflow.KindHuman && node.Kind != workflow.KindReview) {
+			return "", "", fmt.Errorf("stage %q is not waiting for a decision", nodeLabelFor(run.Def, nodeID))
+		}
+		if strings.TrimSpace(opts.text) == "" {
+			return "", "", usageError("revise needs --text <note> (usage: %s)", workflowDecideUsage)
+		}
+		text = opts.text
+	case workflow.DecideRetry:
+		if nr.Status != workflow.StatusFailed {
+			return "", "", fmt.Errorf("stage %q is %s, not failed", nodeLabelFor(run.Def, nodeID), nr.Status)
+		}
+	case workflow.DecidePick:
+		if nr.Status != workflow.StatusWaiting {
+			return "", "", fmt.Errorf("stage %q is %s, not waiting for a pick", nodeLabelFor(run.Def, nodeID), nr.Status)
+		}
+		candidates := workflowCompareCandidates(run, nodeID)
+		if len(candidates) == 0 {
+			return "", "", fmt.Errorf("compare stage %q has no candidates to pick", nodeLabelFor(run.Def, nodeID))
+		}
+		winner, err := matchWorkflowCandidate(candidates, opts.text)
+		if err != nil {
+			return "", "", err
+		}
+		text = winner
+	}
+	return nodeID, text, nil
+}
+
+// workflowHaltedNode is the node a decision lands on: the named stage, or the
+// run's one halted stage. Empty in name mode when nothing matches.
+func workflowHaltedNode(run *workflow.Run, nodeRef string) string {
+	if strings.TrimSpace(nodeRef) != "" {
+		for _, n := range workflowNodesInOrder(run.Def) {
+			if n.ID == nodeRef || n.Key == nodeRef || strings.EqualFold(n.Label, nodeRef) {
+				return n.ID
+			}
+		}
+		return ""
+	}
+	if nr, id, ok := workflowHaltedStage(run); ok {
+		_ = nr
+		return id
+	}
+	return ""
+}
+
+func workflowStageList(run *workflow.Run) string {
+	parts := make([]string, 0, len(run.Def.Nodes))
+	for _, n := range workflowNodesInOrder(run.Def) {
+		if nr := run.Nodes[n.ID]; nr != nil {
+			parts = append(parts, fmt.Sprintf("%s=%s", nodeLabelFor(run.Def, n.ID), nr.Status))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// workflowCompareCandidates lists a compare node's candidate keys, as the
+// desktop's run view offers them.
+func workflowCompareCandidates(run *workflow.Run, nodeID string) []string {
+	var out []string
+	for _, e := range run.Def.Edges {
+		if e.Revise || e.To != nodeID {
+			continue
+		}
+		src := run.NodeDef(e.From)
+		if src != nil && (src.Kind == workflow.KindImplement || src.Kind == workflow.KindCompare) {
+			out = append(out, src.Key)
+		}
+	}
+	return out
+}
+
+// matchWorkflowCandidate resolves a pick by candidate key or label.
+func matchWorkflowCandidate(candidates []string, ref string) (string, error) {
+	if strings.TrimSpace(ref) == "" {
+		return "", usageError("pick needs --text <candidate-key> (usage: %s)", workflowDecideUsage)
+	}
+	for _, c := range candidates {
+		if c == ref || strings.EqualFold(c, ref) {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("candidate %q is not one of: %s", ref, strings.Join(candidates, ", "))
+}
+
+// workflowScheduleOptions is the parsed `workflow schedule` invocation.
+type workflowScheduleOptions struct {
+	ref     string
+	cron    string
+	task    string
+	inputs  map[string]string
+	project string
+	general bool
+}
+
+func parseWorkflowScheduleArgs(args []string) (workflowScheduleOptions, error) {
+	opts := workflowScheduleOptions{inputs: map[string]string{}}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, _, _ := strings.Cut(arg, "=")
+		switch {
+		case arg == "--general":
+			if opts.general {
+				return opts, usageError("--general is given twice (usage: %s)", workflowScheduleUsage)
+			}
+			opts.general = true
+		case flag == "--cron":
+			value, next, err := usageFlagValue(args, i, "--cron")
+			if err != nil {
+				return opts, err
+			}
+			if opts.cron != "" {
+				return opts, usageError("--cron is given twice (usage: %s)", workflowScheduleUsage)
+			}
+			opts.cron, i = strings.TrimSpace(value), next
+		case flag == "--task":
+			value, next, err := usageFlagValue(args, i, "--task")
+			if err != nil {
+				return opts, err
+			}
+			if opts.task != "" {
+				return opts, usageError("--task is given twice (usage: %s)", workflowScheduleUsage)
+			}
+			opts.task, i = value, next
+		case flag == "--input":
+			value, next, err := usageFlagValue(args, i, "--input")
+			if err != nil {
+				return opts, err
+			}
+			name, input, ok := strings.Cut(value, "=")
+			name = strings.TrimSpace(name)
+			if !ok || name == "" {
+				return opts, usageError("--input wants name=value, got %q", value)
+			}
+			if _, dup := opts.inputs[name]; dup {
+				return opts, usageError("input %q is given twice", name)
+			}
+			opts.inputs[name], i = input, next
+		case flag == "--project":
+			value, next, err := usageFlagValue(args, i, "--project")
+			if err != nil {
+				return opts, err
+			}
+			opts.project, i = strings.TrimSpace(value), next
+		case strings.HasPrefix(arg, "-"):
+			return opts, usageError("unknown flag %q (usage: %s)", arg, workflowScheduleUsage)
+		case opts.ref != "":
+			return opts, usageError("usage: %s", workflowScheduleUsage)
+		default:
+			opts.ref = arg
+		}
+	}
+	if opts.ref == "" || opts.cron == "" || strings.TrimSpace(opts.task) == "" {
+		return opts, usageError("usage: %s", workflowScheduleUsage)
+	}
+	if opts.general && opts.project != "" {
+		return opts, usageError("--general and --project cannot be combined (usage: %s)", workflowScheduleUsage)
+	}
+	return opts, nil
+}
+
+// runWorkflowSchedule saves a cron schedule for a workflow.
+func runWorkflowSchedule(ctx context.Context, env *Env, args []string) error {
+	opts, err := parseWorkflowScheduleArgs(args)
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	def, err := resolveWorkflowRef(ctx, c, opts.ref)
+	if err != nil {
+		return err
+	}
+	params := map[string]any{
+		"workflowId": def.ID,
+		"cron":       opts.cron,
+		"task":       opts.task,
+	}
+	if len(opts.inputs) > 0 {
+		params["inputs"] = opts.inputs
+	}
+	if opts.general {
+		params["general"] = true
+	} else {
+		project, err := resolveRunProject(ctx, c, opts.project)
+		if err != nil {
+			return err
+		}
+		params["projectId"] = project.ID
+	}
+	var sc workflow.Schedule
+	if err := c.Call(ctx, "workflow.schedule", params, &sc); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(sc)
+	}
+	fmt.Fprintf(env.Out, "scheduled %s (%q) on %q; next run %s\n", sc.ID, def.Name, sc.Cron, sc.NextAt.Format(time.RFC3339))
+	return nil
+}
+
+// runWorkflowSchedules lists the saved workflow schedules.
+func runWorkflowSchedules(ctx context.Context, env *Env, args []string) error {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			return usageError("unknown flag %q (usage: agenttunnel workflow schedules)", arg)
+		}
+	}
+	if len(args) > 0 {
+		return usageError("usage: agenttunnel workflow schedules")
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	var schedules []workflow.Schedule
+	if err := c.Call(ctx, "workflow.schedules", nil, &schedules); err != nil {
+		return err
+	}
+	if env.JSON {
+		if schedules == nil {
+			schedules = []workflow.Schedule{}
+		}
+		return env.PrintJSON(schedules)
+	}
+	if len(schedules) == 0 {
+		fmt.Fprintln(env.Out, "no workflow schedules; add one with `agenttunnel workflow schedule <name-or-id> --cron <expr> --task <text>`")
+		return nil
+	}
+	rows := make([][]string, 0, len(schedules))
+	for _, sc := range schedules {
+		next := "-"
+		if !sc.NextAt.IsZero() {
+			next = sc.NextAt.Format(time.RFC3339)
+		}
+		last := "-"
+		if !sc.LastAt.IsZero() {
+			last = relativeAgo(sc.LastAt, time.Now())
+		}
+		if sc.LastError != "" {
+			last += " error"
+		}
+		rows = append(rows, []string{sc.ID, sc.WorkflowID, sc.Cron, next, last, firstLine(sc.Task)})
+	}
+	renderDockerTable(env.Out, []string{"SCHEDULE", "WORKFLOW", "CRON", "NEXT", "LAST", "TASK"}, rows)
+	return nil
+}
+
+// runWorkflowUnschedule removes one schedule by id or unique prefix.
+func runWorkflowUnschedule(ctx context.Context, env *Env, args []string) error {
+	ref, err := oneWorkflowRef(args, "agenttunnel workflow unschedule <schedule-id>")
+	if err != nil {
+		return err
+	}
+	c, err := connectWorkflow(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	var schedules []workflow.Schedule
+	if err := c.Call(ctx, "workflow.schedules", nil, &schedules); err != nil {
+		return err
+	}
+	target, err := matchWorkflowSchedule(schedules, ref)
+	if err != nil {
+		return err
+	}
+	if err := c.Call(ctx, "workflow.unschedule", map[string]string{"scheduleId": target.ID}, nil); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(map[string]any{"ok": true, "id": target.ID})
+	}
+	fmt.Fprintf(env.Out, "unscheduled %s (%s on %q)\n", target.ID, target.WorkflowID, target.Cron)
+	return nil
+}
+
+// matchWorkflowSchedule resolves a schedule reference by exact id or unique
+// id prefix.
+func matchWorkflowSchedule(schedules []workflow.Schedule, ref string) (workflow.Schedule, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return workflow.Schedule{}, usageError("schedule reference is empty")
+	}
+	for _, sc := range schedules {
+		if sc.ID == ref {
+			return sc, nil
+		}
+	}
+	var matched []workflow.Schedule
+	for _, sc := range schedules {
+		if idPrefixMatches(sc.ID, ref) {
+			matched = append(matched, sc)
+		}
+	}
+	switch len(matched) {
+	case 0:
+		return workflow.Schedule{}, fmt.Errorf("no schedule matches %q; run `agenttunnel workflow schedules` to see them", ref)
+	case 1:
+		return matched[0], nil
+	}
+	labels := make([]string, 0, len(matched))
+	for _, sc := range matched {
+		labels = append(labels, fmt.Sprintf("%s (%s, %q)", sc.ID, sc.WorkflowID, sc.Cron))
+	}
+	return workflow.Schedule{}, fmt.Errorf("schedule reference %q is ambiguous; candidates: %s", ref, strings.Join(labels, ", "))
 }
 
 // matchWorkflow resolves a workflow reference against the saved list: an exact
