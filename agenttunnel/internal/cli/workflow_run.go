@@ -321,7 +321,7 @@ func workflowHaltedExit(env *Env, run *workflow.Run, node *workflow.NodeRun, nod
 	default:
 		fmt.Fprintf(env.Err, "agenttunnel: run %s is waiting at %q for a decision: %s\n", run.ID, label, firstLine(node.Note))
 	}
-	fmt.Fprintf(env.Err, "decide it in the desktop app, or stop the run: agenttunnel workflow stop %s\n", run.ID)
+	fmt.Fprintf(env.Err, "decide it here, in the TUI, or in the desktop app; or stop the run: agenttunnel workflow stop %s\n", run.ID)
 	return failure()
 }
 

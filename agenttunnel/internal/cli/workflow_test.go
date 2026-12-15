@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,6 +35,19 @@ type fakeWorkflows struct {
 	fetched  int
 	runCalls []workflowRunParams
 	stops    []string
+
+	schedules     []workflow.Schedule
+	decides       []map[string]string
+	saves         []workflow.Workflow
+	dupName       string
+	deleted       []string
+	scheduled     []map[string]any
+	unscheduled   []string
+	checkpoints   []contracts.Checkpoint
+	rewinds       []map[string]any
+	settings      *tuiSettingsWire
+	settingsSaved []map[string]any
+	threads       []threadListRow
 }
 
 func (f *fakeWorkflows) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +117,14 @@ func (f *fakeWorkflows) handle(method string, params json.RawMessage) (any, [][]
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, nil, err
 		}
+		if len(f.script) == 0 {
+			for _, run := range f.runs {
+				if run.ID == p.RunID {
+					return run, nil, nil
+				}
+			}
+			return nil, nil, fmt.Errorf("run %q was not found", p.RunID)
+		}
 		idx := f.fetched
 		if idx >= len(f.script) {
 			idx = len(f.script) - 1
@@ -126,6 +148,179 @@ func (f *fakeWorkflows) handle(method string, params json.RawMessage) (any, [][]
 			}
 		}
 		return nil, nil, fmt.Errorf("run %q was not found", p.RunID)
+	case "workflow.get":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		for _, def := range f.defs {
+			if def.ID == p.ID {
+				return def, nil, nil
+			}
+		}
+		return nil, nil, fmt.Errorf("workflow %q was not found", p.ID)
+	case "workflow.save":
+		var def workflow.Workflow
+		if err := json.Unmarshal(params, &def); err != nil {
+			return nil, nil, err
+		}
+		f.saves = append(f.saves, def)
+		if def.ID == "" {
+			def.ID = "wf-saved"
+		}
+		replaced := false
+		for i := range f.defs {
+			if f.defs[i].ID == def.ID {
+				f.defs[i] = def
+				replaced = true
+			}
+		}
+		if !replaced {
+			f.defs = append(f.defs, def)
+		}
+		return def, nil, nil
+	case "workflow.duplicate":
+		var p struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.dupName = p.Name
+		for _, def := range f.defs {
+			if def.ID == p.ID {
+				dup := def
+				dup.ID = "wf-copy"
+				if p.Name != "" {
+					dup.Name = p.Name
+				}
+				f.defs = append(f.defs, dup)
+				return dup, nil, nil
+			}
+		}
+		return nil, nil, fmt.Errorf("workflow %q was not found", p.ID)
+	case "workflow.delete":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.deleted = append(f.deleted, p.ID)
+		for i, def := range f.defs {
+			if def.ID == p.ID {
+				f.defs = append(f.defs[:i], f.defs[i+1:]...)
+				break
+			}
+		}
+		return map[string]any{"ok": true}, nil, nil
+	case "workflow.decide":
+		var p map[string]string
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.decides = append(f.decides, p)
+		for _, run := range f.runs {
+			if run.ID == p["runId"] {
+				return run, nil, nil
+			}
+		}
+		if len(f.script) > 0 {
+			return f.script[len(f.script)-1], nil, nil
+		}
+		return nil, nil, fmt.Errorf("run %q was not found", p["runId"])
+	case "workflow.schedule":
+		var p map[string]any
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.scheduled = append(f.scheduled, p)
+		sc := workflow.Schedule{
+			ID: "sch-1", WorkflowID: fmt.Sprint(p["workflowId"]), Cron: fmt.Sprint(p["cron"]),
+			Task: fmt.Sprint(p["task"]), NextAt: time.Now().Add(time.Hour),
+		}
+		if v, ok := p["projectId"].(string); ok {
+			sc.ProjectID = v
+		}
+		if v, ok := p["general"].(bool); ok {
+			sc.General = v
+		}
+		if inputs, ok := p["inputs"].(map[string]any); ok {
+			sc.Inputs = map[string]string{}
+			for k, v := range inputs {
+				sc.Inputs[k] = fmt.Sprint(v)
+			}
+		}
+		f.schedules = append(f.schedules, sc)
+		return sc, nil, nil
+	case "workflow.schedules":
+		if f.schedules == nil {
+			return []workflow.Schedule{}, nil, nil
+		}
+		return f.schedules, nil, nil
+	case "workflow.unschedule":
+		var p struct {
+			ScheduleID string `json:"scheduleId"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.unscheduled = append(f.unscheduled, p.ScheduleID)
+		for i, sc := range f.schedules {
+			if sc.ID == p.ScheduleID {
+				f.schedules = append(f.schedules[:i], f.schedules[i+1:]...)
+				break
+			}
+		}
+		return map[string]any{"ok": true}, nil, nil
+	case "thread.list":
+		return f.threads, nil, nil
+	case "thread.checkpoints":
+		return f.checkpoints, nil, nil
+	case "thread.checkpoint.diff":
+		return map[string]any{"files": []any{}, "raw": "diff --git a/x b/x\n+hi\n", "empty": false}, nil, nil
+	case "thread.rewind":
+		var p map[string]any
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.rewinds = append(f.rewinds, p)
+		return map[string]any{
+			"ok": true, "turn": 2, "checkpointId": "cp-2",
+			"safetyRef": "refs/agenttunnel/safety/th_1/rw-1",
+			"prompt":    map[string]any{"text": "do it"},
+			"restoredFiles": map[string]any{
+				"restored": []string{"a.go"}, "deleted": []string{}, "truncated": false,
+			},
+		}, nil, nil
+	case "settings.get":
+		if f.settings == nil {
+			return tuiSettingsWire{}, nil, nil
+		}
+		return *f.settings, nil, nil
+	case "settings.set":
+		var p map[string]any
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.settingsSaved = append(f.settingsSaved, p)
+		if raw, ok := p["autopilot"]; ok {
+			data, _ := json.Marshal(raw)
+			var cfg tuiAutopilotWire
+			if err := json.Unmarshal(data, &cfg); err == nil {
+				if f.settings == nil {
+					f.settings = &tuiSettingsWire{}
+				}
+				f.settings.Autopilot = cfg
+			}
+		}
+		if f.settings == nil {
+			return tuiSettingsWire{}, nil, nil
+		}
+		return *f.settings, nil, nil
 	case "project.list":
 		return f.projects, nil, nil
 	case "thread.subscribe":
@@ -588,7 +783,11 @@ func TestWorkflowGroupRegistered(t *testing.T) {
 	if group == nil {
 		t.Fatal("workflow command not registered")
 	}
-	want := map[string]bool{"list": false, "run": false, "runs": false, "stop": false}
+	want := map[string]bool{
+		"list": false, "get": false, "save": false, "duplicate": false, "delete": false,
+		"run": false, "runs": false, "run-get": false, "decide": false, "stop": false,
+		"schedule": false, "schedules": false, "unschedule": false,
+	}
 	for _, sub := range group.Subcommands {
 		if _, ok := want[sub.Name]; !ok {
 			t.Fatalf("unexpected subcommand %q", sub.Name)
@@ -601,6 +800,275 @@ func TestWorkflowGroupRegistered(t *testing.T) {
 	for name, seen := range want {
 		if !seen {
 			t.Fatalf("subcommand %q missing", name)
+		}
+	}
+}
+
+func TestWorkflowGetSaveDuplicateDelete(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeWorkflows{defs: []workflow.Workflow{twoStageDef()}}
+
+	// get by name prints the definition JSON.
+	env, out, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowGet(ctx, env, []string{"design then BUILD"}); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !strings.Contains(out.String(), `"id": "wf-build"`) || !strings.Contains(out.String(), `"name": "Design then build"`) {
+		t.Fatalf("get output:\n%s", out.String())
+	}
+
+	// save from a file: validated, then sent as the definition.
+	path := filepath.Join(t.TempDir(), "wf.json")
+	raw, err := json.Marshal(twoStageDef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env2, out2, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSave(ctx, env2, []string{path}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if len(fake.saves) != 1 || fake.saves[0].Name != "Design then build" {
+		t.Fatalf("saves = %+v", fake.saves)
+	}
+	if !strings.Contains(out2.String(), "saved workflow wf-build") {
+		t.Fatalf("save output = %q", out2.String())
+	}
+
+	// an invalid graph is refused before the daemon is asked.
+	bad := twoStageDef()
+	bad.Nodes[1].Key = "BAD KEY"
+	badRaw, _ := json.Marshal(bad)
+	badPath := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badPath, badRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env3, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSave(ctx, env3, []string{badPath}); err == nil {
+		t.Fatal("save of an invalid workflow must fail")
+	}
+	if len(fake.saves) != 1 {
+		t.Fatalf("invalid save reached the daemon: %d saves", len(fake.saves))
+	}
+
+	// duplicate with a name.
+	env4, out4, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDuplicate(ctx, env4, []string{"wf-build", "--name", "Copy of build"}); err != nil {
+		t.Fatalf("duplicate: %v", err)
+	}
+	if fake.dupName != "Copy of build" {
+		t.Fatalf("dupName = %q", fake.dupName)
+	}
+	if !strings.Contains(out4.String(), "duplicated workflow wf-build as wf-copy") {
+		t.Fatalf("duplicate output = %q", out4.String())
+	}
+
+	// delete by prefix.
+	env5, out5, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDelete(ctx, env5, []string{"wf-bui"}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if len(fake.deleted) != 1 || fake.deleted[0] != "wf-build" {
+		t.Fatalf("deleted = %v", fake.deleted)
+	}
+	if !strings.Contains(out5.String(), "deleted workflow wf-build") {
+		t.Fatalf("delete output = %q", out5.String())
+	}
+}
+
+func TestWorkflowDecideApproveReviseRetryPick(t *testing.T) {
+	ctx := context.Background()
+	// A review gate paused for a human, and a failed build stage behind it.
+	def := workflow.Workflow{
+		ID: "wf-gated", Name: "Gated build",
+		Nodes: []workflow.Node{
+			{ID: "prompt", Key: "prompt", Kind: workflow.KindPrompt, Label: "Task"},
+			{ID: "design", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+			{ID: "review", Key: "review", Kind: workflow.KindReview, Label: "Review"},
+			{ID: "build", Key: "build", Kind: workflow.KindImplement, Label: "Build"},
+		},
+		Edges: []workflow.Edge{
+			{From: "prompt", To: "design"},
+			{From: "design", To: "review"},
+			{From: "review", To: "build"},
+			{From: "review", To: "design", Revise: true},
+		},
+	}
+	compareDef := workflow.Workflow{
+		ID: "wf-compare", Name: "Compare build",
+		Nodes: []workflow.Node{
+			{ID: "prompt", Key: "prompt", Kind: workflow.KindPrompt, Label: "Task"},
+			{ID: "a", Key: "alpha", Kind: workflow.KindImplement, Label: "Alpha"},
+			{ID: "b", Key: "beta", Kind: workflow.KindImplement, Label: "Beta"},
+			{ID: "cmp", Key: "pick", Kind: workflow.KindCompare, Label: "Pick", Mode: workflow.ModePick},
+		},
+		Edges: []workflow.Edge{
+			{From: "prompt", To: "a"}, {From: "prompt", To: "b"},
+			{From: "a", To: "cmp"}, {From: "b", To: "cmp"},
+		},
+	}
+	gated := &workflow.Run{
+		ID: "run-gate1", WorkflowID: def.ID, Def: def, Task: "ship it",
+		Status: workflow.RunActive, StartedAt: time.Now().UTC(),
+		Nodes: map[string]*workflow.NodeRun{
+			"design": {Status: workflow.StatusDone},
+			"review": {Status: workflow.StatusWaiting, Note: "the review gave no verdict"},
+			"build":  {Status: workflow.StatusFailed, Note: "an agent failed"},
+		},
+	}
+	compareRun := &workflow.Run{
+		ID: "run-cmp1", WorkflowID: compareDef.ID, Def: compareDef, Task: "ship it",
+		Status: workflow.RunActive, StartedAt: time.Now().UTC(),
+		Nodes: map[string]*workflow.NodeRun{
+			"a": {Status: workflow.StatusDone}, "b": {Status: workflow.StatusDone},
+			"cmp": {Status: workflow.StatusWaiting, Note: "no winner was named"},
+		},
+	}
+	fake := &fakeWorkflows{defs: []workflow.Workflow{def, compareDef}, runs: []*workflow.Run{gated, compareRun}}
+
+	// approve targets the halted gate without naming a node.
+	env, out, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env, []string{"run-gate1", "approve"}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if len(fake.decides) != 1 || fake.decides[0]["nodeId"] != "review" || fake.decides[0]["action"] != "approve" {
+		t.Fatalf("decides = %+v", fake.decides)
+	}
+	if !strings.Contains(out.String(), "approve run run-gate1") {
+		t.Fatalf("approve output = %q", out.String())
+	}
+
+	// revise needs text; the daemon gets it verbatim.
+	env2, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env2, []string{"run-gate1", "revise"}); err == nil {
+		t.Fatal("revise without --text must fail")
+	}
+	env3, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env3, []string{"run-gate1", "revise", "--text", "tighten the intro"}); err != nil {
+		t.Fatalf("revise: %v", err)
+	}
+	if got := fake.decides[len(fake.decides)-1]; got["action"] != "revise" || got["text"] != "tighten the intro" {
+		t.Fatalf("revise decide = %+v", got)
+	}
+
+	// retry names the failed stage.
+	env4, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env4, []string{"run-gate1", "retry", "--node", "build"}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := fake.decides[len(fake.decides)-1]; got["nodeId"] != "build" || got["action"] != "retry" {
+		t.Fatalf("retry decide = %+v", got)
+	}
+
+	// pick resolves a candidate key; an unknown candidate is refused locally.
+	env5, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env5, []string{"run-cmp1", "pick", "--text", "beta"}); err != nil {
+		t.Fatalf("pick: %v", err)
+	}
+	if got := fake.decides[len(fake.decides)-1]; got["nodeId"] != "cmp" || got["text"] != "beta" {
+		t.Fatalf("pick decide = %+v", got)
+	}
+	before := len(fake.decides)
+	env6, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env6, []string{"run-cmp1", "pick", "--text", "gamma"}); err == nil {
+		t.Fatal("pick of an unknown candidate must fail")
+	}
+	if len(fake.decides) != before {
+		t.Fatal("bad pick reached the daemon")
+	}
+
+	// approve on a compare gate is refused locally.
+	env7, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowDecide(ctx, env7, []string{"run-cmp1", "approve"}); err == nil {
+		t.Fatal("approve on a compare must fail")
+	}
+}
+
+func TestWorkflowScheduleAndUnschedule(t *testing.T) {
+	ctx := context.Background()
+	resolved, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeWorkflows{
+		defs:     []workflow.Workflow{twoStageDef()},
+		projects: []projectsRow{{ID: "pr_1", Name: "acme", Path: resolved}},
+		schedules: []workflow.Schedule{
+			{ID: "sch-keep", WorkflowID: "wf-build", Cron: "0 9 * * *", Task: "daily", NextAt: time.Now().Add(time.Hour)},
+		},
+	}
+
+	// schedule with --project and an input.
+	env, out, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSchedule(ctx, env, []string{
+		"wf-build", "--cron", "0 9 * * 1-5", "--task", "nightly in {{input.env}}", "--input", "env=staging", "--project", "acme",
+	}); err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if len(fake.scheduled) != 1 {
+		t.Fatalf("scheduled = %+v", fake.scheduled)
+	}
+	p := fake.scheduled[0]
+	if p["workflowId"] != "wf-build" || p["cron"] != "0 9 * * 1-5" || p["projectId"] != "pr_1" {
+		t.Fatalf("schedule params = %+v", p)
+	}
+	if inputs, ok := p["inputs"].(map[string]string); !ok || inputs["env"] != "staging" {
+		// The fake records raw JSON-decoded params; inputs arrive as a map.
+		if m, ok2 := p["inputs"].(map[string]any); !ok2 || m["env"] != "staging" {
+			t.Fatalf("schedule inputs = %+v", p["inputs"])
+		}
+	}
+	if !strings.Contains(out.String(), "scheduled sch-1") {
+		t.Fatalf("schedule output = %q", out.String())
+	}
+
+	// --general and --project cannot combine; missing task is a usage error.
+	env2, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSchedule(ctx, env2, []string{"wf-build", "--cron", "0 9 * * *", "--task", "x", "--general", "--project", "acme"}); err == nil {
+		t.Fatal("--general with --project must fail")
+	}
+	env3, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSchedule(ctx, env3, []string{"wf-build", "--cron", "0 9 * * *"}); err == nil {
+		t.Fatal("schedule without --task must fail")
+	}
+
+	// schedules lists; unschedule by prefix removes.
+	env4, out4, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowSchedules(ctx, env4, nil); err != nil {
+		t.Fatalf("schedules: %v", err)
+	}
+	for _, want := range []string{"sch-keep", "sch-1", "0 9 * * 1-5"} {
+		if !strings.Contains(out4.String(), want) {
+			t.Fatalf("schedules missing %q:\n%s", want, out4.String())
+		}
+	}
+	env5, out5, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowUnschedule(ctx, env5, []string{"sch-k"}); err != nil {
+		t.Fatalf("unschedule: %v", err)
+	}
+	if len(fake.unscheduled) != 1 || fake.unscheduled[0] != "sch-keep" {
+		t.Fatalf("unscheduled = %v", fake.unscheduled)
+	}
+	if !strings.Contains(out5.String(), "unscheduled sch-keep") {
+		t.Fatalf("unschedule output = %q", out5.String())
+	}
+}
+
+func TestWorkflowRunGetDetail(t *testing.T) {
+	ctx := context.Background()
+	run := stagedRun("run-detail", workflow.RunActive, workflow.StatusWaiting, workflow.StatusPending, "th_1", "")
+	run.Nodes["design"].Note = "the review gave no verdict"
+	fake := &fakeWorkflows{runs: []*workflow.Run{run}}
+	env, out, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowRunGet(ctx, env, []string{"run-detail"}); err != nil {
+		t.Fatalf("run-get: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{"run-detail", "Design then build", "waiting", "Design: waiting", "thread th_1", "the review gave no verdict"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("run-get missing %q:\n%s", want, got)
 		}
 	}
 }
