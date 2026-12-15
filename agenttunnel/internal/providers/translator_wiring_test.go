@@ -23,16 +23,15 @@ func TestBuiltinDriversUseTheirHarnessTranslator(t *testing.T) {
 		t.Fatalf("drivers = %d, want %d", len(drivers), len(want))
 	}
 	for _, drv := range drivers {
-		generic, ok := drv.(*GenericDriver)
-		if !ok {
-			t.Fatalf("%s: driver is %T, want *GenericDriver", drv.Harness(), drv)
-		}
 		wantTranslator, ok := want[drv.Harness()]
 		if !ok {
 			t.Fatalf("%s: no expected translator", drv.Harness())
 		}
-		got, wantType := reflect.TypeOf(generic.translator), reflect.TypeOf(wantTranslator)
-		if got != wantType {
+		_, translator, err := drv.BuildInvocation(SessionSpec{Prompt: "hi"})
+		if err != nil {
+			t.Fatalf("%s: BuildInvocation: %v", drv.Harness(), err)
+		}
+		if got, wantType := reflect.TypeOf(translator), reflect.TypeOf(wantTranslator); got != wantType {
 			t.Errorf("%s: translator = %v, want %v", drv.Harness(), got, wantType)
 		}
 	}
