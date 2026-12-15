@@ -33,6 +33,7 @@ func init() {
 			{Name: "runs", Summary: "List workflow runs, newest first", Usage: "agenttunnel workflow runs [workflow]", Run: runWorkflowRuns},
 			{Name: "run-get", Summary: "Print one workflow run with its stage statuses", Usage: "agenttunnel workflow run-get <run-id>", Run: runWorkflowRunGet},
 			{Name: "decide", Summary: "Answer a paused run: approve, revise, retry, or pick a compare winner", Usage: workflowDecideUsage, Run: runWorkflowDecide},
+			{Name: "ask", Summary: "Ask a run's orchestrator a question while it runs", Usage: "agenttunnel workflow ask <run-id> <question>", Run: runWorkflowAsk},
 			{Name: "stop", Summary: "Stop a workflow run by id", Usage: "agenttunnel workflow stop <run-id>", Run: runWorkflowStop},
 			{Name: "schedule", Summary: "Schedule a workflow run on a cron", Usage: workflowScheduleUsage, Run: runWorkflowSchedule},
 			{Name: "schedules", Summary: "List workflow schedules", Usage: "agenttunnel workflow schedules", Run: runWorkflowSchedules},
@@ -252,6 +253,50 @@ func runWorkflowStop(ctx context.Context, env *Env, args []string) error {
 		return nil
 	}
 	fmt.Fprintf(env.Out, "run %s is already %s\n", stopped.ID, stopped.Status)
+	return nil
+}
+
+// runWorkflowAsk puts a question to a run's orchestrator: the monitor agent
+// that answers from the run's live state, so it works while the run is in
+// flight. The question is the arguments joined by spaces, so shell quoting is
+// the only quoting needed.
+func runWorkflowAsk(ctx context.Context, env *Env, args []string) error {
+	if len(args) < 2 {
+		return usageError("agenttunnel workflow ask takes a run id and a question (usage: agenttunnel workflow ask <run-id> <question>)")
+	}
+	if strings.HasPrefix(args[0], "-") {
+		return usageError("unknown flag %q (usage: agenttunnel workflow ask <run-id> <question>)", args[0])
+	}
+	question := strings.TrimSpace(strings.Join(args[1:], " "))
+	if question == "" {
+		return usageError("the question is empty (usage: agenttunnel workflow ask <run-id> <question>)")
+	}
+	c, err := connectReadOnly(ctx, env)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetReadLimit(workflowReadLimit)
+
+	runs, err := fetchWorkflowRuns(ctx, c)
+	if err != nil {
+		return err
+	}
+	target, err := matchWorkflowRun(runs, args[0])
+	if err != nil {
+		return err
+	}
+
+	var reply struct {
+		Answer string `json:"answer"`
+	}
+	if err := c.Call(ctx, "workflow.ask", map[string]string{"runId": target.ID, "question": question}, &reply); err != nil {
+		return err
+	}
+	if env.JSON {
+		return env.PrintJSON(reply)
+	}
+	fmt.Fprintln(env.Out, reply.Answer)
 	return nil
 }
 

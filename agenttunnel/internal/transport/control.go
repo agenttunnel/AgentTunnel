@@ -463,10 +463,7 @@ const (
 // authoritative "busy" answer: agents can all be idle between passes while the
 // turn is still running.
 func (d *Dispatcher) turnRunning(id contracts.ThreadID) bool {
-	d.turnsMu.Lock()
-	defer d.turnsMu.Unlock()
-	_, running := d.turns[id]
-	return running
+	return d.turns.Running(id)
 }
 
 // ControlThreads lists the top-level threads the chat may drive.
@@ -500,12 +497,9 @@ func (d *Dispatcher) ControlTurn(ctx context.Context, id contracts.ThreadID, tex
 	if d.engine == nil {
 		return errors.New("threads are unavailable")
 	}
-	st, err := d.engine.State(ctx, id)
+	_, err := d.requireThread(ctx, id)
 	if err != nil {
 		return err
-	}
-	if !st.Exists {
-		return fmt.Errorf("thread %q does not exist", id)
 	}
 	// Busy is checked before the orchestrator so a chat gets the real reason.
 	if d.turnRunning(id) {
@@ -633,12 +627,9 @@ func (d *Dispatcher) ControlPendingQuestion(ctx context.Context, id contracts.Th
 	if d.engine == nil {
 		return nil, errors.New("threads are unavailable")
 	}
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", id)
 	}
 	for _, q := range st.Questions {
 		if q.Status != domain.QuestionPending {

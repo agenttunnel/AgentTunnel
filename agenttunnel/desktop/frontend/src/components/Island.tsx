@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
 import { Rpc, discover, rediscover } from "../lib/rpc";
+import { openDaemonSession } from "../lib/daemonSession";
 import { applyRemotePrefs } from "../lib/prefs";
 import { loadTheme, paintTheme, onRemoteTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
@@ -73,52 +74,43 @@ function IslandPill() {
   // The pill is always on screen, so its feed and poll are always on.
   useEffect(() => {
     paintTheme(loadTheme());
-    let live = true;
     let timer: number | undefined;
     const flush = () => {
       timer = undefined;
       load().catch(() => undefined);
     };
-    let rpc: Rpc | null = null;
-    discover()
-      .then(async (conn) => {
-        if (!live) return;
-        rpc = new Rpc(conn, rediscover);
-        rpc.onStatus((s) => setOnline(s === "online"));
-        rpc.onReconnect(() => load().catch(() => undefined));
-        rpc.onAppOpen(({ threadId }) => {
-          // While the main window is away under keep-running, this page is
-          // the forward target the launch lock points at: `agenttunnel <dir>`
-          // arrives here as an app.open push, and only the shell can answer
-          // it by raising (or recreating) the main window.
-          void openMain(threadId);
-        });
-        rpc.onNotification(({ method, params }) => {
-          if (method === "prefs.changed") {
-            applyRemotePrefs(params as Record<string, string | null>);
-            return;
-          }
-          if (method !== "thread.changed") return;
-          const p = (params ?? {}) as { type?: string };
-          if (changesThreadList(p.type ?? "") && timer === undefined) {
-            timer = window.setTimeout(flush, RELOAD_MS);
-          }
-        });
-        await rpc.connect();
-        if (!live) return;
+    const session = openDaemonSession({
+      discover,
+      newRpc: (conn) => new Rpc(conn, rediscover),
+      onStatus: (s) => setOnline(s === "online"),
+      onReconnect: () => load().catch(() => undefined),
+      // While the main window is away under keep-running, this page is the
+      // forward target the launch lock points at: `agenttunnel <dir>` arrives
+      // here as an app.open push, and only the shell can answer it by raising
+      // (or recreating) the main window.
+      onAppOpen: ({ threadId }) => void openMain(threadId),
+      onNotification: ({ method, params }) => {
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
+        if (method !== "thread.changed") return;
+        const p = (params ?? {}) as { type?: string };
+        if (changesThreadList(p.type ?? "") && timer === undefined) {
+          timer = window.setTimeout(flush, RELOAD_MS);
+        }
+      },
+      onReady: (rpc) => {
         rpcRef.current = rpc;
         setOnline(true);
-        await load();
-      })
-      .catch(() => {
-        /* discover retries behind the scenes; the pill shows offline */
-      });
+        load().catch(() => undefined);
+      },
+    });
     const poll = window.setInterval(() => load().catch(() => undefined), ISLAND_POLL_MS);
     return () => {
-      live = false;
       window.clearTimeout(timer);
       window.clearInterval(poll);
-      rpc?.close();
+      session.close();
       rpcRef.current = null;
     };
   }, [load]);
@@ -243,41 +235,36 @@ function IslandList() {
   // Connect once; refetch on pushes only while the panel is on screen.
   useEffect(() => {
     paintTheme(loadTheme());
-    let live = true;
     let timer: number | undefined;
-    let poll: number | undefined;
     const flush = () => {
       timer = undefined;
       if (shown.current) refresh(openIdRef.current);
     };
-    let rpc: Rpc | null = null;
-    discover()
-      .then(async (conn) => {
-        if (!live) return;
-        rpc = new Rpc(conn, rediscover);
-        rpc.onStatus((s) => setOnline(s === "online"));
-        rpc.onReconnect(() => {
-          if (shown.current) refresh(openIdRef.current);
-        });
-        rpc.onNotification(({ method, params }) => {
-          if (method === "prefs.changed") {
-            applyRemotePrefs(params as Record<string, string | null>);
-            return;
-          }
-          if (method !== "thread.changed" || !shown.current) return;
-          const p = (params ?? {}) as { type?: string };
-          if (changesThreadList(p.type ?? "") && timer === undefined) {
-            timer = window.setTimeout(flush, RELOAD_MS);
-          }
-        });
-        await rpc.connect();
-        if (!live) return;
+    const session = openDaemonSession({
+      discover,
+      newRpc: (conn) => new Rpc(conn, rediscover),
+      onStatus: (s) => setOnline(s === "online"),
+      onReconnect: () => {
+        if (shown.current) refresh(openIdRef.current);
+      },
+      onNotification: ({ method, params }) => {
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
+        if (method !== "thread.changed" || !shown.current) return;
+        const p = (params ?? {}) as { type?: string };
+        if (changesThreadList(p.type ?? "") && timer === undefined) {
+          timer = window.setTimeout(flush, RELOAD_MS);
+        }
+      },
+      onReady: (rpc) => {
         rpcRef.current = rpc;
         setOnline(true);
-        await load();
-      })
-      .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
-    poll = window.setInterval(() => {
+        load().catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      },
+    });
+    const poll = window.setInterval(() => {
       if (shown.current) load().catch(() => undefined);
     }, ISLAND_POLL_MS);
     const onShown = () => {
@@ -295,12 +282,11 @@ function IslandList() {
     };
     window.addEventListener("blur", onBlur);
     return () => {
-      live = false;
       window.clearTimeout(timer);
       window.clearInterval(poll);
       if (typeof off === "function") off();
       window.removeEventListener("blur", onBlur);
-      rpc?.close();
+      session.close();
       rpcRef.current = null;
     };
   }, [load, refresh]);

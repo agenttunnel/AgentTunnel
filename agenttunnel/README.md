@@ -258,10 +258,17 @@ Agents coordinate beyond the turn loop:
 ## Autopilot (experimental)
 
 Off by default; turn it on under Settings → Autopilot (`settings.set` with
-`autopilot` for a headless daemon). A decision model picks, from your rules,
-quota and the request:
+`autopilot` for a headless daemon). A new thread follows that setting; its
+setup page can turn Autopilot off for that thread alone (`thread.setAutopilot`).
+A decision model picks, from your rules, quota and the request:
 
 - solo, team or plan-first on a thread's first turn, and the model to use;
+- whether that request should be split into subthreads: if so, the lead or solo
+  agent is told to start them, and if not, it is not offered them for that turn;
+- whether one of your saved workflows should take that request instead, when
+  workflows are on. Only workflows with a default for every input are offered,
+  not to a request with images or on a loop thread. A run that cannot start is
+  stopped and the thread works the request;
 - the model of each task a lead dispatches;
 - whether to resume, switch harness or model, or stop when a run fails or is
   rate limited (at most two retries per run).
@@ -284,15 +291,19 @@ vllm serve LiquidAI/d1-3B
 llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192 --port 8080
 ```
 
-Serve in Settings → Autopilot runs the same 2B model from the daemon: it starts
-`llama-server` on `127.0.0.1:8080` with `LiquidAI/d1-2B-GGUF:Q4_K_M` and stops
-only that process. It needs llama.cpp on PATH (on macOS, `brew install llama.cpp`).
-The model downloads on the first start, so the status reads "starting" until it
-is ready.
+Settings → Autopilot can run the same 2B model for you. **Deploy with Docker**
+starts llama.cpp's server image as the container `agenttunnel-autopilot-<port>`,
+published on `127.0.0.1:8080` with `LiquidAI/d1-2B-GGUF:Q4_K_M` cached in the
+`llama-cache` volume. **Use local llama-server instead** runs `llama-server` from
+PATH (on macOS, `brew install llama.cpp`). Either way the daemon stops only what
+it started: Stop, or the daemon shutting down, removes that container. The card
+shows the state and tails the model's output, which `autopilot.logs` serves to a
+headless client; `settings.set` with `autopilot.serve` and
+`autopilot.runtime: "docker"` deploys without the desktop app. The model
+downloads on the first start, so the status reads "starting" until it is ready.
 
-To run the model in Docker instead, use llama.cpp's server image. Keep Serve off,
-because the daemon only starts a local `llama-server` process and cannot start a
-container. The endpoint stays at the default, `http://127.0.0.1:8080`:
+To run the container yourself instead, keep serving off and use the endpoint's
+default, `http://127.0.0.1:8080`:
 
 ```bash
 docker run -d --name agenttunnel-decision --restart unless-stopped \

@@ -253,6 +253,12 @@ desktop-only; a definition round-trips here as JSON:
   [--text <text>]`: answer a paused run. Without `--node` the run's halted
   stage is the target; `revise` takes its note from `--text`, `pick` takes the
   winning candidate's key.
+- `workflow ask <run-id> <question>`: put a question to the run's orchestrator,
+  the monitor agent that answers from the live run — where each stage stands,
+  what the finished ones reported, what the running ones' agents are doing —
+  while it keeps moving. The question costs no turn and disturbs nothing: it is
+  answered from a snapshot and recorded nowhere, and follow-ups on the same run
+  remember the earlier questions while it stays active.
 - `workflow stop <run-id>`: end a run where it stands (id or unique prefix). A
   finished run reports its real status rather than claiming a stop.
 - `workflow schedule <name-or-id> --cron <expr> --task <text>

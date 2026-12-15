@@ -11,7 +11,7 @@ import (
 // draws the knowledge graph grouped by kind; Enter expands a node's body and
 // links under its row. Deliverables lists every thread's markdown output
 // grouped by project; Enter reads one through markdown.read and shows it
-// there. n on the Knowledge tab starts a notes thread from minutes typed in
+// there, and o opens the thread that wrote it. n on the Knowledge tab starts a notes thread from minutes typed in
 // $EDITOR.
 
 const (
@@ -313,7 +313,17 @@ type tuiDeliverablesState struct {
 	rows    []tuiRow
 	itemAt  []tuiDeliverableRef // parallel to rows
 	reading string              // the document shown instead of the list
-	docRows []tuiRow
+	// readingThread is the thread that wrote the document being read, for o.
+	readingThread string
+	docRows       []tuiRow
+}
+
+// openThread asks the loop to open the thread that wrote a deliverable.
+func (st *tuiDeliverablesState) openThread(m *tuiModel, threadID string) {
+	if threadID == "" {
+		return
+	}
+	m.openID = threadID
 }
 
 func tuiDeliverablesOf(m *tuiModel) *tuiDeliverablesState {
@@ -393,7 +403,10 @@ func (st *tuiDeliverablesState) key(m *tuiModel, k tuiKey) bool {
 	if st.reading != "" {
 		switch {
 		case k.Kind == keyEsc:
-			st.reading, st.docRows, st.cursor = "", nil, 0
+			st.reading, st.readingThread, st.docRows, st.cursor = "", "", nil, 0
+			return true
+		case k.Kind == keyRune && k.Rune == 'o':
+			st.openThread(m, st.readingThread)
 			return true
 		case tuiNav(k, 10) != 0:
 			st.cursor = tuiMoveCursor(st.cursor, tuiNav(k, 10), len(st.docRows))
@@ -426,9 +439,13 @@ func (st *tuiDeliverablesState) key(m *tuiModel, k tuiKey) bool {
 				if st.cursor >= len(st.itemAt) || st.itemAt[st.cursor] != item {
 					return
 				}
-				st.docRows, st.cursor, st.reading = docRows, 0, item.name
+				st.docRows, st.cursor, st.reading, st.readingThread = docRows, 0, item.name, item.threadID
 			}
 		})
+	case k.Kind == keyRune && k.Rune == 'o':
+		if st.cursor >= 0 && st.cursor < len(st.itemAt) {
+			st.openThread(m, st.itemAt[st.cursor].threadID)
+		}
 	case k.Kind == keyRune && k.Rune == 'r':
 		tuiReloadJob(m, &st.tuiBase, st.fetchJob())
 	default:
@@ -454,7 +471,7 @@ func init() {
 			return tuiDeliverablesOf(m).key(m, k)
 		},
 		Hints: []tuiHint{
-			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "read"}, {"esc", "back"}, {"r", "reload"}, {"←/→", "tabs"},
+			{"ctrl+t", "go to"}, {"↑/↓", "move"}, {"enter", "read"}, {"o", "open thread"}, {"esc", "back"}, {"r", "reload"}, {"←/→", "tabs"},
 		},
 	})
 }

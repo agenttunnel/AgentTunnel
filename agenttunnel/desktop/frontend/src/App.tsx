@@ -11,16 +11,18 @@ import {
 } from "react";
 import { Window } from "@wailsio/runtime";
 import {
-  discover,
   emitLauncherBind,
   fetchImageBlob,
   inDesktopShell,
   pickFolder,
-  rediscover,
-  Rpc,
+  type Rpc,
   setKeepRunning as emitKeepRunning,
+  setIslandEnabled as emitIslandEnabled,
+  type AppOpenHandler,
   type Conn,
+  type NotificationHandler,
 } from "./lib/rpc";
+import { useDaemonRpc } from "./state/useDaemonRpc";
 import {
   addUsage,
   deriveThreadUsage,
@@ -241,7 +243,23 @@ import {
 } from "./lib/appTypes";
 
 export default function App() {
-  const [status, setStatus] = useState<"connecting" | "online" | "reconnecting" | "offline">("connecting");
+  // One daemon connection per mount. The handlers are hoisted function
+  // declarations below (next to the state they touch); the hook reads them
+  // through a ref, so a new render never reconnects. The splash's Retry is
+  // the session's retryNow, which reaches the client while it is still
+  // making its first connection.
+  const {
+    rpcRef,
+    status,
+    retryNow: retryConnect,
+  } = useDaemonRpc({
+    retryOnWake: true,
+    onError: (e) => setError(e.message),
+    onReady: onDaemonReady,
+    onReconnect: onDaemonReconnect,
+    onNotification: onDaemonNotification,
+    onAppOpen: onDaemonAppOpen,
+  });
   // Short drops are covered by the status popover; past this grace the live stream is visibly paused.
   const [linkDown, setLinkDown] = useState(false);
   useEffect(() => {
@@ -435,6 +453,8 @@ export default function App() {
   // daemon WebSocket.
   const [conn, setConn] = useState<Conn | null>(null);
   const [keepRunning, setKeepRunningState] = useState(false);
+  // null: this shell has no status island to toggle.
+  const [island, setIslandState] = useState<boolean | null>(null);
 
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -497,9 +517,6 @@ export default function App() {
     harnesses: [],
   });
 
-  const rpcRef = useRef<Rpc | null>(null);
-  /** The client still making its first connection; the splash's Retry pokes it. */
-  const bootRpcRef = useRef<Rpc | null>(null);
   // The daemon's HTTP origin + token, for image uploads and fetches that must
   // not ride the WebSocket.
   const connRef = useRef<Conn | null>(null);
@@ -1303,166 +1320,139 @@ export default function App() {
   // Connect to the embedded daemon once the shell hands us its address.
   // A daemon that is not up yet (or a web UI loaded before it) keeps the
   // splash on "Connecting…" with the reason, retrying with the reconnect
-  // backoff; the splash's Retry skips the wait.
-  useEffect(() => {
-    let cancelled = false;
-    let boot: Rpc | null = null;
-    const failed = (e: unknown) => {
-      if (cancelled) return;
-      setStatus("offline");
-      setError(e instanceof Error ? e.message : String(e));
-    };
-    const stopWake: { off?: () => void } = {};
-    discover()
-      .catch((e) => {
-        // The web UI's /conn did not answer; the retries ask it again.
-        failed(e);
-        return null;
+  // backoff; the splash's Retry skips the wait. useDaemonRpc (top of App)
+  // owns the lifecycle and the status; these handlers are App's part.
+  async function onDaemonReady(rpc: Rpc, conn: Conn) {
+    // The hook has already published rpcRef and set status online.
+    setError(null);
+    connRef.current = conn;
+    setConn(conn);
+    setKeepRunningState(!!conn.keepRunning);
+    setIslandState(typeof conn.island === "boolean" ? conn.island : null);
+    // The titlebar's Updates checks for updates themselves.
+    // Read-and-clear on the daemon: a null answer means nothing is pending.
+    rpc
+      .call<ReleaseNotes | null>("update.takeReleaseNotes")
+      .then((n) => {
+        if (n && rpcRef.current === rpc) setReleaseNotes(n);
       })
-      .then(async (found: Conn | null) => {
-      if (cancelled) return;
-      const rpc = new Rpc(found, rediscover);
-      boot = rpc;
-      bootRpcRef.current = rpc;
-      stopWake.off = rpc.retryOnWake();
-      await rpc.connect(failed);
-      if (cancelled) return;
-      const conn = rpc.connection;
-      setError(null);
-      rpcRef.current = rpc;
-      connRef.current = conn;
-      setStatus("online");
-      // A dropped socket must not leave the UI claiming "online" while every
-      // call fails. Say so and keep the state: the client reconnects with
-      // backoff, and on its return everything on screen reads again.
-      rpc.onStatus((s) => setStatus(s === "online" ? "online" : "reconnecting"));
-      rpc.onReconnect(() => {
-        connRef.current = rpc.connection;
-        setConn(rpc.connection);
-        setResync((n) => n + 1);
-        scheduleBoardReloadRef.current();
-      });
-      // Any thread's durable event may change its list row; this replaces polling.
-      rpc.onNotification(({ method, params }) => {
-        // Settings are shared by every client of this daemon: a change made in
-        // another window (desktop or web) lands here.
-        if (method === "settings.changed") {
-          const s = params as SettingsView;
-          setSettings(s);
-          if (!settingsFieldFocused()) fillSettingsForm(s);
-          return;
-        }
-        if (method === "prefs.changed") {
-          applyRemotePrefs(params as Record<string, string | null>);
-          return;
-        }
-        if (method !== "thread.changed") return;
-        const type = (params as { type?: string } | null)?.type ?? "";
-        if (changesThreadList(type)) scheduleBoardReloadRef.current();
-      });
-      setConn(conn);
-      setKeepRunningState(!!conn.keepRunning);
-      // The titlebar's Updates checks for updates themselves.
-      // Read-and-clear on the daemon: a null answer means nothing is pending.
-      rpc
-        .call<ReleaseNotes | null>("update.takeReleaseNotes")
-        .then((n) => {
-          if (n && !cancelled) setReleaseNotes(n);
-        })
-        .catch(() => {});
-      // The daemon owns ⌥T when it can, so the shortcut works with the app
-      // closed. When it cannot (Linux, Windows, or an older atd) this shell
-      // takes the chord; the shell binds it, so ask over a capability event.
-      rpc
-        .call<{ launcherShortcut?: boolean }>("app.info")
-        .then((info) => {
-          if (!info?.launcherShortcut) emitLauncherBind();
-        })
-        .catch(() => emitLauncherBind());
-      try {
-        const [r, h, list, projs, s] = await Promise.all([
-          rpc.call<Role[]>("roles.list"),
-          rpc.call<HarnessInfo>("harness.list"),
-          rpc.call<ThreadSummary[]>("thread.list"),
-          rpc.call<Project[]>("project.list"),
-          rpc.call<SettingsView>("settings.get"),
-        ]);
-        setRoles(r);
-        setSettings(s);
-        setHarnesses(h);
-        setThreads(list);
-        setProjects(projs);
-        // Start at the projects screen; a thread is opened explicitly —
-        // unless the app was launched as `agenttunnel <dir>`, which opens a
-        // thread in that project right away.
-        // A web page opened on a thread or project path (a reload, a shared
-        // link) restores that place instead; the route resolves once loaded.
-        const deepLinked = !inDesktopShell() && parseRoute(window.location.pathname).kind !== "home";
-        if (conn.launchDir && !deepLinked) {
-          const opened = await rpc.call<{
-            threadId: string;
-            projectId: string;
-            projects: Project[];
-          }>("thread.open", { dir: conn.launchDir });
-          setProjects(opened.projects);
-          setOpenProjectIds((prev) =>
-            prev.includes(opened.projectId) ? prev : [...prev, opened.projectId],
-          );
-          lastThreadByProject.current[opened.projectId] = opened.threadId;
-          setProjectId(opened.projectId);
-          setActiveId(opened.threadId);
-          const updated = await rpc.call<ThreadSummary[]>("thread.list");
-          setThreads(updated);
-        } else if (conn.launchThread) {
-          // `agenttunnel open <thread>` booted the app: select that thread in its project.
-          const target = list.find((t) => t.id === conn.launchThread);
-          const pid = target ? placeOf(target) : undefined;
-          if (!target || !pid) throw new Error(`thread ${conn.launchThread} is not listed`);
-          setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
-          setProjectId(pid);
-          lastThreadByProject.current[pid] = target.id;
-          setActiveId(target.id);
-        }
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+      .catch(() => {});
+    // The daemon owns ⌥T when it can, so the shortcut works with the app
+    // closed. When it cannot (Linux, Windows, or an older atd) this shell
+    // takes the chord; the shell binds it, so ask over a capability event.
+    rpc
+      .call<{ launcherShortcut?: boolean }>("app.info")
+      .then((info) => {
+        if (!info?.launcherShortcut) emitLauncherBind();
+      })
+      .catch(() => emitLauncherBind());
+    try {
+      const [r, h, list, projs, s] = await Promise.all([
+        rpc.call<Role[]>("roles.list"),
+        rpc.call<HarnessInfo>("harness.list"),
+        rpc.call<ThreadSummary[]>("thread.list"),
+        rpc.call<Project[]>("project.list"),
+        rpc.call<SettingsView>("settings.get"),
+      ]);
+      setRoles(r);
+      setSettings(s);
+      setHarnesses(h);
+      setThreads(list);
+      setProjects(projs);
+      // Start at the projects screen; a thread is opened explicitly —
+      // unless the app was launched as `agenttunnel <dir>`, which opens a
+      // thread in that project right away.
+      // A web page opened on a thread or project path (a reload, a shared
+      // link) restores that place instead; the route resolves once loaded.
+      const deepLinked = !inDesktopShell() && parseRoute(window.location.pathname).kind !== "home";
+      if (conn.launchDir && !deepLinked) {
+        const opened = await rpc.call<{
+          threadId: string;
+          projectId: string;
+          projects: Project[];
+        }>("thread.open", { dir: conn.launchDir });
+        setProjects(opened.projects);
+        setOpenProjectIds((prev) =>
+          prev.includes(opened.projectId) ? prev : [...prev, opened.projectId],
+        );
+        lastThreadByProject.current[opened.projectId] = opened.threadId;
+        setProjectId(opened.projectId);
+        setActiveId(opened.threadId);
+        const updated = await rpc.call<ThreadSummary[]>("thread.list");
+        setThreads(updated);
+      } else if (conn.launchThread) {
+        // `agenttunnel open <thread>` booted the app: select that thread in its project.
+        const target = list.find((t) => t.id === conn.launchThread);
+        const pid = target ? placeOf(target) : undefined;
+        if (!target || !pid) throw new Error(`thread ${conn.launchThread} is not listed`);
+        setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
+        setProjectId(pid);
+        lastThreadByProject.current[pid] = target.id;
+        setActiveId(target.id);
       }
-      // Another `agenttunnel <dir>` invocation while this window runs: the
-      // launcher forwarded the thread here.
-      rpc.onAppOpen(({ threadId, projectId: openedProjectId, general, command }) => {
-        // The launcher's slash commands for this window (/review, /split …)
-        // run once the named thread is the active one.
-        if (command) setAppCommand({ threadId, text: command });
-        const place = general ? GENERAL_ID : openedProjectId;
-        if (place) {
-          setOpenProjectIds((prev) => (prev.includes(place) ? prev : [...prev, place]));
-          setProjectId(place);
-          if (threadId) lastThreadByProject.current[place] = threadId;
-        }
-        if (threadId) {
-          setActiveId(threadId);
-          // Opening acks: when this thread is already the active one the state
-          // change above is a no-op, so the markSeen effect on activeId never
-          // refires and the thread's waiting decisions would stay lit on the
-          // pill. Every source of an app.open rides this ack (a forwarded
-          // `agenttunnel open`, the launcher overlay), like the island's own
-          // open, which sends it for its rows.
-          rpc.call("thread.markSeen", { threadId }).catch(() => undefined);
-          reloadThreads();
-        }
-        // Show first: the window may be hidden (a background start, or closed under keep-running).
-        Window.Show()
-          .then(() => Window.Focus())
-          .catch(() => undefined);
-      });
-    })
-      .catch(failed);
-    return () => {
-      cancelled = true;
-      stopWake.off?.();
-      boot?.close();
-    };
-  }, []);
-  const retryConnect = useCallback(() => bootRpcRef.current?.retryNow(), []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // A dropped socket came back (the hook already shows it online again):
+  // everything on screen reads again.
+  function onDaemonReconnect() {
+    const conn = rpcRef.current?.connection;
+    if (!conn) return;
+    connRef.current = conn;
+    setConn(conn);
+    setResync((n) => n + 1);
+    scheduleBoardReloadRef.current();
+  }
+
+  // Any thread's durable event may change its list row; this replaces polling.
+  function onDaemonNotification({ method, params }: Parameters<NotificationHandler>[0]) {
+    // Settings are shared by every client of this daemon: a change made in
+    // another window (desktop or web) lands here.
+    if (method === "settings.changed") {
+      const s = params as SettingsView;
+      setSettings(s);
+      if (!settingsFieldFocused()) fillSettingsForm(s);
+      return;
+    }
+    if (method === "prefs.changed") {
+      applyRemotePrefs(params as Record<string, string | null>);
+      return;
+    }
+    if (method !== "thread.changed") return;
+    const type = (params as { type?: string } | null)?.type ?? "";
+    if (changesThreadList(type)) scheduleBoardReloadRef.current();
+  }
+
+  // Another `agenttunnel <dir>` invocation while this window runs: the
+  // launcher forwarded the thread here.
+  function onDaemonAppOpen({ threadId, projectId: openedProjectId, general, command }: Parameters<AppOpenHandler>[0]) {
+    // The launcher's slash commands for this window (/review, /split …)
+    // run once the named thread is the active one.
+    if (command) setAppCommand({ threadId, text: command });
+    const place = general ? GENERAL_ID : openedProjectId;
+    if (place) {
+      setOpenProjectIds((prev) => (prev.includes(place) ? prev : [...prev, place]));
+      setProjectId(place);
+      if (threadId) lastThreadByProject.current[place] = threadId;
+    }
+    if (threadId) {
+      setActiveId(threadId);
+      // Opening acks: when this thread is already the active one the state
+      // change above is a no-op, so the markSeen effect on activeId never
+      // refires and the thread's waiting decisions would stay lit on the
+      // pill. Every source of an app.open rides this ack (a forwarded
+      // `agenttunnel open`, the launcher overlay), like the island's own
+      // open, which sends it for its rows.
+      rpcRef.current?.call("thread.markSeen", { threadId }).catch(() => undefined);
+      reloadThreads();
+    }
+    // Show first: the window may be hidden (a background start, or closed under keep-running).
+    Window.Show()
+      .then(() => Window.Focus())
+      .catch(() => undefined);
+  }
 
   const scheduleRefresh = useCallback(
     (id: string) => {
@@ -2467,6 +2457,19 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Turns Autopilot on or off for the active thread alone. Off keeps the
+   * thread on the runtime its user picked, whatever the environment setting. */
+  const setAutopilot = async (enabled: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setAutopilot", { threadId: activeId, enabled });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Sets how often a running turn reports workflow status; 0 turns it off. */
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
@@ -2899,12 +2902,6 @@ export default function App() {
     pendingTab.current = null;
     setTab(p.tab);
   }, [activeId, setTab]);
-  // A starter prompt from the empty chat lands in the composer, unsent.
-  const pickStarter = useLatestCallback((text: string) => {
-    setInput(text);
-    pendingCaret.current = text.length;
-    taRef.current?.focus();
-  });
   // The empty chat's "Change setup": back to the setup view for this thread.
   const changeSetup = useLatestCallback(() => setSetupReadyId(null));
   // The Review tab unmounts when left; each thread keeps its place in it.
@@ -3121,6 +3118,12 @@ export default function App() {
   const toggleKeepRunning = useCallback((enabled: boolean) => {
     setKeepRunningState(enabled);
     emitKeepRunning(enabled);
+  }, []);
+
+  /** Persists the shell's status island flag; it applies on the next launch. */
+  const toggleIsland = useCallback((enabled: boolean) => {
+    setIslandState(enabled);
+    emitIslandEnabled(enabled);
   }, []);
 
   const updateRole = useCallback((id: string, patch: Partial<RoleConfigView>) => {
@@ -3747,6 +3750,8 @@ export default function App() {
       attached={!!conn?.attached}
       keepRunning={keepRunning}
       onToggleKeepRunning={toggleKeepRunning}
+      island={island}
+      onToggleIsland={toggleIsland}
       onSaveThreadDefaults={saveThreadDefaults}
       onClose={closeSettings}
       harnessOptionsFor={harnessOptionsFor}
@@ -4700,7 +4705,6 @@ export default function App() {
                     persistRole={persistRole}
                     refreshModels={refreshModels}
                     addModel={addModel}
-                    modelOptions={modelOptions}
                     harnessOptionsFor={harnessOptionsFor}
                     toggleRoleEnabled={toggleRoleEnabled}
                     setStatusPeriod={setStatusPeriod}
@@ -4717,6 +4721,7 @@ export default function App() {
                     }}
                     startLabel={thread.interview ? "Read the PR..." : `Start ${startVerb}...`}
                     setInterview={setInterview}
+                    setAutopilot={setAutopilot}
                     openReview={openReviewLinks}
                     workflows={
                       settings?.workflows
@@ -4738,7 +4743,6 @@ export default function App() {
                   mode={thread.interview ? "interview" : runMode(thread)}
                   summary={setupSummary(thread)}
                   onChangeSetup={changeSetup}
-                  onStarter={pickStarter}
                 />
               )}
               <MessageActionsContext.Provider value={messageActions}>
@@ -4905,7 +4909,6 @@ export default function App() {
                 mode={thread.interview ? "interview" : runMode(thread)}
                 summary={setupSummary(thread)}
                 onChangeSetup={changeSetup}
-                onStarter={pickStarter}
               />
             )}
           </>
@@ -5022,7 +5025,6 @@ export default function App() {
                   persistRole={persistRole}
                   refreshModels={refreshModels}
                   addModel={addModel}
-                  modelOptions={modelOptions}
                   harnessOptionsFor={harnessOptionsFor}
                   toggleRoleEnabled={toggleRoleEnabled}
                   setStatusPeriod={setStatusPeriod}

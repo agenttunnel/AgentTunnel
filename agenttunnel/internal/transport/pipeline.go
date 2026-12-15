@@ -57,12 +57,9 @@ func (d *Dispatcher) pipelineNext(ctx context.Context, id contracts.ThreadID) (c
 // checkout. When the next stage already exists it gets a new turn instead: a
 // revised plan updates the build, and a changed build earns another review pass.
 func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any, error) {
-	st, err := d.engine.State(ctx, p.ThreadID)
+	st, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, p.ThreadID)
 	}
 	next, err := d.pipelineNext(ctx, p.ThreadID)
 	if err != nil {
@@ -176,7 +173,7 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 	if strings.TrimSpace(design) == "" {
 		return nil, errors.New("design is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the designer is revising this design; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
@@ -191,12 +188,9 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 // pipelineReturn sends text back to the stage before: a review's finding to the
 // build that made the branch, or a build's question to the plan it follows.
 func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, text string) (any, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, id)
 	}
 	if st.PipelineFrom == "" {
 		return nil, fmt.Errorf("%w: thread %q has no earlier stage", domain.ErrInvalidCommand, id)
@@ -274,7 +268,7 @@ func (d *Dispatcher) createStage(ctx context.Context, from *domain.ThreadState, 
 // running there, so a handoff never waits for the other stage to go idle.
 func (d *Dispatcher) pipelineSend(ctx context.Context, target contracts.ThreadID, text string, created bool) (any, error) {
 	out := map[string]any{"threadId": target, "created": created}
-	if !created && d.threadRunning(target) {
+	if !created && d.turnRunning(target) {
 		if err := d.steerThread(ctx, target, text, text, nil, nil); err != nil {
 			return nil, err
 		}
@@ -368,7 +362,7 @@ func (d *Dispatcher) planSave(ctx context.Context, id contracts.ThreadID, plan s
 	if strings.TrimSpace(plan) == "" {
 		return nil, errors.New("plan is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the planner is revising this plan; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{

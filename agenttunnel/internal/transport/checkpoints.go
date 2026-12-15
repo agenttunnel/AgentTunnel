@@ -140,12 +140,9 @@ func newCheckpointID(prefix string) string {
 // checkpointList returns a thread's checkpoints, never nil, so the wire shape is
 // always a JSON array.
 func (d *Dispatcher) checkpointList(ctx context.Context, threadID contracts.ThreadID) ([]contracts.Checkpoint, error) {
-	st, err := d.engine.State(ctx, threadID)
+	st, err := d.requireThread(ctx, threadID)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", threadID)
 	}
 	out := make([]contracts.Checkpoint, len(st.Checkpoints))
 	copy(out, st.Checkpoints)

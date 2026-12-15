@@ -27,15 +27,14 @@ import (
 // serving its roster, so a followed stage turn ends deterministically, without
 // sleeps.
 type fakeWorkflows struct {
-	mu       sync.Mutex
-	defs     []workflow.Workflow
-	runs     []*workflow.Run
-	projects []projectsRow
-	script   []*workflow.Run // workflow.runGet replies, in order; the last repeats
-	fetched  int
-	runCalls []workflowRunParams
-	stops    []string
-
+	mu            sync.Mutex
+	defs          []workflow.Workflow
+	runs          []*workflow.Run
+	projects      []projectsRow
+	script        []*workflow.Run // workflow.runGet replies, in order; the last repeats
+	fetched       int
+	runCalls      []workflowRunParams
+	stops         []string
 	schedules     []workflow.Schedule
 	decides       []map[string]string
 	saves         []workflow.Workflow
@@ -48,6 +47,14 @@ type fakeWorkflows struct {
 	settings      *tuiSettingsWire
 	settingsSaved []map[string]any
 	threads       []threadListRow
+	asks          []workflowAskParams
+	answer        string
+}
+
+// workflowAskParams is what the ask command sends; the ask tests assert on it.
+type workflowAskParams struct {
+	RunID    string `json:"runId"`
+	Question string `json:"question"`
 }
 
 func (f *fakeWorkflows) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +138,16 @@ func (f *fakeWorkflows) handle(method string, params json.RawMessage) (any, [][]
 		}
 		f.fetched++
 		return f.script[idx], nil, nil
+	case "workflow.ask":
+		var p workflowAskParams
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, nil, err
+		}
+		f.asks = append(f.asks, p)
+		if f.answer == "" {
+			return nil, nil, fmt.Errorf("run %q was not found", p.RunID)
+		}
+		return map[string]any{"answer": f.answer}, nil, nil
 	case "workflow.stop":
 		var p struct {
 			RunID string `json:"runId"`
@@ -570,6 +587,41 @@ func TestWorkflowStopByPrefixAndAlreadyFinished(t *testing.T) {
 	}
 }
 
+func TestWorkflowAskResolvesRunAndPrintsAnswer(t *testing.T) {
+	fake := &fakeWorkflows{runs: []*workflow.Run{
+		stagedRun("run-aaa111", workflow.RunActive, workflow.StatusRunning, workflow.StatusPending, "th_1", ""),
+	}, answer: "the build is halfway through the lexer"}
+	env, out, _ := newFakeWorkflowsEnv(t, fake)
+
+	// Args join into one question; a unique id prefix resolves the run.
+	if err := runWorkflowAsk(context.Background(), env, []string{"run-aaa", "what", "is running?"}); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if !strings.Contains(out.String(), "the build is halfway through the lexer") {
+		t.Fatalf("output = %q", out.String())
+	}
+	if len(fake.asks) != 1 || fake.asks[0].RunID != "run-aaa111" || fake.asks[0].Question != "what is running?" {
+		t.Fatalf("asks = %+v", fake.asks)
+	}
+
+	// A question with no words behind the run id is refused before any call.
+	env2, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowAsk(context.Background(), env2, []string{"run-aaa"}); err == nil {
+		t.Fatal("expected an error for a missing question")
+	}
+	if len(fake.asks) != 1 {
+		t.Fatalf("asks = %+v, want still one", fake.asks)
+	}
+
+	// An unknown run is refused while resolving it, before any call.
+	fake.answer = ""
+	env3, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runWorkflowAsk(context.Background(), env3, []string{"run-zzz", "hello?"}); err == nil ||
+		!strings.Contains(err.Error(), "no run matches") {
+		t.Fatalf("unknown run err = %v, want no run matches", err)
+	}
+}
+
 func TestMatchWorkflowRefTiers(t *testing.T) {
 	defs := []workflow.Workflow{
 		{ID: "wf-11111111aaaa", Name: "alpha"},
@@ -785,7 +837,7 @@ func TestWorkflowGroupRegistered(t *testing.T) {
 	}
 	want := map[string]bool{
 		"list": false, "get": false, "save": false, "duplicate": false, "delete": false,
-		"run": false, "runs": false, "run-get": false, "decide": false, "stop": false,
+		"run": false, "runs": false, "run-get": false, "decide": false, "ask": false, "stop": false,
 		"schedule": false, "schedules": false, "unschedule": false,
 	}
 	for _, sub := range group.Subcommands {
