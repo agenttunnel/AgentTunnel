@@ -51,34 +51,18 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		Harness: rt.Harness,
 		Model:   rt.Model,
 	}}
-	if err := o.runner.Dispatch(ctx, threadID, seed); err != nil {
+	if err := o.seedAnchors(ctx, threadID, seed); err != nil {
 		return err
 	}
-	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentRunning, "")
-	defer func() {
-		if err == nil {
-			return
-		}
-		finishCtx := context.WithoutCancel(ctx)
-		if ctx.Err() != nil {
-			o.runner.setStatus(finishCtx, threadID, anchor, contracts.AgentCancelled, "turn stopped")
-		} else {
-			o.runner.setStatus(finishCtx, threadID, anchor, contracts.AgentFailed, err.Error())
-		}
-	}()
+	defer func() { o.failAnchors(ctx, threadID, err, anchor) }()
 
 	var final string
 	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
-		entries := o.runner.DrainSteering(threadID)
-		steering := make([]string, len(entries))
-		passImages := append([]providers.ImageInput(nil), images...)
-		for i, entry := range entries {
-			steering[i] = entry.Text
-			passImages = append(passImages, entry.Images...)
-		}
-		if err := o.runner.recordSteeringTaken(ctx, threadID, entries); err != nil {
+		steering, steerImages, err := o.drainSteering(ctx, threadID)
+		if err != nil {
 			return err
 		}
+		passImages := append(append([]providers.ImageInput(nil), images...), steerImages...)
 		state, err := o.runner.engine.State(ctx, threadID)
 		if err != nil {
 			return err
@@ -96,16 +80,9 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		final = design
 	}
 
-	if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-		ID:       o.runner.nextID(),
-		Type:     contracts.CmdMessageAppend,
-		ThreadID: threadID,
-		Message:  &contracts.MessageSent{MessageID: o.runner.nextID(), Author: designAuthor, Text: final},
-	}); err != nil {
+	if err := o.finishTurn(ctx, threadID, designAuthor, userMessage, final, turnStart); err != nil {
 		return err
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, final)
-	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, final)
 	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
 	retitle(final)
 	return nil

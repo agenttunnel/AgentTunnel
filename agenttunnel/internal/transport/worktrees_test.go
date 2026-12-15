@@ -357,9 +357,7 @@ func TestWorktreeRemoveRefusedWhileTurnRuns(t *testing.T) {
 	id := f.createThread("busy", true)
 	path := f.state(id).Worktree.Path
 
-	f.disp.turnsMu.Lock()
-	f.disp.turns = map[contracts.ThreadID]turnRun{id: {cancel: func() {}}}
-	f.disp.turnsMu.Unlock()
+	f.disp.turns.Claim(id, context.Background(), func() {})
 
 	if _, err := f.call("worktree.remove", map[string]any{"projectId": f.projectID, "path": path, "force": true}); err == nil {
 		t.Fatal("remove succeeded while a turn ran in the worktree")
@@ -368,9 +366,7 @@ func TestWorktreeRemoveRefusedWhileTurnRuns(t *testing.T) {
 		t.Fatal("refused remove deleted the worktree")
 	}
 
-	f.disp.turnsMu.Lock()
-	delete(f.disp.turns, id)
-	f.disp.turnsMu.Unlock()
+	f.disp.turns.Release(id)
 	f.mustCall("worktree.remove", map[string]any{"projectId": f.projectID, "path": path})
 	if f.exists(path) {
 		t.Fatal("remove after the turn ended left the worktree")

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Events } from "@wailsio/runtime";
 import { Rpc, discover, rediscover, inDesktopShell, openExternal } from "../lib/rpc";
+import { openDaemonSession } from "../lib/daemonSession";
 import { applyRemotePrefs } from "../lib/prefs";
 import { loadTheme, paintTheme, onRemoteTheme } from "../lib/themes";
 import { changesThreadList } from "../lib/threadFold";
@@ -208,46 +209,47 @@ export default function Overlay() {
       listChanged = false;
       touched.clear();
     };
-    let rpc: Rpc | null = null;
-    discover()
-      .then(async (conn) => {
-        if (!live) return;
-        rpc = new Rpc(conn, rediscover);
-        rpc.onStatus((s) => setOnline(s === "online"));
-        rpc.onReconnect(() => {
-          if (shown.current) loadList().catch(() => undefined);
-        });
-        rpc.onNotification(({ method, params }) => {
-          if (method === "prefs.changed") {
-            applyRemotePrefs(params as Record<string, string | null>);
-            return;
-          }
-          if (method !== "thread.changed" || !shown.current) return;
-          const p = (params ?? {}) as { threadId?: string; type?: string };
-          if (changesThreadList(p.type ?? "")) listChanged = true;
-          if (p.threadId) touched.add(p.threadId);
-          if (timer === undefined) timer = window.setTimeout(flush, RELOAD_MS);
-        });
-        // The daemon's launcher push: the shell toggles the panel itself, so
-        // this window only has to pass the request along.
-        rpc.onLauncher(() => forwardLauncherRef.current());
-        await rpc.connect();
-        if (!live) return;
+    const session = openDaemonSession({
+      discover,
+      newRpc: (conn) => new Rpc(conn, rediscover),
+      onStatus: (s) => setOnline(s === "online"),
+      onReconnect: () => {
+        if (shown.current) loadList().catch(() => undefined);
+      },
+      onNotification: ({ method, params }) => {
+        if (method === "prefs.changed") {
+          applyRemotePrefs(params as Record<string, string | null>);
+          return;
+        }
+        if (method !== "thread.changed" || !shown.current) return;
+        const p = (params ?? {}) as { threadId?: string; type?: string };
+        if (changesThreadList(p.type ?? "")) listChanged = true;
+        if (p.threadId) touched.add(p.threadId);
+        if (timer === undefined) timer = window.setTimeout(flush, RELOAD_MS);
+      },
+      // The daemon's launcher push: the shell toggles the panel itself, so
+      // this window only has to pass the request along.
+      onLauncher: () => forwardLauncherRef.current(),
+      onReady: (rpc) => {
         // Published only once open: calls on a socket still connecting reject.
         rpcRef.current = rpc;
         setOnline(true);
-        await loadList();
-        // Where a browser finds the same app; a daemon that hosts no page omits it.
-        rpc
-          .call<{ webUrl?: string }>("app.info")
-          .then((info) => setWebUrl(info?.webUrl ?? ""))
-          .catch(() => setWebUrl(""));
-      })
-      .catch((e) => live && setError(errText(e)));
+        loadList()
+          .then(() => {
+            if (!live) return;
+            // Where a browser finds the same app; a daemon that hosts no page omits it.
+            rpc
+              .call<{ webUrl?: string }>("app.info")
+              .then((info) => setWebUrl(info?.webUrl ?? ""))
+              .catch(() => setWebUrl(""));
+          })
+          .catch((e) => live && setError(errText(e)));
+      },
+    });
     return () => {
       live = false;
       window.clearTimeout(timer);
-      rpc?.close();
+      session.close();
       rpcRef.current = null;
     };
   }, [loadList, loadDetail]);
