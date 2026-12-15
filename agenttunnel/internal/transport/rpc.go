@@ -221,8 +221,7 @@ type Dispatcher struct {
 	statusTick StatusTicker
 
 	// turns gates one running turn per thread and lets clients stop it.
-	turnsMu sync.Mutex
-	turns   map[contracts.ThreadID]turnRun
+	turns turnSlots
 
 	// watch holds the reviews clients are showing; see review_watch.go.
 	watch reviewWatch
@@ -1011,39 +1010,26 @@ func (d *Dispatcher) promptWithAttachments(ctx context.Context, id contracts.Thr
 // turn is stopped. The second call for the same thread fails; turns are serial
 // per thread.
 func (d *Dispatcher) beginTurn(ctx context.Context, threadID contracts.ThreadID) (context.Context, func(), error) {
-	d.turnsMu.Lock()
-	defer d.turnsMu.Unlock()
-	if d.turns == nil {
-		d.turns = map[contracts.ThreadID]turnRun{}
-	}
-	if _, running := d.turns[threadID]; running {
+	turnCtx, cancel := context.WithCancel(ctx)
+	if !d.turns.Claim(threadID, turnCtx, cancel) {
+		cancel()
 		return nil, nil, fmt.Errorf("a turn is already running on thread %s", threadID)
 	}
-	turnCtx, cancel := context.WithCancel(ctx)
-	d.turns[threadID] = turnRun{ctx: turnCtx, cancel: cancel}
 	return turnCtx, func() {
 		cancel()
 		// Nothing is left to hear an answer once the turn is over.
 		d.closeOpenQuestions(threadID, "turn ended")
-		d.turnsMu.Lock()
-		defer d.turnsMu.Unlock()
 		// The slot is released only here, never in stopTurn: a stopped turn
 		// holds the slot until it actually exits, so a new turn cannot begin
 		// while the old one is winding down.
-		delete(d.turns, threadID)
+		d.turns.Release(threadID)
 	}, nil
 }
 
 // stopTurn cancels a running turn and reports whether one was found. The
 // thread's turn slot stays taken until the turn finishes unwinding.
 func (d *Dispatcher) stopTurn(threadID contracts.ThreadID) bool {
-	d.turnsMu.Lock()
-	run, running := d.turns[threadID]
-	d.turnsMu.Unlock()
-	if running {
-		run.cancel()
-	}
-	return running
+	return d.turns.Cancel(threadID)
 }
 
 // CancelStaleAgents ends every agent a previous daemon run left pending or
@@ -1082,13 +1068,6 @@ func (d *Dispatcher) CancelStaleAgents(ctx context.Context) error {
 	return nil
 }
 
-// turnRun is a thread's claimed turn slot: its context ends when the turn is
-// stopped or finishes, and cancel ends it.
-type turnRun struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-}
-
 // recordShell writes a finished command into the thread log, so the command and
 // its output show in the chat. Author "shell" keeps it from counting as a turn.
 func (d *Dispatcher) recordShell(ctx context.Context, threadID contracts.ThreadID, command string, res shellResult) error {
@@ -1105,11 +1084,9 @@ func (d *Dispatcher) recordShell(ctx context.Context, threadID contracts.ThreadI
 // no turn running on the thread, only the caller's disconnect ends it.
 func (d *Dispatcher) toolContext(reqCtx context.Context, threadID contracts.ThreadID) (context.Context, context.CancelFunc) {
 	base := reqCtx
-	d.turnsMu.Lock()
-	if run, running := d.turns[threadID]; running {
-		base = run.ctx
+	if turnCtx, running := d.turns.Context(threadID); running {
+		base = turnCtx
 	}
-	d.turnsMu.Unlock()
 	ctx, cancel := context.WithCancel(base)
 	stop := context.AfterFunc(reqCtx, cancel)
 	return ctx, func() {
@@ -3297,7 +3274,7 @@ func (d *Dispatcher) prAction(ctx context.Context, req Request) (any, error) {
 // threadBusy reports whether a thread has a turn in flight or an agent that
 // has not finished. Both thread.delete and the lead's thread-delete refuse it.
 func (d *Dispatcher) threadBusy(id contracts.ThreadID, st *domain.ThreadState) bool {
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return true
 	}
 	for _, a := range st.Agents {

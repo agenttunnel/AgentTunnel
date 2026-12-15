@@ -463,10 +463,7 @@ const (
 // authoritative "busy" answer: agents can all be idle between passes while the
 // turn is still running.
 func (d *Dispatcher) turnRunning(id contracts.ThreadID) bool {
-	d.turnsMu.Lock()
-	defer d.turnsMu.Unlock()
-	_, running := d.turns[id]
-	return running
+	return d.turns.Running(id)
 }
 
 // ControlThreads lists the top-level threads the chat may drive.

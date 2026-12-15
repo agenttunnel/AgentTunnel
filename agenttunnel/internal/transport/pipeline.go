@@ -173,7 +173,7 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 	if strings.TrimSpace(design) == "" {
 		return nil, errors.New("design is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the designer is revising this design; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
@@ -268,7 +268,7 @@ func (d *Dispatcher) createStage(ctx context.Context, from *domain.ThreadState, 
 // running there, so a handoff never waits for the other stage to go idle.
 func (d *Dispatcher) pipelineSend(ctx context.Context, target contracts.ThreadID, text string, created bool) (any, error) {
 	out := map[string]any{"threadId": target, "created": created}
-	if !created && d.threadRunning(target) {
+	if !created && d.turnRunning(target) {
 		if err := d.steerThread(ctx, target, text, text, nil, nil); err != nil {
 			return nil, err
 		}
@@ -362,7 +362,7 @@ func (d *Dispatcher) planSave(ctx context.Context, id contracts.ThreadID, plan s
 	if strings.TrimSpace(plan) == "" {
 		return nil, errors.New("plan is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the planner is revising this plan; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{

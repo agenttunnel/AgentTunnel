@@ -31,3 +31,42 @@ func TestRequireThread(t *testing.T) {
 		t.Fatalf("requireThread(missing) err = %v, want thread not found", err)
 	}
 }
+
+func TestTurnSlotsHoldUntilRelease(t *testing.T) {
+	var slots turnSlots
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if !slots.Claim("t1", ctx, cancel) {
+		t.Fatal("first Claim refused")
+	}
+	if slots.Claim("t1", context.Background(), func() {}) {
+		t.Fatal("second Claim succeeded while the slot was held")
+	}
+	if got, ok := slots.Context("t1"); !ok || got != ctx {
+		t.Fatalf("Context = %v, %v; want the claimed turn's context", got, ok)
+	}
+
+	if !slots.Cancel("t1") {
+		t.Fatal("Cancel found no running turn")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("Cancel did not end the turn's context")
+	}
+	if !slots.Running("t1") {
+		t.Fatal("Cancel freed the slot")
+	}
+	if slots.Claim("t1", context.Background(), func() {}) {
+		t.Fatal("Claim succeeded on a cancelled turn that has not released")
+	}
+
+	slots.Release("t1")
+	if slots.Running("t1") || slots.Cancel("t1") {
+		t.Fatal("slot still held after Release")
+	}
+	if _, ok := slots.Context("t1"); ok {
+		t.Fatal("Context found a released turn")
+	}
+	if !slots.Claim("t1", context.Background(), func() {}) {
+		t.Fatal("Claim refused after Release")
+	}
+}

@@ -118,7 +118,7 @@ func (d *Dispatcher) sendMasterMessage(ctx context.Context, id contracts.ThreadI
 	if err != nil {
 		return err
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return d.steerThread(ctx, id, text, text, nil, nil)
 	}
 	_, err = d.startDetachedTurn(ctx, id, text, contracts.Command{
