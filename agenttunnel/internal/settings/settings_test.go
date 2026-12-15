@@ -47,3 +47,18 @@ func TestStoreRoleOverride(t *testing.T) {
 		t.Fatalf("role override = %+v ok=%v", cfg, ok)
 	}
 }
+
+func TestAutopilotRuntimeIsDockerOrLocal(t *testing.T) {
+	s := New("")
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimeLocal {
+		t.Fatalf("default runtime %q, want local", got)
+	}
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimeDocker})
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimeDocker {
+		t.Fatalf("runtime %q, want docker", got)
+	}
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, Runtime: "podman"})
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimeLocal {
+		t.Fatalf("unknown runtime kept as %q, want local", got)
+	}
+}

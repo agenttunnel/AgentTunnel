@@ -65,6 +65,8 @@ export type ThreadState = {
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
   peerMailbox: boolean;
+  /** Opted out of Autopilot; absent means it follows the environment's setting. */
+  autopilotOff?: boolean;
   /** Ralph loop: a solo turn re-runs until its reply reports done. */
   ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
@@ -246,15 +248,19 @@ export type RoleConfigView = {
   experimental: boolean;
 };
 export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotRuntime = "local" | "docker";
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";
+  runtime?: AutopilotRuntime;
   error?: string;
 };
 /** The experimental Autopilot's setup. */
 export type AutopilotView = {
   mode: "off" | "shadow" | "on";
-  /** The daemon runs the decision model itself as a llama-server child. */
+  /** The daemon runs the decision model itself, as a llama-server child or a Docker container. */
   serve: boolean;
+  /** How the served model runs. Absent on a daemon that predates Docker serving. */
+  runtime?: AutopilotRuntime;
   endpoint: string;
   decisionModel: string;
   rules: string;

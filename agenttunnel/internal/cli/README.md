@@ -227,6 +227,12 @@ saved workflow is also a headless command:
   workflow by id, name (case-insensitive), or a unique id prefix. Status is
   derived: an active run reads running, failed, waiting, or starting by what its
   stages are doing.
+- `workflow ask <run-id> <question>`: put a question to the run's orchestrator,
+  the monitor agent that answers from the live run — where each stage stands,
+  what the finished ones reported, what the running ones' agents are doing —
+  while it keeps moving. The question costs no turn and disturbs nothing: it is
+  answered from a snapshot and recorded nowhere, and follow-ups on the same run
+  remember the earlier questions while it stays active.
 - `workflow stop <run-id>`: end a run where it stands (id or unique prefix). A
   finished run reports its real status rather than claiming a stop.
 

@@ -140,8 +140,22 @@ func TestPrefsRoundTrip(t *testing.T) {
 	if got := loadPrefs(state); got.KeepRunning {
 		t.Fatal("missing prefs did not default to keepRunning=false")
 	}
-	if err := savePrefs(state, prefs{KeepRunning: true}); err != nil {
+	if got := loadPrefs(state); !got.Island {
+		t.Fatal("missing prefs did not default to island=true")
+	}
+	// A file written before the flag existed has no island key.
+	old := filepath.Join(state, "desktop-prefs.json")
+	if err := os.WriteFile(old, []byte(`{"keepRunning":true}`), 0o600); err != nil {
+		t.Fatalf("write pre-island prefs: %v", err)
+	}
+	if got := loadPrefs(state); !got.Island {
+		t.Fatal("prefs without an island key did not keep the island on")
+	}
+	if err := savePrefs(state, prefs{KeepRunning: true, Island: false}); err != nil {
 		t.Fatalf("savePrefs: %v", err)
+	}
+	if loadPrefs(state).Island {
+		t.Fatal("island=false preference did not round-trip")
 	}
 	if !loadPrefs(state).KeepRunning {
 		t.Fatal("keepRunning preference did not round-trip")
@@ -152,5 +166,20 @@ func TestPrefsRoundTrip(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("prefs mode = %o, want 600", perm)
+	}
+}
+
+// Saving one flag must keep the other: the keep-running toggle once wrote a
+// fresh prefs value, which would have switched a disabled island back on.
+func TestUpdatePrefsKeepsOtherFlags(t *testing.T) {
+	state := t.TempDir()
+	if err := updatePrefs(state, func(p *prefs) { p.Island = false }); err != nil {
+		t.Fatalf("updatePrefs: %v", err)
+	}
+	if err := updatePrefs(state, func(p *prefs) { p.KeepRunning = true }); err != nil {
+		t.Fatalf("updatePrefs: %v", err)
+	}
+	if got := loadPrefs(state); got.Island || !got.KeepRunning {
+		t.Fatalf("prefs = %+v, want island off and keepRunning on", got)
 	}
 }

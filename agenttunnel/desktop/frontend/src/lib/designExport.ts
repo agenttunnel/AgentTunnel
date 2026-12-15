@@ -32,10 +32,10 @@ export function designFileName(plan: string, threadTitle: string, ext: "md" | "h
 
 /**
  * The design as HTML: the app's own markdown renderer for the prose, and each
- * ```mermaid fence drawn to SVG and inlined. The file has no scripts, no remote
- * fonts or images, and one fixed dark stylesheet — a deep navy page with gold
- * and violet washes, diagrams on white panels, in the register of a modern
- * product site — and a print palette of the same document on white.
+ * ```mermaid fence drawn to SVG and inlined. The file is unbranded and has no
+ * scripts, no remote fonts or images, and one fixed stylesheet: black, white and
+ * red, diagrams on white panels that expand to fill the window when clicked (a
+ * checkbox toggle, so no script), and a print palette of the same document on white.
  */
 export async function exportDesignHtml(plan: string, title: string): Promise<string> {
   const parts: string[] = [];
@@ -60,11 +60,11 @@ export async function exportDesignHtml(plan: string, title: string): Promise<str
     `<style>${STYLE}</style>`,
     "</head>",
     "<body>",
-    '<header class="mast"><span class="mark">AgentTunnel</span><span class="kind">Design document</span></header>',
+    `<header class="mast"><span class="kind">Design document</span><span>${exportDate()}</span></header>`,
     `<main>${parts.join("\n")}</main>`,
     '<footer class="colophon">',
     `<span>${escapeHtml(title)}</span>`,
-    `<span>${diagrams} ${diagrams === 1 ? "diagram" : "diagrams"} · exported ${exportDate()} with AgentTunnel</span>`,
+    `<span>${diagrams} ${diagrams === 1 ? "diagram" : "diagrams"} · exported ${exportDate()}</span>`,
     "</footer>",
     "</body>",
     "</html>",
@@ -98,8 +98,10 @@ function markdownHtml(text: string): string {
 
 async function diagramHtml(source: string): Promise<string> {
   try {
-    // Pinned to the light theme: the file is a white page whatever theme is open.
-    return `<div class="diagram">${await renderMermaid(source, "default")}</div>`;
+    // Pinned to the light theme: diagrams sit on white panels whatever theme is open.
+    // The label's checkbox expands the panel to the whole window, and back.
+    const svg = await renderMermaid(source, "default");
+    return `<figure class="diagram"><label><input type="checkbox" class="zoom" aria-label="Expand diagram"><span class="frame">${svg}</span><span class="hint" aria-hidden="true"></span></label></figure>`;
   } catch {
     return `<pre>${escapeHtml(source)}</pre>`;
   }
@@ -112,137 +114,231 @@ function escapeHtml(text: string): string {
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 const STYLE = `
-:root { color-scheme: dark; }
+:root {
+  color-scheme: dark;
+  --red: #ff2a3d;
+  --red-deep: #c8102e;
+  --ink: #0a0a0a;
+  --panel: #141414;
+  --line: #262626;
+  --text: #f5f5f5;
+  --dim: #a3a3a3;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
 body {
   margin: 0;
-  background: #050714;
-  color: #e8ebff;
-  font: 16px/1.7 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--ink);
+  color: var(--text);
+  font: 16px/1.7 "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-/* Aurora washes: violet down from the top right, gold along the left. */
+/* A red glow from the top edge and a fine grid, fading out down the page. */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
   background:
-    radial-gradient(52rem 32rem at 88% -6rem, rgba(124, 92, 255, 0.30), transparent 65%),
-    radial-gradient(38rem 26rem at -6rem 8rem, rgba(255, 214, 10, 0.12), transparent 60%),
-    radial-gradient(60rem 40rem at 45% 130%, rgba(64, 98, 255, 0.16), transparent 70%);
+    radial-gradient(48rem 22rem at 50% -8rem, rgba(255, 42, 61, 0.22), transparent 70%),
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 100% 3rem,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 3rem 100%;
+  -webkit-mask-image: linear-gradient(#000, transparent 70%);
+  mask-image: linear-gradient(#000, transparent 70%);
 }
-main { max-width: 50rem; margin: 0 auto; padding: 2.5rem 1.5rem 3rem; }
+body:has(.zoom:checked) { overflow: hidden; }
+::selection { background: var(--red); color: #ffffff; }
+main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
 .mast {
-  max-width: 50rem;
+  max-width: 48rem;
   margin: 0 auto;
-  padding: 1.2rem 1.5rem 0;
+  padding: 1.5rem 1.5rem 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.72rem;
-  letter-spacing: 0.16em;
+  font: 600 0.7rem/1 var(--mono);
+  letter-spacing: 0.14em;
   text-transform: uppercase;
+  color: var(--dim);
 }
-.mast .mark { color: #ffd60a; font-weight: 700; }
-.mast .kind { color: #8b93c4; }
-h1, h2, h3, h4 { line-height: 1.15; letter-spacing: -0.015em; color: #ffffff; }
-h1 {
-  margin: 2.4rem 0 1rem;
-  font-size: clamp(2.1rem, 5.5vw, 3.1rem);
-  font-weight: 800;
-  background: linear-gradient(105deg, #ffffff 40%, #b7c1ff 75%, #8f7bff);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-h2 {
-  display: flex;
+.mast .kind {
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  margin-top: 3.2rem;
-  font-size: 1.55rem;
-  font-weight: 700;
+  gap: 0.55rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
 }
+.mast .kind::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0.6rem var(--red);
+}
+h1, h2, h3, h4 { line-height: 1.12; letter-spacing: -0.025em; color: #ffffff; }
+h1 {
+  margin: 2.6rem 0 1.4rem;
+  padding-bottom: 1.4rem;
+  font-size: clamp(2.3rem, 6vw, 3.6rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(var(--red), var(--red)) left bottom / 4rem 3px no-repeat;
+}
+h2 { margin-top: 3.6rem; font-size: 1.6rem; font-weight: 750; }
 h2::before {
   content: "";
-  width: 1.5rem;
-  height: 0.22rem;
-  flex: none;
+  display: block;
+  width: 2rem;
+  height: 3px;
+  margin-bottom: 0.9rem;
   border-radius: 2px;
-  background: linear-gradient(90deg, #ffd60a, #7c5cff);
+  background: var(--red);
 }
-h3 { margin-top: 2.1rem; font-size: 1.2rem; font-weight: 700; }
-h4 { font-size: 1.02rem; font-weight: 700; }
+h3 { margin-top: 2.2rem; font-size: 1.2rem; font-weight: 700; }
+h4 { font-size: 1rem; font-weight: 700; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
 p { margin: 1rem 0; }
-a { color: #ffd60a; }
+a { color: var(--red); text-underline-offset: 0.2em; }
 ul, ol { padding-left: 1.4rem; }
-li { margin: 0.35rem 0; }
-strong { color: #ffffff; }
-hr { border: none; border-top: 1px solid rgba(139, 147, 196, 0.25); margin: 3rem 0; }
-pre, code { font: 0.82rem/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+li { margin: 0.4rem 0; }
+li::marker { color: var(--red); }
+strong { color: #ffffff; font-weight: 650; }
+hr { border: none; border-top: 1px solid var(--line); margin: 3rem 0; }
+pre, code { font: 0.83rem/1.65 var(--mono); }
 pre {
-  padding: 1rem 1.1rem;
+  padding: 1rem 1.15rem;
   overflow: auto;
-  background: #0b1030;
-  border: 1px solid rgba(139, 147, 196, 0.22);
-  border-radius: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
 }
-code { padding: 0.1em 0.4em; background: rgba(124, 92, 255, 0.16); color: #cfc6ff; border-radius: 0.3rem; }
+code { padding: 0.12em 0.4em; background: rgba(255, 42, 61, 0.12); color: #ffb3ba; border-radius: 0.35rem; }
 pre code { padding: 0; background: none; color: inherit; }
 .md-code {
-  margin: 1.2rem 0;
+  margin: 1.3rem 0;
   overflow: hidden;
-  background: #0b1030;
-  border: 1px solid rgba(139, 147, 196, 0.22);
-  border-radius: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
 }
 .md-code pre { margin: 0; border: none; border-radius: 0; }
-.md-code-head { padding: 0.45rem 1.1rem; border-bottom: 1px solid rgba(139, 147, 196, 0.2); }
-.md-code-lang { font: 0.72rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: #8b93c4; }
-table { border-collapse: collapse; margin: 1.4rem 0; font-size: 0.95rem; }
-th { background: rgba(124, 92, 255, 0.14); color: #ffffff; }
-th, td { padding: 0.55rem 0.9rem; border: 1px solid rgba(139, 147, 196, 0.25); text-align: left; vertical-align: top; }
+.md-code-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1.15rem;
+  border-bottom: 1px solid var(--line);
+}
+.md-code-head::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--red);
+}
+.md-code-lang { font: 0.7rem/1.5 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+/* Highlighted code: greys and white, with red for keywords. */
+.hljs-keyword, .hljs-built_in, .hljs-selector-tag, .hljs-literal { color: var(--red); }
+.hljs-string, .hljs-attr, .hljs-number { color: #ffffff; }
+.hljs-comment, .hljs-meta { color: #737373; font-style: italic; }
+.hljs-title, .hljs-type, .hljs-function { color: #ffb3ba; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 1.5rem 0; font-size: 0.94rem; border: 1px solid var(--line); border-radius: 0.8rem; overflow: hidden; }
+th { background: var(--panel); color: #ffffff; font-weight: 650; border-bottom: 2px solid var(--red); }
+th, td { padding: 0.6rem 0.95rem; text-align: left; vertical-align: top; }
+td { border-top: 1px solid var(--line); }
+th + th, td + td { border-left: 1px solid var(--line); }
 blockquote {
-  margin: 1.4rem 0;
-  padding: 0.7rem 1.1rem;
-  border-left: 3px solid #ffd60a;
-  border-radius: 0 0.6rem 0.6rem 0;
-  background: rgba(255, 214, 10, 0.06);
-  color: #b6bde2;
+  margin: 1.5rem 0;
+  padding: 0.8rem 1.2rem;
+  border-left: 3px solid var(--red);
+  border-radius: 0 0.7rem 0.7rem 0;
+  background: rgba(255, 42, 61, 0.06);
+  color: #d4d4d4;
 }
 blockquote p { margin: 0.3rem 0; }
-.image-alt { color: #8b93c4; font-style: italic; }
-/* Diagrams: white panels on the dark page, whatever theme drew them. */
-.diagram {
-  margin: 2rem 0;
-  padding: 1.3rem;
+.image-alt { color: var(--dim); font-style: italic; }
+/* Diagrams: white panels on the black page. Clicking one checks its box, which
+   lifts the panel into a full-window view; clicking again puts it back. */
+.diagram { margin: 2.2rem 0; }
+.diagram label { position: relative; display: block; cursor: zoom-in; }
+.zoom { position: absolute; opacity: 0; pointer-events: none; }
+.frame {
+  display: block;
+  padding: 1.4rem;
+  overflow-x: auto;
   background: #ffffff;
   border-radius: 1rem;
-  overflow-x: auto;
-  box-shadow: 0 24px 70px rgba(2, 4, 20, 0.55);
+  box-shadow: 0 0 0 1px var(--line), 0 30px 80px rgba(0, 0, 0, 0.6);
+  transition: box-shadow 0.15s ease;
 }
-.diagram svg { max-width: 100%; height: auto; }
+.frame svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.diagram label:hover .frame, .zoom:focus-visible ~ .frame { box-shadow: 0 0 0 2px var(--red), 0 30px 80px rgba(0, 0, 0, 0.6); }
+.hint {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #ffffff;
+  font: 600 0.66rem/1 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.diagram label:hover .hint, .zoom:focus-visible ~ .hint { opacity: 1; }
+.zoom:checked ~ .frame {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  padding: clamp(1rem, 4vw, 3rem);
+  overflow: auto;
+  border-radius: 0;
+  background: rgba(10, 10, 10, 0.94);
+  box-shadow: none;
+  cursor: zoom-out;
+}
+.zoom:checked ~ .frame svg {
+  width: 100%;
+  height: 100%;
+  max-width: none !important;
+  padding: clamp(1rem, 3vw, 2.5rem);
+  background: #ffffff;
+  border-radius: 1rem;
+  box-sizing: border-box;
+}
+.zoom:checked ~ .hint { position: fixed; z-index: 101; top: 1.2rem; right: 1.2rem; opacity: 1; background: var(--red); }
+.hint::before { content: "Expand ⤢"; }
+.zoom:checked ~ .hint::before { content: "Close ×"; }
 .colophon {
-  max-width: 50rem;
+  max-width: 48rem;
   margin: 0 auto;
-  padding: 1.2rem 1.5rem 2.6rem;
+  padding: 1.3rem 1.5rem 2.8rem;
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 2rem;
   justify-content: space-between;
-  border-top: 1px solid rgba(139, 147, 196, 0.22);
-  color: #8b93c4;
-  font-size: 0.8rem;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font: 0.74rem/1.6 var(--mono);
+  letter-spacing: 0.04em;
 }
-/* The same document on paper. */
+.colophon span:first-child { color: var(--text); }
+/* The same document on paper: black on white, red kept for accents. */
 @media print {
-  body { background: #ffffff; color: #16233f; }
-  body::before { display: none; }
-  h1 { background: none; color: #0c1530; -webkit-text-fill-color: #0c1530; }
-  h1, h2, h3, h4, strong, th { color: #0c1530; }
-  pre, .md-code { background: #f4f5fa; }
-  code { background: #eceef6; color: #16233f; }
-  .diagram { box-shadow: none; border: 1px solid #d8dbe8; }
-  .colophon { border-top-color: #d8dbe8; }
+  :root { --line: #d4d4d4; --panel: #f5f5f5; --dim: #525252; --text: #0a0a0a; }
+  body { background: #ffffff; color: #0a0a0a; }
+  body::before, .hint { display: none; }
+  h1, h2, h3, h4, strong, th { color: #0a0a0a; }
+  code { background: #f5f5f5; color: var(--red-deep); }
+  .hljs-string, .hljs-attr, .hljs-number { color: #0a0a0a; }
+  .mast .kind { background: none; }
+  .frame { box-shadow: none; border: 1px solid var(--line); }
 }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 `;

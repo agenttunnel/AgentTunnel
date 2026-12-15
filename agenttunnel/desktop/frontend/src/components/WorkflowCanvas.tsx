@@ -7,12 +7,15 @@ import {
   connect,
   connectionError,
   contextNode,
+  DEFAULT_MAX_LOOPS,
+  edgeKind,
   DRAG_TYPE,
   edgePath,
   fitView,
   newNode,
   parseDragged,
   statusTint,
+  type EdgeKind,
   type NodeKind,
   type NodeRun,
   type WfEdge,
@@ -29,6 +32,7 @@ export const PALETTE: NodeKind[] = [
   "review",
   "compare",
   "human",
+  "autopilot",
   "context",
   "output",
 ];
@@ -37,7 +41,7 @@ type View = { x: number; y: number; k: number };
 type Drag =
   | { type: "pan"; sx: number; sy: number; vx: number; vy: number }
   | { type: "node"; id: string; sx: number; sy: number; nx: number; ny: number; moved: boolean }
-  | { type: "wire"; from: string; revise: boolean; x: number; y: number };
+  | { type: "wire"; from: string; kind: EdgeKind; x: number; y: number };
 
 const ZOOM_MAX = 2.5;
 
@@ -142,7 +146,8 @@ export function WorkflowCanvas({
     e.stopPropagation();
     if (readOnly) return;
     const p = toWorld(e.clientX, e.clientY);
-    setDrag({ type: "wire", from: n.id, revise: e.shiftKey, x: p.x, y: p.y });
+    const kind: EdgeKind = e.shiftKey ? "revise" : e.altKey ? "loop" : "arrow";
+    setDrag({ type: "wire", from: n.id, kind, x: p.x, y: p.y });
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
 
@@ -172,9 +177,9 @@ export function WorkflowCanvas({
       const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-node-id]");
       const to = hit?.getAttribute("data-node-id");
       if (to) {
-        const why = connectionError(workflow, drag.from, to, drag.revise);
+        const why = connectionError(workflow, drag.from, to, drag.kind);
         if (why) onError?.(why);
-        else onChange(connect(workflow, drag.from, to, drag.revise));
+        else onChange(connect(workflow, drag.from, to, drag.kind));
       }
     }
     setDrag(null);
@@ -240,7 +245,7 @@ export function WorkflowCanvas({
         <div className="wf-palette" role="toolbar" aria-label="Add a node">
           {PALETTE.map((k) => (
             <button key={k} className={`wf-pal wf-kind-${k}`} onClick={() => addNode(k)}>
-              {k}
+              {k === "autopilot" ? "autopilot decision" : k}
             </button>
           ))}
         </div>
@@ -268,7 +273,7 @@ export function WorkflowCanvas({
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
           {workflow.edges.map((e, i) => (
             <EdgeView
-              key={`${e.from}-${e.to}-${e.revise ? "r" : "o"}-${i}`}
+              key={`${e.from}-${e.to}-${edgeKind(e)}-${i}`}
               index={i}
               edge={e}
               from={byId.get(e.from)}
@@ -280,7 +285,7 @@ export function WorkflowCanvas({
           ))}
           {wire && wireFrom && (
             <path
-              className={`wf-edge wf-wire${wire.revise ? " revise" : ""}`}
+              className={`wf-edge wf-wire${wire.kind === "arrow" ? "" : ` ${wire.kind}`}`}
               d={edgePath(pos(wireFrom), { x: wire.x - NODE_W / 2, y: wire.y - NODE_H / 2 })}
             />
           )}
@@ -305,7 +310,7 @@ export function WorkflowCanvas({
       </svg>
       {!readOnly && (
         <p className="wf-hint">
-          Drag a node's right dot to an arrow; hold Shift for a revise arrow. Drop a card from the left to add it as context. Delete removes the selection.
+          Drag a node's right dot to an arrow; hold Shift for a revise arrow, Alt for a loop back to an earlier stage. Drop a card from the left to add it as context. Delete removes the selection.
         </p>
       )}
     </div>
@@ -338,9 +343,13 @@ const EdgeView = memo(function EdgeView({
   const head = arrowHead(b);
   const mx = (a.x + NODE_W + b.x) / 2;
   const my = (a.y + b.y) / 2 + NODE_H / 2;
+  const kind = edgeKind(edge);
+  const cls = kind === "arrow" ? "" : ` ${kind}`;
+  const label =
+    kind === "loop" ? `loop ≤${edge.maxLoops || DEFAULT_MAX_LOOPS}${edge.when ? ` · ${edge.when}` : ""}` : edge.when;
   return (
-    <g className={`wf-edge-g${edge.revise ? " revise" : ""}${selected ? " sel" : ""}`}>
-      <path className={`wf-edge${edge.revise ? " revise" : ""}`} d={d} />
+    <g className={`wf-edge-g${cls}${selected ? " sel" : ""}`}>
+      <path className={`wf-edge${cls}`} d={d} />
       <path
         className="wf-edge-hit"
         d={d}
@@ -350,10 +359,10 @@ const EdgeView = memo(function EdgeView({
         }}
       />
       <polygon className="wf-head" points={head} />
-      {edge.when && (
+      {label && (
         <text className="wf-edge-when" x={mx} y={my - 6} textAnchor="middle">
-          <title>{edge.when}</title>
-          {edge.when.length > 28 ? `${edge.when.slice(0, 27)}…` : edge.when}
+          <title>{label}</title>
+          {label.length > 28 ? `${label.slice(0, 27)}…` : label}
         </text>
       )}
     </g>
@@ -393,7 +402,8 @@ const NodeView = memo(function NodeView({
       <rect width={NODE_W} height={NODE_H} rx={8} style={tint ? { stroke: tint } : undefined} />
       <text className="wf-kind" x={10} y={18}>
         {node.kind}
-        {node.kind === "review" && status?.loops ? ` · loop ${status.loops}` : ""}
+        {status?.loops ? ` · loop ${status.loops}` : ""}
+        {node.kind === "autopilot" && status?.verdict ? ` · ${status.verdict}` : ""}
       </text>
       <text className="wf-label" x={10} y={38}>
         {(node.label || node.key).slice(0, 22)}

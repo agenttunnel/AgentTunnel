@@ -26,6 +26,9 @@ const (
 	KindReview    Kind = "review"
 	KindCompare   Kind = "compare"
 	KindHuman     Kind = "human"
+	// KindAutopilot is an AutoPilot Decision: the decision model reads what
+	// came before and decides, by the user's rule, whether the run continues.
+	KindAutopilot Kind = "autopilot"
 	KindContext   Kind = "context"
 	KindOutput    Kind = "output"
 )
@@ -79,7 +82,8 @@ type Node struct {
 	MaxLoops int `json:"maxLoops,omitempty"`
 	// Mode is a compare's pick or merge; a blank mode picks.
 	Mode Mode `json:"mode,omitempty"`
-	// Criteria is what a compare judges its candidates by, in the user's words.
+	// Criteria is what a compare judges its candidates by, or the rule an
+	// autopilot decision decides by, in the user's words.
 	Criteria string `json:"criteria,omitempty"`
 	// Source is what a context node brings into the stages it points at.
 	Source *Source `json:"source,omitempty"`
@@ -87,6 +91,37 @@ type Node struct {
 	Format string `json:"format,omitempty"`
 	// Instructions are the node's own guidance, added to its turn.
 	Instructions string `json:"instructions,omitempty"`
+	// Options are what an autopilot decision chooses between; none means
+	// continue or stop.
+	Options []Option `json:"options,omitempty"`
+}
+
+// Option is one answer an autopilot decision may give. Arrows out of the node
+// branch on it with key.verdict == "name"; an arrow without a condition is
+// taken unless the answer is stop.
+type Option struct {
+	Name    string `json:"name"`
+	Meaning string `json:"meaning,omitempty"`
+}
+
+// Autopilot decision answers every decision without options of its own has.
+const (
+	OptionContinue = "continue"
+	OptionStop     = "stop"
+)
+
+// maxOptions is the most answers one decision takes (the decision server's limit).
+const maxOptions = 26
+
+// DecisionOptions are the answers an autopilot node chooses between.
+func (n Node) DecisionOptions() []Option {
+	if len(n.Options) > 0 {
+		return n.Options
+	}
+	return []Option{
+		{Name: OptionContinue, Meaning: "the work so far meets the rule: go on to the next steps"},
+		{Name: OptionStop, Meaning: "the work so far does not meet the rule: end the run here"},
+	}
 }
 
 // Source names material a context node brings in.
@@ -99,24 +134,53 @@ type Source struct {
 }
 
 // Edge joins two nodes. A revise edge points a review or human gate back at an
-// upstream stage; every other edge is ordinary and must form a DAG.
+// upstream stage. A loop edge points a stage, compare or autopilot decision back
+// at an earlier stage or compare, and runs it again while When holds, at most
+// MaxLoops times before a human decides. Every other edge is ordinary and must
+// form a DAG.
 type Edge struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Revise bool   `json:"revise,omitempty"`
-	// When is an optional condition: the arrow carries work only while it holds.
+	Loop   bool   `json:"loop,omitempty"`
+	// MaxLoops caps a loop's passes; 0 means the default of 3.
+	MaxLoops int `json:"maxLoops,omitempty"`
+	// When is an optional condition: an ordinary arrow carries work only while
+	// it holds, and a loop is taken while it holds. An unconditioned loop out of
+	// an autopilot decision is taken unless the answer is stop.
 	When string `json:"when,omitempty"`
+}
+
+// loopSource reports whether a node of kind k may start a loop edge.
+func (k Kind) loopSource() bool {
+	switch k {
+	case KindDesign, KindPlan, KindImplement, KindCompare, KindAutopilot:
+		return true
+	}
+	return false
+}
+
+// loopCap is the most passes a loop edge takes before a human decides.
+func (e Edge) loopCap() int {
+	if e.MaxLoops == 0 {
+		return defaultMaxLoops
+	}
+	return e.MaxLoops
 }
 
 // executable reports whether a kind runs in the graph: it has a turn, a gate or
 // a join. Context and output nodes only shape the turns around them.
 func (k Kind) executable() bool {
 	switch k {
-	case KindPrompt, KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman:
+	case KindPrompt, KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot:
 		return true
 	}
 	return false
 }
+
+// gate reports whether a kind passes work through without a thread of its own:
+// a human gate or an autopilot decision.
+func (k Kind) gate() bool { return k == KindHuman || k == KindAutopilot }
 
 // stage reports whether a kind is a stage thread: design, plan, implement or
 // review. Compare is listed separately because it has its own rules.
@@ -166,7 +230,7 @@ func Validate(w Workflow) error {
 		switch n.Kind {
 		case KindPrompt:
 			prompts++
-		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindContext, KindOutput:
+		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot, KindContext, KindOutput:
 		default:
 			return fmt.Errorf("node %q has unknown kind %q", n.ID, n.Kind)
 		}
@@ -185,6 +249,24 @@ func Validate(w Workflow) error {
 		}
 		if e.From == e.To {
 			return fmt.Errorf("node %q cannot point at itself", e.From)
+		}
+		if e.MaxLoops < 0 {
+			return fmt.Errorf("edge %s -> %s has a negative loop cap", e.From, e.To)
+		}
+		if e.MaxLoops != 0 && !e.Loop {
+			return fmt.Errorf("edge %s -> %s is not a loop; only a loop edge takes a loop cap", e.From, e.To)
+		}
+		if e.Loop {
+			if e.Revise {
+				return fmt.Errorf("edge %s -> %s cannot both loop and revise", e.From, e.To)
+			}
+			if !src.Kind.loopSource() {
+				return fmt.Errorf("a loop starts at a design, plan, implement, compare or autopilot decision, not %s", src.Kind)
+			}
+			if !dst.Kind.revisable() {
+				return fmt.Errorf("a loop edge must point at a stage or compare, not %s", dst.Kind)
+			}
+			continue
 		}
 		if e.Revise {
 			if src.Kind != KindReview && src.Kind != KindHuman {
@@ -209,12 +291,18 @@ func Validate(w Workflow) error {
 		}
 	}
 
-	revisePer := map[string]int{}
+	revisePer, loopPer := map[string]int{}, map[string]int{}
 	for _, e := range w.Edges {
 		if e.Revise {
 			revisePer[e.From]++
 			if revisePer[e.From] > 1 {
 				return fmt.Errorf("node %q has more than one revise edge", e.From)
+			}
+		}
+		if e.Loop {
+			loopPer[e.From]++
+			if loopPer[e.From] > 1 {
+				return fmt.Errorf("node %q has more than one loop edge", e.From)
 			}
 		}
 	}
@@ -242,11 +330,15 @@ func Validate(w Workflow) error {
 		}
 	}
 	for _, e := range w.Edges {
-		if !e.Revise {
+		if !e.Revise && !e.Loop {
 			continue
 		}
 		if !slices.Contains(ancestors(e.From, ordinary), e.To) {
-			return fmt.Errorf("the revise target of %q must come before it", e.From)
+			what := "revise"
+			if e.Loop {
+				what = "loop"
+			}
+			return fmt.Errorf("the %s target of %q must come before it", what, e.From)
 		}
 	}
 	if err := validateTemplates(w, byID, ordinary); err != nil {
@@ -255,8 +347,8 @@ func Validate(w Workflow) error {
 	return validateConditions(w, byID, ordinary)
 }
 
-// validateTemplates checks the {{ref}}s in a prompt and in each node's
-// instructions. A ref reads the task, a declared input, or the key of the node
+// validateTemplates checks the {{ref}}s in a prompt, an autopilot rule and each
+// node's instructions. A ref reads the task, a declared input, or the key of the node
 // itself or one before it: anything else would render blank at run time.
 func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error {
 	inputs := map[string]bool{}
@@ -265,8 +357,11 @@ func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error
 	}
 	for _, n := range w.Nodes {
 		text := n.Instructions
-		if n.Kind == KindPrompt {
+		switch n.Kind {
+		case KindPrompt:
 			text = n.Prompt
+		case KindAutopilot:
+			text = n.Criteria
 		}
 		if text == "" {
 			continue
@@ -295,7 +390,7 @@ func validateTemplates(w Workflow, byID map[string]*Node, ordinary []Edge) error
 }
 
 // validateConditions checks every edge condition: it parses, it sits on an
-// ordinary arrow out of a stage, compare or human gate, and it reads only the
+// ordinary or loop arrow out of a stage, compare or gate, and it reads only the
 // task, declared inputs, and the keys of the source node and its ancestors.
 func validateConditions(w Workflow, byID map[string]*Node, ordinary []Edge) error {
 	inputs := map[string]bool{}
@@ -311,9 +406,9 @@ func validateConditions(w Workflow, byID map[string]*Node, ordinary []Edge) erro
 			return fmt.Errorf("%s: a revise edge takes no condition", where)
 		}
 		switch k := byID[e.From].Kind; k {
-		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman:
+		case KindDesign, KindPlan, KindImplement, KindReview, KindCompare, KindHuman, KindAutopilot:
 		default:
-			return fmt.Errorf("%s: only an arrow out of a stage, compare or human gate can have one, not %s", where, k)
+			return fmt.Errorf("%s: only an arrow out of a stage, compare or gate can have one, not %s", where, k)
 		}
 		expr, err := ParseExpr(e.When)
 		if err != nil {
@@ -350,6 +445,24 @@ func validateNode(n *Node) error {
 	if n.Kind == KindCompare && n.Mode != "" && n.Mode != ModePick && n.Mode != ModeMerge {
 		return fmt.Errorf("compare %q has unknown mode %q", n.Label, n.Mode)
 	}
+	if n.Kind == KindAutopilot {
+		if strings.TrimSpace(n.Criteria) == "" {
+			return fmt.Errorf("autopilot decision %q needs a rule to decide by", n.Label)
+		}
+		if len(n.Options) == 1 || len(n.Options) > maxOptions {
+			return fmt.Errorf("autopilot decision %q needs between 2 and %d options", n.Label, maxOptions)
+		}
+		seen := map[string]bool{}
+		for _, o := range n.Options {
+			if !keyRe.MatchString(o.Name) {
+				return fmt.Errorf("autopilot decision %q: option %q needs lowercase letters, digits and dashes", n.Label, o.Name)
+			}
+			if seen[o.Name] {
+				return fmt.Errorf("autopilot decision %q has option %q twice", n.Label, o.Name)
+			}
+			seen[o.Name] = true
+		}
+	}
 	if n.Kind == KindOutput && n.Format != "" && n.Format != "markdown" && n.Format != "html" {
 		return fmt.Errorf("output %q has unknown format %q", n.Label, n.Format)
 	}
@@ -365,7 +478,7 @@ func validateNode(n *Node) error {
 }
 
 // ordinaryEdges are the edges that order executable nodes: both ends run, and
-// the edge is not a revise. Context and output arrows are excluded.
+// the edge is not a revise or loop. Context and output arrows are excluded.
 func ordinaryEdges(w Workflow) []Edge {
 	kind := make(map[string]Kind, len(w.Nodes))
 	for _, n := range w.Nodes {
@@ -373,7 +486,7 @@ func ordinaryEdges(w Workflow) []Edge {
 	}
 	var out []Edge
 	for _, e := range w.Edges {
-		if !e.Revise && kind[e.From].executable() && kind[e.To].executable() {
+		if !e.Revise && !e.Loop && kind[e.From].executable() && kind[e.To].executable() {
 			out = append(out, e)
 		}
 	}
@@ -441,7 +554,7 @@ func topoOrder(w Workflow, edges []Edge) ([]string, error) {
 			progressed = true
 		}
 		if !progressed {
-			return nil, errors.New("the arrows form a loop that no revise edge closes")
+			return nil, errors.New("the arrows form a cycle; draw it as a loop or revise edge")
 		}
 	}
 	return order, nil

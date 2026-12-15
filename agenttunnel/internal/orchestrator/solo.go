@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
@@ -24,6 +25,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// requestCuration — but the wait mirrors RunTurn's so every turn shape
 	// keeps the same "no event lands after the turn reports done" invariant.
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
@@ -132,7 +134,11 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		if err != nil {
 			return err
 		}
-		instructions := soloInstructions(handoff, subthreadsOffered(state), stackedBase(state))
+		offerSubthreads, split := o.runner.subthreadChoice(threadID, state)
+		instructions := soloInstructions(handoff, offerSubthreads, stackedBase(state))
+		if split {
+			instructions += "\n\n" + subthreadSplit
+		}
 		var fluid string
 		if o.runner.fluidUI() {
 			fluid = "\n\n## Fluid UI\n" + fluidUIHelp
@@ -149,8 +155,9 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		var text string
 		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, retry string) error {
 			// A run moved to another harness takes the turns with it, this
-			// turn's cut-off work included.
-			if retry != "" && !state.Interview && (session == nil || session.Harness != rt.Harness) {
+			// turn's cut-off work included — unless Autopilot compacted, in
+			// which case every attempt runs from the digest.
+			if retry != "" && !state.Interview && !o.runner.compacted(threadID) && (session == nil || session.Harness != rt.Harness) {
 				now, err := o.runner.engine.State(ctx, threadID)
 				if err != nil {
 					return err
@@ -243,7 +250,6 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
-	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	if strings.TrimSpace(finalText) != "" {
 		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
 			ID:       o.runner.nextID(),
@@ -256,6 +262,8 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	}
 
 	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
+	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	retitle(finalText)
 	return nil
 }

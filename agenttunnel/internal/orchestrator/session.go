@@ -62,7 +62,11 @@ func newSessionID() string {
 }
 
 // priorSession is the harness session an agent's recorded runs left, if any.
+// A turn Autopilot compacted resumes none of it.
 func (r *Runner) priorSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID) *contracts.AgentSession {
+	if r.compacted(threadID) {
+		return nil
+	}
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil || st == nil {
 		return nil

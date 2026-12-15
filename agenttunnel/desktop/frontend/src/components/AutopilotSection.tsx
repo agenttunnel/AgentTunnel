@@ -1,10 +1,12 @@
 // The experimental Autopilot's settings: the mode, the user's rules, the models
-// it may pick from, and the decision server it asks. The section keeps its own
-// draft, so typing a rule re-renders nothing else.
+// it may pick from, and the decision server it asks. Rendered as an item of the
+// Experimental section in Settings; the block keeps its own draft, so typing a
+// rule re-renders nothing else.
 
 import { useState } from "react";
 import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
+import { DecisionServer } from "./DecisionServer";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
 const MODES: DropdownOption[] = [
@@ -17,13 +19,6 @@ const RULES_EXAMPLE = `- Typos, renames and questions go to haiku
 - Use opus for architecture, migrations and bugs that are hard to reproduce
 - Plan first when the request is vague
 - When rate limited, switch to another harness before waiting`;
-
-const SERVE_LABEL: Record<AutopilotServeStatus["state"], string> = {
-  stopped: "Stopped",
-  starting: "Starting (downloads the model on first start)…",
-  running: "Running",
-  failed: "Failed",
-};
 
 export function AutopilotSection({
   rpc,
@@ -63,34 +58,27 @@ export function AutopilotSection({
   };
 
   return (
-    <section className="set-section">
-      <h4>
+    <div className="exp-item">
+      <strong className="exp-name">
         Autopilot<span className="badge experimental">Experimental</span>
-      </h4>
+      </strong>
       <p className="hint">
         A decision model picks solo, team or plan-first and the model for each request and task,
-        and decides whether to resume, switch model or stop when a run fails or is rate limited.
+        decides whether a new request is split into subthreads or handed to one of your saved
+        workflows, and whether to resume, switch model or stop when a run fails or is rate limited.
         Each decision shows in the thread. A model you change on a thread afterwards is kept.
         The decision server receives your request text and a failed run's error output.
       </p>
-      <label className="field">
-        <input
-          type="checkbox"
-          checked={draft.serve}
-          onChange={(e) => {
-            const next = { ...draft, serve: e.target.checked };
-            setDraft(next);
-            void save(next);
-          }}
-        />
-        <span>Serve the decision model here (llama.cpp, d1 2B, Q4_K_M)</span>
-      </label>
-      {draft.serve && serving && (
-        <p className={serving.state === "failed" ? "hint warn" : "hint"}>
-          Decision model: {SERVE_LABEL[serving.state]}
-          {serving.error ? ` — ${serving.error}` : ""}
-        </p>
-      )}
+      <DecisionServer
+        rpc={rpc}
+        draft={draft}
+        serving={serving}
+        apply={async (serve, runtime) => {
+          const next = { ...draft, serve, runtime };
+          setDraft(next);
+          await save(next);
+        }}
+      />
       <Dropdown
         value={draft.mode}
         options={MODES}
@@ -179,6 +167,6 @@ export function AutopilotSection({
         </>
       )}
       {error && <p className="hint warn">{error}</p>}
-    </section>
+    </div>
   );
 }

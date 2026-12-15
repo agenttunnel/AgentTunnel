@@ -35,7 +35,6 @@ import type { HarnessInfo, SettingsView } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
 import { chatTitle, newMasterThread, sendMaster, type MasterMessage } from "../lib/master";
 import { LaunchPanel } from "./LaunchPanel";
-import { type DropdownOption } from "./Dropdown";
 import { SlashMenu } from "./SlashMenu";
 import { fmtAge } from "../components/ThreadClock";
 import type { AgentQuestion } from "../lib/questions";
@@ -192,30 +191,6 @@ export default function Overlay() {
   }, []);
 
   const enabledHarnesses = harnessInfo.enabled ?? harnessInfo.all;
-
-  /** The harnesses a mode may pin: enabled ones, plus the current value so a
-   * disabled harness stays visible instead of silently jumping. */
-  const harnessOptionsFor = useCallback(
-    (current: string): DropdownOption[] =>
-      harnessInfo.all
-        .filter((h) => enabledHarnesses.includes(h) || h === current)
-        .map((h) => ({ value: h, label: enabledHarnesses.includes(h) ? h : `${h} (disabled)` })),
-    [harnessInfo, enabledHarnesses],
-  );
-
-  const modelOptions = useCallback(
-    (harness: string, current: string): DropdownOption[] => {
-      const opts: DropdownOption[] = [{ value: "", label: "model (default)", group: "Default" }];
-      const list = harnessInfo.models?.[harness] ?? [];
-      const merged = current && !list.includes(current) ? [current, ...list] : list;
-      for (const m of merged) {
-        const slash = m.indexOf("/");
-        opts.push({ value: m, label: m, group: slash > 0 ? m.slice(0, slash) : "Other" });
-      }
-      return opts;
-    },
-    [harnessInfo],
-  );
 
   // Connect once; refetch on pushes only while the launcher is on screen.
   useEffect(() => {
@@ -893,8 +868,7 @@ export default function Overlay() {
           busy={busy}
           refreshModels={refreshModels}
           addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
+          harnessInfo={harnessInfo}
         />
       ) : masterOpen ? (
         <section className="ql-thread" onKeyDown={onThreadKey}>

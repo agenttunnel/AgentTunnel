@@ -454,7 +454,7 @@ func (s *FileStore) DropEmptyThreads() ([]contracts.ThreadID, error) {
 				if p.Draft {
 					empty = false
 				}
-			case contracts.PeerMailboxSet:
+			case contracts.PeerMailboxSet, contracts.AutopilotSet:
 			case contracts.ThreadScheduled:
 				// A scheduled thread has not run yet: creation plus the
 				// schedule can be its whole log, and the scheduler still

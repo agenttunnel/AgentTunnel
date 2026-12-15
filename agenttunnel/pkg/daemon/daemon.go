@@ -176,11 +176,12 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
-	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits())
+	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCodexLimits(), providers.NewCommandCodeLimits())
 
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Limits:    limits,
 		Catalog:   catalog,
+		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,

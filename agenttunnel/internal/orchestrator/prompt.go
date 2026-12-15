@@ -65,6 +65,10 @@ const subthreadRule = "Decompose the request into parts that could each ship as 
 	"Keep work in this thread when it must land in the same pull request, or needs another part's results, files or ordering: a subthread's summary comes back as a message, and you cannot --depends-on it. " +
 	"A subthread in this project gets its own worktree, on a branch cut from this thread's branch as committed when it starts, and its pull request targets this thread's branch: commit what it builds on first. "
 
+// subthreadSplit follows the subthread section when Autopilot decided the
+// request should be split.
+const subthreadSplit = "Autopilot decided this request should be split into subthreads. Before starting work, start each part that can ship as its own pull or merge request as a subthread. If on inspection there is only one such part, keep it in this thread."
+
 // prBaseHelp tells a subthread where its pull or merge request lands: on its
 // parent's branch, which its own branch was cut from.
 func prBaseHelp(base string) string {
@@ -266,6 +270,9 @@ type OrchestratorPrompt struct {
 	PeerMailbox   bool
 	// Subthreads offers the subthread tool: the thread may start one.
 	Subthreads bool
+	// SplitDecided says Autopilot decided this request should be split into
+	// subthreads. Meaningful only with Subthreads.
+	SplitDecided bool
 	// Projects lists the environment's projects a subthread may run in, one
 	// "- id: name (path)" line each. Empty renders no list.
 	Projects string
@@ -428,6 +435,9 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\" [--project <project id>]\n")
+		if in.SplitDecided {
+			b.WriteString("\n" + subthreadSplit + "\n")
+		}
 		if strings.TrimSpace(in.Projects) != "" {
 			b.WriteString("\nWork that belongs to another project of this environment runs there with --project: the subthread gets its own worktree in that project. The projects:\n")
 			b.WriteString(in.Projects)
