@@ -526,17 +526,8 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// A thread that still carries its placeholder name is titled right away,
 	// from the first prompt alone, off the turn so it cannot delay the reply.
-	// The cycle's summary refines it once the turn lands. titleDone orders the
-	// two generations so the summary-informed title is the one that stays.
-	var titleDone chan struct{}
-	if isDefaultTitle(state.Title) {
-		titleDone = make(chan struct{})
-		done := titleDone
-		go func() {
-			defer close(done)
-			o.runner.generateTitle(context.Background(), threadID, role, userMessage, "")
-		}()
-	}
+	// The cycle's summary refines it once the turn lands.
+	retitle := o.startTitle(threadID, state.Title, userMessage)
 
 	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{}}
 	seed := make([]contracts.DispatchTask, 0, len(t.leads))
@@ -553,30 +544,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			Harness: harness,
 		})
 	}
-	if err := o.runner.Dispatch(ctx, threadID, seed); err != nil {
+	if err := o.seedAnchors(ctx, threadID, seed); err != nil {
 		return err
 	}
-	for _, id := range t.leads {
-		o.runner.setStatus(ctx, threadID, id, contracts.AgentRunning, "")
-	}
-
-	// Whatever goes wrong mid-turn — failure, engine errors, or a stop landing
-	// between passes — every lead owes the thread a terminal status.
-	// setStatus detaches from the turn context so a cancelled turn can still
-	// record it.
-	defer func() {
-		if err == nil {
-			return
-		}
-		finishCtx := context.WithoutCancel(ctx)
-		for _, id := range t.leads {
-			if ctx.Err() != nil {
-				o.runner.setStatus(finishCtx, threadID, id, contracts.AgentCancelled, "turn stopped")
-			} else {
-				o.runner.setStatus(finishCtx, threadID, id, contracts.AgentFailed, err.Error())
-			}
-		}
-	}()
+	// Whatever goes wrong mid-turn, every lead owes the thread a terminal status.
+	defer func() { o.failAnchors(ctx, threadID, err, t.leads...) }()
 
 	// Pending spawn requests never outlive their turn, whatever the exit path.
 	defer o.runner.spawns.clear(threadID)
@@ -607,40 +579,10 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			recovered = true
 		}
 		// Steering is drained once per round so every lead weighs it, not just
-		// the first one to speak. Draining is the moment the pass takes it:
-		// record that in the transcript so the client can retire its pending
-		// style. Images steering carries join the turn's on the pass that
-		// weighs them.
-		entries := o.runner.DrainSteering(threadID)
-		steering := make([]string, len(entries))
-		consumed := make([]string, 0, len(entries))
-		var steerImages []providers.ImageInput
-		for i, entry := range entries {
-			steering[i] = entry.Text
-			steerImages = append(steerImages, entry.Images...)
-			if entry.MessageID != "" {
-				consumed = append(consumed, entry.MessageID)
-			}
-		}
-		if len(steering) > 0 {
-			if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-				ID:       o.runner.nextID(),
-				Type:     contracts.CmdSteeringInjected,
-				ThreadID: threadID,
-				Injected: &contracts.SteeringInjected{Count: len(steering)},
-			}); err != nil {
-				return err
-			}
-		}
-		if len(consumed) > 0 {
-			if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-				ID:              o.runner.nextID(),
-				Type:            contracts.CmdSteeringConsume,
-				ThreadID:        threadID,
-				SteeringConsume: &contracts.SteeringConsumed{MessageIDs: consumed},
-			}); err != nil {
-				return err
-			}
+		// the first one to speak.
+		steering, steerImages, err := o.drainSteering(ctx, threadID)
+		if err != nil {
+			return err
 		}
 		passes, err := o.runLeadRound(ctx, t, pass, steering, steerImages)
 		if err != nil {
@@ -750,31 +692,13 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	if o.runner.fluidUI() && strings.TrimSpace(finalText) != "" && !hasFluidBlock(finalText) {
 		finalText = o.addFluidBlock(ctx, t, finalText)
 	}
-	if strings.TrimSpace(finalText) != "" {
-		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-			ID:       o.runner.nextID(),
-			Type:     contracts.CmdMessageAppend,
-			ThreadID: threadID,
-			Message:  &contracts.MessageSent{MessageID: o.runner.nextID(), Author: "orchestrator", Text: finalText},
-		}); err != nil {
-			return err
-		}
+	if err := o.finishTurn(ctx, threadID, "orchestrator", userMessage, finalText, turnStart); err != nil {
+		return err
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
-	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	}
-
-	// The first cycle names the thread twice: once from the prompt at the start
-	// of the turn, and now again from the prompt plus what the team actually
-	// did. The second pass waits for the first and overwrites it.
-	if titleDone != nil {
-		go func() {
-			<-titleDone
-			o.runner.generateTitle(context.Background(), threadID, role, userMessage, finalText)
-		}()
-	}
+	retitle(finalText)
 	return nil
 }
 
