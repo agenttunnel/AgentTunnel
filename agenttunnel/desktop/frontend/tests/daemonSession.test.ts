@@ -221,3 +221,27 @@ test("pushes reach the view's handlers and stop after close", async () => {
   push();
   expect(h.seen.length).toBe(5);
 });
+
+test("a discovery that rejects after close never constructs, connects or reports", async () => {
+  const h = harness();
+  h.session.close();
+  h.found.reject(new Error("/conn replied 502"));
+  await settle();
+  expect(h.built).toEqual([]);
+  expect(h.connected).toEqual([]);
+  expect(h.errors).toEqual([]);
+  expect(h.session.rpc()).toBeNull();
+});
+
+test("close while connecting closes the client and drops every listener", async () => {
+  const h = harness({ retryOnWake: true });
+  h.found.resolve(CONN);
+  await settle();
+  const rpc = h.built[0];
+  h.session.close();
+  expect(rpc.closed).toBe(true);
+  expect(rpc.wakeOff).toBe(true);
+  for (const set of [rpc.status, rpc.reconnect, rpc.notification, rpc.appOpen, rpc.launcher]) {
+    expect(set.size).toBe(0);
+  }
+});
