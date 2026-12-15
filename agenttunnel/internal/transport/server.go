@@ -723,7 +723,7 @@ func (s *Server) threadList(ctx context.Context) ([]toolThread, error) {
 	rows := make([]toolThread, 0, len(summaries))
 	for _, t := range summaries {
 		row := toolThread{ID: t.ID, Title: t.Title, Status: "idle", ProjectID: t.ProjectID, ParentThreadID: t.ParentThreadID}
-		if t.RunningAgents > 0 || s.disp.threadRunning(t.ID) {
+		if t.RunningAgents > 0 || s.disp.turnRunning(t.ID) {
 			row.Status = "running"
 		}
 		if t.Worktree != nil {

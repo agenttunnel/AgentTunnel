@@ -24,12 +24,9 @@ func (d *Dispatcher) forgeClient() scm.Client {
 
 // reviewThread loads a thread that is in review mode, or says why it is not.
 func (d *Dispatcher) reviewThread(ctx context.Context, id contracts.ThreadID) (*domain.ThreadState, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, id)
 	}
 	if !st.Interview {
 		return nil, fmt.Errorf("%w: thread %q is not in review mode", domain.ErrInvalidCommand, id)
