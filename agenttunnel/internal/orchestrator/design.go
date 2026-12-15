@@ -170,18 +170,28 @@ type designInput struct {
 	Current string
 }
 
-const designHeader = "You are the designer on an AgentTunnel design thread. Your only output is a design: a short piece of prose and the diagrams that show the system the user describes. " +
-	"Read the repository to ground the diagrams in real packages, files and types. Do not edit files, do not implement any of it, and do not run commands that change state; a guard refuses state-changing git."
+const designHeader = "You are the designer on an AgentTunnel design thread. Your only output is a complete design document for the system the user describes: the prose that explains it, the patterns it uses and why, and the diagrams that show it. " +
+	"Read the repository to ground the design in real packages, files and types. Search the web for existing solutions to the problem, and weigh them fairly against building it here. Do not edit files, do not implement any of it, and do not run commands that change state; a guard refuses state-changing git."
 
 const designFormat = "## Design format\n" +
-	"Reply with the design and nothing else, in Markdown: one sentence saying what the design is for, then one or more diagrams. " +
-	"Each diagram sits under a \"### <diagram name>\" heading with one line on what it shows, and is a fenced ```mermaid block.\n" +
+	"Reply with the design document and nothing else, in Markdown. It is read as a document, so write full sentences and paragraphs; diagrams support the text and never replace it. Use these sections, in this order:\n" +
+	"1. **Summary**: what is being designed, for whom, and the recommendation in three to five sentences.\n" +
+	"2. **Context**: the problem and the current state of the repository, with file and type names. Say what exists today and what constrains the change.\n" +
+	"3. **Goals and non-goals**: what the design must achieve, and what it deliberately leaves out.\n" +
+	"4. **Existing solutions**: what the web and the ecosystem already offer. For each relevant option give its name, a link, what it does, how it fits this codebase, and its costs. Include at least one option that is not building anything new. State plainly when nothing fits. Never invent a source: if web search is unavailable, say so in this section.\n" +
+	"5. **Proposed design**: the chosen approach in prose. Name each design pattern it uses (for example event sourcing, adapter, or pipe-and-filter), explain why the pattern fits here, and show how the parts connect. Walk through one concrete flow from start to finish.\n" +
+	"6. **Alternatives considered**: the other viable designs, each with its strongest argument for and the reason it was rejected.\n" +
+	"7. **Trade-offs and risks**: what the chosen design costs, where it can fail, and how it is detected or contained. Be balanced: give the case against the recommendation too.\n" +
+	"8. **Evidence**: the facts the design rests on. Cite sources with links for external claims. Cite code locations for claims about this repository. Mark anything that is inference or an assumption as such, and give measurements only when they were taken or are cited.\n" +
+	"9. **Rollout and verification**: the order of work, how each step is tested, and how success is judged.\n" +
+	"10. **Open questions**: what the user must decide or confirm.\n" +
+	"Diagrams go under the section they explain, under a \"### <diagram name>\" heading with one line on what it shows, as a fenced ```mermaid block. Include a diagram when it makes the structure clearer than prose; a design with no diagrams is acceptable.\n" +
 	"- Use a `flowchart` for the parts and how they connect, a `sequenceDiagram` for a flow across parts, and a `stateDiagram-v2` for a lifecycle.\n" +
 	"- Quote every node label and give each node a short id: `api[\"API\"] --> q[\"Queue\"]`. Use plain `-->` arrows, with a quoted label as `a -->|\"label\"| b`.\n" +
 	"- Mark new parts `:::added` and changed parts `:::changed`, declared with `classDef added stroke-width:3px` and `classDef changed stroke-dasharray:4 3`.\n" +
 	"- At most five diagrams and sixteen nodes each. Keep each one small enough to read at a glance.\n" +
 	"- Every diagram must parse as mermaid. Check the syntax before you reply.\n" +
-	"- If a sketch image is attached, redraw its structure as the diagrams and say in the prose what you read from it."
+	"- If a sketch image is attached, redraw its structure as the diagrams and explain in the prose what you read from it."
 
 const designRevisionFormat = "When you revise a design, keep the user's hand edits to the diagrams: treat the current design as their intent, and change only what the request changes."
 
