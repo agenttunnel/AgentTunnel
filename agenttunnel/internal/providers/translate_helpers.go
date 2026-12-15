@@ -64,8 +64,8 @@ func toolEvents(scope map[string]any) []Event {
 	name := firstString(scope, "tool", "name", "toolName")
 	state, _ := scope["state"].(map[string]any)
 	input, _ := state["input"].(map[string]any)
-	// As with the rest of this translator, tolerate harnesses that put the
-	// call's arguments at the frame's top level instead of under state.
+	// Not every harness nests the call: some put its arguments at the frame's
+	// top level instead of under state.
 	if len(input) == 0 {
 		input, _ = scope["args"].(map[string]any)
 	}
