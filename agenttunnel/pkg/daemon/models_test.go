@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -39,8 +40,10 @@ func TestModelsAddAppearsInHarnessList(t *testing.T) {
 	}
 }
 
-// Claude has no listing command, and nothing is hardcoded, so a refresh lists
-// no models and reports no error.
+// Claude has no listing command of its own, so a refresh lists the shared
+// catalog's anthropic models instead — and reports no error. (When the
+// catalog is unreachable the list is empty, which is the pre-catalog
+// behavior; this asserts the catalog path, not the offline one.)
 func TestModelsRefreshWithoutDiscoveryListsNothing(t *testing.T) {
 	d := newTestDaemon(t)
 	c, _ := dialWS(t, d)
@@ -51,8 +54,13 @@ func TestModelsRefreshWithoutDiscoveryListsNothing(t *testing.T) {
 		Error   string   `json:"error"`
 	}
 	json.Unmarshal(call(t, c, "1", "models.refresh", map[string]any{"harness": "claude"}), &res)
-	if len(res.Models) != 0 {
-		t.Fatalf("expected no models without discovery, got %v", res.Models)
+	if len(res.Models) == 0 {
+		t.Fatal("expected the catalog to fill claude's list, got no models")
+	}
+	for _, m := range res.Models {
+		if !strings.HasPrefix(m, "anthropic/") {
+			t.Fatalf("claude model %q is not an anthropic catalog slug", m)
+		}
 	}
 	if res.Error != "" {
 		t.Fatalf("unexpected discovery error: %s", res.Error)
