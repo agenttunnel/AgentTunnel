@@ -245,3 +245,35 @@ test("close while connecting closes the client and drops every listener", async 
     expect(set.size).toBe(0);
   }
 });
+
+test("close inside onConnection never connects and leaves no listener", async () => {
+  const h = harness({ retryOnWake: true, onConnection: () => h.session.close() });
+  h.found.resolve(CONN);
+  await settle();
+  const rpc = h.built[0];
+  expect(rpc.closed).toBe(true);
+  expect(rpc.log).toEqual([]);
+  expect(h.errors).toEqual([]);
+});
+
+test("a throw from onReady is reported as uncaught, not as a connection error", async () => {
+  const bug = new Error("view bug");
+  const reported: unknown[] = [];
+  const original = globalThis.reportError;
+  globalThis.reportError = (e) => reported.push(e);
+  try {
+    const h = harness({
+      onReady: () => {
+        throw bug;
+      },
+    });
+    h.found.resolve(CONN);
+    await settle();
+    h.built[0].opened.resolve();
+    await settle();
+    expect(reported).toEqual([bug]);
+    expect(h.errors).toEqual([]);
+  } finally {
+    globalThis.reportError = original;
+  }
+});

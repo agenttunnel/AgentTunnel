@@ -24,7 +24,8 @@ export type DaemonSessionOptions<R extends DaemonRpc> = {
   newRpc: (conn: Conn | null) => R;
   /** The client exists but is not open yet (e.g. so a Retry can reach it). */
   onConnection?: (rpc: R) => void;
-  /** The first socket is open; only called while the session is live. */
+  /** The first socket is open; only called while the session is live. A
+   * throw here is a view bug: it goes to reportError, not onError. */
   onReady?: (rpc: R, connection: Conn) => void;
   /** A failed discovery or connect attempt; the client keeps retrying. */
   onError?: (error: Error) => void;
@@ -56,6 +57,7 @@ export function openDaemonSession<R extends DaemonRpc>(o: DaemonSessionOptions<R
     const r = o.newRpc(conn);
     rpc = r;
     o.onConnection?.(r);
+    if (closed) return null;
     // Every listener is in place before the first socket opens.
     if (o.onStatus) offs.push(r.onStatus(o.onStatus));
     if (o.onReconnect) offs.push(r.onReconnect(o.onReconnect));
@@ -74,7 +76,12 @@ export function openDaemonSession<R extends DaemonRpc>(o: DaemonSessionOptions<R
     })
     .then(
       (r) => {
-        if (r && !closed) o.onReady?.(r, r.connection);
+        if (!r || closed) return;
+        try {
+          o.onReady?.(r, r.connection);
+        } catch (e) {
+          reportError(e);
+        }
       },
       fail,
     );
