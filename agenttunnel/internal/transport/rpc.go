@@ -1491,12 +1491,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// A draft's first turn may omit the text: its title and description are
 		// the prompt, so every client starts a draft the same way.
@@ -1565,12 +1562,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		if st.SoloRuntime != nil {
 			return nil, errors.New("turn solo mode off to submit review comments")
@@ -1608,12 +1602,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if command == "" {
 			return nil, errors.New("command is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		_, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// The command takes the turn slot: it cannot interleave with agent work,
 		// and the Stop button cancels it through the same context.
@@ -1651,12 +1642,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if strings.TrimSpace(p.Topic) == "" {
 			return nil, errors.New("council topic is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		_, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		if d.orch == nil {
 			return nil, errors.New("orchestrator is unavailable")
@@ -1781,12 +1769,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if strings.TrimSpace(p.Text) == "" {
 			return nil, errors.New("steering text is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// Steering steers a running turn; a master conversation has none.
 		if err := refuseMasterConversation(st, p.ThreadID); err != nil {
@@ -3212,12 +3197,9 @@ func (d *Dispatcher) isGeneral(ctx context.Context, id contracts.ThreadID) bool 
 // thread is an error, never the daemon default. engine.State returns an empty
 // state rather than failing for an id it has never seen, so Exists is the test.
 func (d *Dispatcher) threadRoot(ctx context.Context, id contracts.ThreadID) (string, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return "", err
-	}
-	if !st.Exists {
-		return "", fmt.Errorf("thread %q does not exist", id)
 	}
 	return d.stateWorkdir(st), nil
 }
@@ -3353,12 +3335,9 @@ func (d *Dispatcher) setArchived(ctx context.Context, id contracts.ThreadID, arc
 }
 
 func (d *Dispatcher) deleteThread(ctx context.Context, id contracts.ThreadID, removeWorktree bool) error {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return err
-	}
-	if !st.Exists {
-		return fmt.Errorf("thread %q does not exist: %w", id, domain.ErrThreadNotFound)
 	}
 	if d.threadBusy(id, st) {
 		return fmt.Errorf("%w: thread %q is running; stop it first", domain.ErrInvalidCommand, id)
@@ -3426,12 +3405,9 @@ func (d *Dispatcher) forkThread(ctx context.Context, p forkThreadParams) (any, e
 	if p.MessageID == "" {
 		return nil, errors.New("messageId is required")
 	}
-	src, err := d.engine.State(ctx, p.ThreadID)
+	src, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !src.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 	}
 	// A fork copies a transcript into a fresh work thread; master
 	// conversations are chat history, not a branch source.

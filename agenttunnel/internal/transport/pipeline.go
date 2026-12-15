@@ -57,12 +57,9 @@ func (d *Dispatcher) pipelineNext(ctx context.Context, id contracts.ThreadID) (c
 // checkout. When the next stage already exists it gets a new turn instead: a
 // revised plan updates the build, and a changed build earns another review pass.
 func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any, error) {
-	st, err := d.engine.State(ctx, p.ThreadID)
+	st, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, p.ThreadID)
 	}
 	next, err := d.pipelineNext(ctx, p.ThreadID)
 	if err != nil {
@@ -191,12 +188,9 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 // pipelineReturn sends text back to the stage before: a review's finding to the
 // build that made the branch, or a build's question to the plan it follows.
 func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, text string) (any, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, id)
 	}
 	if st.PipelineFrom == "" {
 		return nil, fmt.Errorf("%w: thread %q has no earlier stage", domain.ErrInvalidCommand, id)
