@@ -64,6 +64,8 @@ export type ThreadState = {
   autoMode: boolean;
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
+  /** The models Autopilot may pick for this thread; absent inherits Settings' list. */
+  autopilotModels?: AutopilotModelView[] | null;
   peerMailbox: boolean;
   /** Opted out of Autopilot; absent means it follows the environment's setting. */
   autopilotOff?: boolean;
@@ -247,7 +249,7 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
-export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotModelView = { harness: string; model?: string; note?: string; disabled?: boolean };
 export type AutopilotRuntime = "local" | "docker";
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";

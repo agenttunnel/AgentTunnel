@@ -50,6 +50,17 @@ func useAutopilot(r *Runner, mode contracts.AutopilotMode, endpoint string) {
 	}})
 }
 
+// setThreadAutopilotModels gives thread t1 its own Autopilot candidates; an
+// empty list clears the override, so the thread inherits Settings again.
+func setThreadAutopilotModels(t *testing.T, eng *domain.Engine, ctx context.Context, models []contracts.AutopilotModel) {
+	t.Helper()
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "apm", Type: contracts.CmdAutopilotModelsSet, ThreadID: "t1", AutopilotModels: &models,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func autopilotNotes(t *testing.T, eng *domain.Engine, ctx context.Context) (state *domain.ThreadState, notes []string) {
 	t.Helper()
 	state, err := eng.State(ctx, "t1")
@@ -75,6 +86,56 @@ func modelHarness(t *testing.T) (*Runner, *domain.Engine, context.Context) {
 		}
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
 	})
+}
+
+// A thread's own models replace the environment's for that thread — disabled
+// ones are off without being deleted, and clearing the list inherits the
+// environment's again.
+func TestAutopilotHonorsTheThreadsOwnModels(t *testing.T) {
+	r, eng, ctx := modelHarness(t)
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/other"}))
+
+	setThreadAutopilotModels(t, eng, ctx, []contracts.AutopilotModel{{Harness: contracts.HarnessOpenCode, Model: "other"}})
+	beginTurn(t, eng, ctx, "turn", "fix the typo")
+	if err := New(r).RunTurn(ctx, "t1", "fix the typo"); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	// "other" is the thread's own pick; with the environment's list the same
+	// answer would have fallen back to "small".
+	state, _ := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "other" {
+		t.Fatalf("solo runtime = %+v, want other", state.SoloRuntime)
+	}
+
+	// Every model switched off: no pick at all, and the runtime stands.
+	setThreadAutopilotModels(t, eng, ctx, []contracts.AutopilotModel{
+		{Harness: contracts.HarnessOpenCode, Model: "small", Disabled: true},
+		{Harness: contracts.HarnessOpenCode, Model: "other", Disabled: true},
+	})
+	beginTurn(t, eng, ctx, "turn2", "again")
+	if err := New(r).RunTurn(ctx, "t1", "again"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime.Model != "other" {
+		t.Fatalf("a disabled-only list changed the runtime: %+v", state.SoloRuntime)
+	}
+	if len(notes) != 2 || !strings.Contains(notes[1], "every model it may use is off") {
+		t.Fatalf("notes = %q", notes)
+	}
+
+	// Cleared, the environment's models are candidates again (and a fresh
+	// decision server now answers inside that list).
+	setThreadAutopilotModels(t, eng, ctx, nil)
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"model": "opencode/small"}))
+	beginTurn(t, eng, ctx, "turn3", "and again")
+	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
+		t.Fatalf("third turn: %v", err)
+	}
+	state, notes = autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime.Model != "small" {
+		t.Fatalf("solo runtime = %+v, want the environment's small back", state.SoloRuntime)
+	}
 }
 
 func TestAutopilotRoutesTheFirstTurn(t *testing.T) {

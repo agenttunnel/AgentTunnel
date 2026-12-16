@@ -30,7 +30,7 @@ func TestUsableDropsDisabledAndSpentModels(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	models := []contracts.AutopilotModel{
 		{Harness: contracts.HarnessClaude, Model: "opus"},
-		{Harness: contracts.HarnessClaude, Model: "haiku"},
+		{Harness: contracts.HarnessClaude, Model: "haiku", Disabled: true}, // switched off, not deleted
 		{Harness: contracts.HarnessCodex, Model: "gpt"},
 	}
 	window := func(id string, used float64, resets time.Time) contracts.LimitWindow {
@@ -43,16 +43,16 @@ func TestUsableDropsDisabledAndSpentModels(t *testing.T) {
 		enabled func(contracts.Harness) bool
 		want    []string
 	}{
-		"no quota reported": {nil, on, []string{"claude/opus", "claude/haiku", "codex/gpt"}},
+		"no quota reported": {nil, on, []string{"claude/opus", "codex/gpt"}},
 		"disabled harness": {nil, func(h contracts.Harness) bool { return h != contracts.HarnessCodex },
-			[]string{"claude/opus", "claude/haiku"}},
+			[]string{"claude/opus"}},
 		"spent window": {[]contracts.LimitWindow{window("five_hour", 100, later)}, on, []string{"codex/gpt"}},
 		"window already reset": {[]contracts.LimitWindow{window("five_hour", 100, earlier)}, on,
-			[]string{"claude/opus", "claude/haiku", "codex/gpt"}},
+			[]string{"claude/opus", "codex/gpt"}},
 		"opus window spares other models": {[]contracts.LimitWindow{window("weekly_opus", 100, later)}, on,
-			[]string{"claude/haiku", "codex/gpt"}},
+			[]string{"codex/gpt"}},
 		"credits carry past the plan": {[]contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 10, later)}, on,
-			[]string{"claude/opus", "claude/haiku", "codex/gpt"}},
+			[]string{"claude/opus", "codex/gpt"}},
 		"credits spent too": {[]contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 100, later)}, on,
 			[]string{"codex/gpt"}},
 	} {

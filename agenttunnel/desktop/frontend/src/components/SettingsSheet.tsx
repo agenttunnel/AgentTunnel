@@ -573,9 +573,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                 serving={settings.autopilotServe}
                 saveSettings={saveSettings}
                 onSaved={flashSaved}
-                harnessOptionsFor={harnessOptionsFor}
-                modelOptions={modelOptions}
-                refreshModels={refreshModels}
+                harnesses={harnesses}
               />
             )}
           </section>

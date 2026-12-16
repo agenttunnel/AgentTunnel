@@ -279,6 +279,12 @@ it recommends a review. That one is a rule, not the model, and it starts nothing
 Each decision is a note in the thread. *Shadow* records them and changes
 nothing; *On* applies them. A model you change on a thread afterwards is kept.
 
+The models it may pick are a multi-select in Settings → Autopilot; switching
+one off keeps it with its note. A thread can also carry its own list
+(`thread.setAutopilotModels`, the Models panel in a thread): the environment's
+setup stays as it is, and an empty list goes back to it. Mode, rules and the
+decision server are the environment's either way.
+
 The daemon runs no model itself. Point it at any server that answers
 `POST /v1/systemone`. That server receives your request text and a failed run's
 error output, so keep it local unless you trust it:
@@ -360,9 +366,9 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   steering, and follow-ups reset when the thread advances),
   `thread.runCommand`, `thread.council.start`.
 - **Thread runtime**: `thread.setAutoMode`, `thread.setAutoApprovedModels`,
-  `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-  `thread.setSolo`, `thread.setPlan`, `thread.setRoleRuntime`,
-  `thread.setStatusPeriod`.
+  `thread.setAutopilotModels`, `thread.setPeerMailbox`, `thread.setLeads`,
+  `thread.setLeadRuntime`, `thread.setSolo`, `thread.setPlan`,
+  `thread.setRoleRuntime`, `thread.setStatusPeriod`.
 - **Scheduling**: `thread.schedule`, `thread.unschedule`.
 - **Checkpoints**: `thread.checkpoints`, `thread.checkpoint.diff`,
   `thread.rewind`.

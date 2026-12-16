@@ -77,6 +77,18 @@ func askFor(cfg contracts.AutopilotConfig) autopilot.Ask {
 	return autopilot.Client{Endpoint: cfg.Endpoint, Model: cfg.DecisionModel}.Ask
 }
 
+// withThreadModels bends cfg to the thread's own Autopilot models when it set
+// any. Only what Autopilot may pick is the thread's to change; the mode, rules
+// and decision server stay with the environment.
+func (r *Runner) withThreadModels(ctx context.Context, threadID contracts.ThreadID, cfg contracts.AutopilotConfig) contracts.AutopilotConfig {
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || len(st.AutopilotModels) == 0 {
+		return cfg
+	}
+	cfg.Models = st.AutopilotModels
+	return cfg
+}
+
 // candidates are the configured models that can take work now, each carrying
 // its quota and how its earlier runs went.
 func (r *Runner) candidates(ctx context.Context, cfg contracts.AutopilotConfig, freshQuota bool) []autopilot.Candidate {
@@ -161,6 +173,9 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil || st.Designing() || st.Planning() || st.Interview || st.ReviewURL != "" || st.LeadCount() > 1 {
 		return false
+	}
+	if len(st.AutopilotModels) > 0 {
+		cfg.Models = st.AutopilotModels
 	}
 	apply := cfg.Mode == contracts.AutopilotOn
 	first := st.Turn <= 1
@@ -316,6 +331,7 @@ func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, ta
 	if !ok {
 		return
 	}
+	cfg = r.withThreadModels(ctx, threadID, cfg)
 	candidates := r.candidates(ctx, cfg, false)
 	if len(candidates) == 0 {
 		return
@@ -500,6 +516,7 @@ func (r *Runner) recoverRun(ctx context.Context, threadID contracts.ThreadID, ag
 	if !ok || ctx.Err() != nil || !errors.As(runErr, &he) || len(failed) >= maxRecoveries {
 		return rt, false
 	}
+	cfg = r.withThreadModels(ctx, threadID, cfg)
 	candidates := slices.DeleteFunc(r.candidates(ctx, cfg, true), func(c autopilot.Candidate) bool {
 		return slices.Contains(failed, autopilot.Label(c.Harness, c.Model))
 	})
