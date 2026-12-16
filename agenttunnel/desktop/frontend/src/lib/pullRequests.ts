@@ -18,6 +18,7 @@ export type PullSummary = {
   head: string;
   base: string;
   labels?: { name: string; color?: string }[];
+  assignees?: string[];
   review?: "approved" | "changes_requested" | "review_required";
   checks?: "passing" | "failing" | "pending";
   reviewRequested?: boolean;
@@ -46,6 +47,18 @@ export type PullEvent = {
   at: string;
 };
 
+export type PullComment = { author: string; body?: string; url?: string; at: string };
+
+/** An inline discussion on a line of the diff, as pr.view carries it. */
+export type PullThread = {
+  path: string;
+  line?: number;
+  resolved?: boolean;
+  outdated?: boolean;
+  url?: string;
+  comments: PullComment[];
+};
+
 /** The pr.view reply. */
 export type PullDetail = PullSummary & {
   body?: string;
@@ -56,9 +69,10 @@ export type PullDetail = PullSummary & {
   changedFiles?: number;
   commits: number;
   reviewers?: { name: string; state: "requested" | "approved" | "changes_requested" | "commented" }[];
-  assignees?: string[];
   checkRuns?: Check[];
   events?: PullEvent[];
+  /** Inline review comments, oldest thread first. `events` holds the rest. */
+  threads?: PullThread[];
   conflicting?: boolean;
 };
 
@@ -146,18 +160,38 @@ export function sortRows(rows: PullRow[], key: SortKey): PullRow[] {
   });
 }
 
-export type Filters = { query: string; drafts: boolean; checks: "" | "passing" | "failing" | "pending" };
+/** The assignee filter's "nobody". No forge allows it as a user name. */
+export const UNASSIGNED = "*";
 
-export const NO_FILTERS: Filters = { query: "", drafts: true, checks: "" };
+export type Filters = {
+  query: string;
+  drafts: boolean;
+  checks: "" | "passing" | "failing" | "pending";
+  /** A user name, UNASSIGNED, or "" for anyone. */
+  assignee: string;
+};
+
+export const NO_FILTERS: Filters = { query: "", drafts: true, checks: "", assignee: "" };
+
+/** The names the assignee filter offers: everyone assigned in `rows`, and the
+ * one already picked, so the control never shows a choice it does not list. */
+export function assigneeNames(rows: PullRow[], picked = ""): string[] {
+  const names = new Set(rows.flatMap((r) => r.assignees ?? []));
+  if (picked && picked !== UNASSIGNED) names.add(picked);
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
 
 /** Every word of the query must appear somewhere in the row. */
-export function filterRows(rows: PullRow[], { query, drafts, checks }: Filters): PullRow[] {
+export function filterRows(rows: PullRow[], { query, drafts, checks, assignee }: Filters): PullRow[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((r) => {
     if (!drafts && r.draft) return false;
     if (checks && r.checks !== checks) return false;
+    if (assignee === UNASSIGNED && r.assignees?.length) return false;
+    if (assignee && assignee !== UNASSIGNED && !r.assignees?.includes(assignee)) return false;
     if (words.length === 0) return true;
-    const text = [`#${r.number}`, r.title, r.author, r.head, r.repo, r.projectName, ...(r.labels ?? []).map((l) => l.name)]
+    const names = [...(r.assignees ?? []), ...(r.labels ?? []).map((l) => l.name)];
+    const text = [`#${r.number}`, r.title, r.author, r.head, r.repo, r.projectName, ...names]
       .join("\n")
       .toLowerCase();
     return words.every((w) => text.includes(w));
@@ -175,6 +209,25 @@ export function groupRows(rows: PullRow[]): Group[] {
   ];
   for (const r of rows) groups[r.mine ? 0 : r.reviewRequested ? 1 : 2].rows.push(r);
   return groups.filter((g) => g.rows.length > 0);
+}
+
+/** Inline threads by file, files in the order their first thread appeared. */
+export function groupThreads(threads: PullThread[]): { path: string; threads: PullThread[] }[] {
+  const files = new Map<string, PullThread[]>();
+  for (const t of threads) {
+    const list = files.get(t.path);
+    if (list) list.push(t);
+    else files.set(t.path, [t]);
+  }
+  return [...files].map(([path, list]) => ({ path, threads: list }));
+}
+
+/** How many comments a request has: general ones with review verdicts, and inline ones. */
+export function commentCounts(detail: PullDetail): { general: number; inline: number } {
+  return {
+    general: (detail.events ?? []).filter((e) => e.kind !== "commit").length,
+    inline: (detail.threads ?? []).reduce((n, t) => n + t.comments.length, 0),
+  };
 }
 
 /** "9m ago", "3h ago", "27d ago". */

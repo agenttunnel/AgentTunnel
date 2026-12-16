@@ -5,10 +5,14 @@ import {
   ago,
   checkoutCommand,
   checksSummary,
+  commentCounts,
+  groupThreads,
   type Check,
+  type PullComment,
   type PullDetail,
   type PullEvent,
   type PullRow,
+  type PullThread,
   type RequestState,
 } from "../lib/pullRequests";
 import type { DiffFileLike } from "./DiffView";
@@ -146,6 +150,8 @@ export function PullRequestDetail({
 
   const shown = detail ?? row;
   const checks = detail ? checksSummary(detail.checkRuns ?? []) : null;
+  const counts = detail ? commentCounts(detail) : null;
+  const comments = counts ? counts.general + counts.inline : 0;
 
   return (
     <article className="prs-pr">
@@ -205,6 +211,9 @@ export function PullRequestDetail({
         </div>
         {checks && (
           <span className="prs-checks-verdict">
+            <span className="prs-comment-count">
+              {comments} {comments === 1 ? "comment" : "comments"}
+            </span>
             <Checks state={checks.state} /> {checks.text}
           </span>
         )}
@@ -347,7 +356,7 @@ function Summary({ detail }: { detail: PullDetail }) {
       <details className="prs-section" open>
         <summary>Comments ({comments.length})</summary>
         {comments.length > 1 && (
-          <button type="button" className="prs-order" onClick={() => setNewestFirst((v) => !v)}>
+          <button type="button" className="ghost sm" onClick={() => setNewestFirst((v) => !v)}>
             {newestFirst ? "Newest first" : "Oldest first"}
           </button>
         )}
@@ -356,12 +365,52 @@ function Summary({ detail }: { detail: PullDetail }) {
           <Said key={`${e.at}-${i}`} event={e} />
         ))}
       </details>
+      <ReviewComments threads={detail.threads ?? []} />
     </>
   );
 }
 
+/** The inline discussions on the diff, file by file. */
+function ReviewComments({ threads }: { threads: PullThread[] }) {
+  const count = threads.reduce((n, t) => n + t.comments.length, 0);
+  return (
+    <details className="prs-section" open>
+      <summary>Review comments ({count})</summary>
+      {threads.length === 0 && <p className="hint">No comments on the diff.</p>}
+      {groupThreads(threads).map((file) => (
+        <section key={file.path} className="prs-file-threads" aria-label={file.path}>
+          <h4>{file.path}</h4>
+          {file.threads.map((t, i) => (
+            <InlineThread key={t.url ?? i} thread={t} />
+          ))}
+        </section>
+      ))}
+    </details>
+  );
+}
+
+/** One discussion. A resolved one starts folded, and its Markdown is built only
+ * while it is open. */
+function InlineThread({ thread }: { thread: PullThread }) {
+  const [open, setOpen] = useState(!thread.resolved);
+  return (
+    <details className="prs-thread" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <code>
+          {thread.path}
+          {thread.line ? `:${thread.line}` : ""}
+        </code>
+        {thread.resolved && <span className="prs-tag resolved">Resolved</span>}
+        {thread.outdated && <span className="prs-tag">Outdated</span>}
+        {thread.url && <a href={thread.url}>↗</a>}
+      </summary>
+      {open && thread.comments.map((c, i) => <Said key={c.url ?? `${c.at}-${i}`} event={c} />)}
+    </details>
+  );
+}
+
 /** A comment or a review with its text. */
-function Said({ event }: { event: PullEvent }) {
+function Said({ event }: { event: PullComment & Partial<Pick<PullEvent, "kind" | "state">> }) {
   return (
     <section className="prs-comment">
       <header>

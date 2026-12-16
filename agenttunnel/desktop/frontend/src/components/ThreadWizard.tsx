@@ -32,6 +32,8 @@ export type ThreadWizardProps = ThreadSetupProps & {
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
+  /** Shows every project's open requests to pick from, as another way to fill this review. */
+  onBrowse: () => void;
   /** Experimental saved workflows. The pick runs the next message as that
    * workflow's task, the same as the composer's pick. Absent while the
    * workflows setting is off. */
@@ -56,6 +58,11 @@ export function loadLastSolo(): LeadRuntimeView | null {
   }
 }
 
+/** Keeps the started mode for the next new thread. */
+export function rememberMode(solo: LeadRuntimeView | undefined): void {
+  setPref(LAST_MODE_KEY, JSON.stringify(solo ?? "team"));
+}
+
 /** A thread is configured once a runtime is picked or a schedule waits: its own
  * choices then win over the remembered mode. */
 function isConfigured(thread: ThreadState | null, summary: ThreadSummary | null): boolean {
@@ -72,7 +79,7 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, openReview, workflows, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, openReview, onBrowse, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
   // A thread starts on Autopilot; it follows the environment setting until opted out.
   const autopilotMode = settings?.autopilot?.mode ?? "off";
@@ -150,7 +157,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
         setOpening(false);
       }
     }
-    setPref(LAST_MODE_KEY, thread?.soloRuntime ? JSON.stringify(thread.soloRuntime) : JSON.stringify("team"));
+    rememberMode(thread?.soloRuntime);
     onStart();
   };
 
@@ -274,6 +281,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
                 </span>
               )}
             </label>
+            <div className="wizard-browse">
+              <button type="button" onClick={onBrowse} disabled={opening || !!thread?.reviewUrl}>
+                Browse open requests
+              </button>
+            </div>
             <div className="wizard-reviewers">
               <span className="wizard-reviewers-label">Reviewers</span>
               <div className="view-toggle" role="group" aria-label="Reviewers">

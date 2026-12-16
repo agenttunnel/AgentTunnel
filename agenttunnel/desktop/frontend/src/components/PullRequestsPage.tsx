@@ -3,7 +3,9 @@ import type { Rpc } from "../lib/rpc";
 import {
   NO_FILTERS,
   SORT_LABEL,
+  UNASSIGNED,
   ago,
+  assigneeNames,
   filterRows,
   groupRows,
   mergeListings,
@@ -14,6 +16,7 @@ import {
   type RequestState,
   type SortKey,
 } from "../lib/pullRequests";
+import { MAX_REVIEW_REQUESTS, groupByProject, type FailedReview, type ReviewGroup } from "../lib/reviewBatch";
 import { Checks, PullRequestDetail, StateIcon } from "./PullRequestDetail";
 
 /** A listing this old is read again when the page opens; younger ones show as they are. */
@@ -38,6 +41,9 @@ export type PullRequestsProps = {
   projectId?: string;
   /** Opens the request in a new review thread of its project. Throws the reason on failure. */
   onReview: (projectId: string, url: string) => Promise<void>;
+  /** Starts one review thread per group and returns the groups that failed.
+   * When none did, the caller has already moved to the first thread. */
+  onStartReviews: (groups: ReviewGroup[]) => Promise<FailedReview[]>;
 };
 
 /**
@@ -45,7 +51,13 @@ export type PullRequestsProps = {
  * repository, or of every project's at once, with the chosen one beside the
  * list. Everything is read from the forge through the daemon; nothing is stored.
  */
-export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, projectId, onReview }: PullRequestsProps) {
+export const PullRequestsPage = memo(function PullRequestsPage({
+  rpc,
+  projects,
+  projectId,
+  onReview,
+  onStartReviews,
+}: PullRequestsProps) {
   const [state, setState] = useState<RequestState>("open");
   const [picked, setPicked] = useState("");
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -53,6 +65,11 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
   const [listings, setListings] = useState<ReadonlyMap<string, RepoListing>>(new Map());
   const [pending, setPending] = useState(0);
   const [selected, setSelected] = useState<PullRow | null>(null);
+  // The requests picked for review, by link: kept while the list is searched,
+  // filtered or scoped to one project, and dropped with the request state.
+  const [chosen, setChosen] = useState<ReadonlyMap<string, PullRow>>(new Map());
+  const [failures, setFailures] = useState<FailedReview[]>([]);
+  const [starting, setStarting] = useState(false);
   // Only the latest load may write, so switching state never mixes listings.
   const loadSeq = useRef(0);
 
@@ -107,6 +124,41 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
   const shown = groups.reduce((n, g) => n + g.rows.length, 0);
   const many = inScope.length > 1;
 
+  const names = useMemo(() => assigneeNames(listed.rows, filters.assignee), [listed, filters.assignee]);
+  const picks = useMemo(() => groupByProject(chosen.values(), projects), [chosen, projects]);
+  const count = picks.reduce((n, g) => n + g.urls.length, 0);
+  const over = picks.find((g) => g.urls.length > MAX_REVIEW_REQUESTS);
+
+  const clearChosen = () => {
+    setChosen(new Map());
+    setFailures([]);
+  };
+  const check = useCallback((row: PullRow, on: boolean) => {
+    setChosen((prev) => {
+      const next = new Map(prev);
+      if (on) next.set(row.url, row);
+      else next.delete(row.url);
+      return next;
+    });
+  }, []);
+  const startPicked = async () => {
+    setStarting(true);
+    setFailures([]);
+    let failed: FailedReview[];
+    try {
+      failed = await onStartReviews(picks);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      failed = picks.map((g) => ({ projectId: g.projectId, projectName: g.projectName, message }));
+    }
+    // What started leaves the selection; a project that failed stays picked.
+    const retry = new Set(failed.filter((f) => !f.opened).map((f) => f.projectId));
+    const done = new Set(picks.filter((g) => !retry.has(g.projectId)).flatMap((g) => g.urls));
+    setChosen((prev) => new Map([...prev].filter(([url]) => !done.has(url))));
+    setFailures(failed);
+    setStarting(false);
+  };
+
   const select = useCallback((row: PullRow) => setSelected(row), []);
   const changed = useCallback(() => void load(true), [load]);
   const close = useCallback(() => setSelected(null), []);
@@ -138,6 +190,7 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
               aria-pressed={state === s}
               onClick={() => {
                 setSelected(null);
+                if (s !== state) clearChosen();
                 setState(s);
               }}
             >
@@ -172,6 +225,19 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
           <option value="failing">Checks failing</option>
           <option value="pending">Checks pending</option>
         </select>
+        <select
+          aria-label="Assignee filter"
+          value={filters.assignee}
+          onChange={(e) => setFilters((f) => ({ ...f, assignee: e.target.value }))}
+        >
+          <option value="">Anyone</option>
+          <option value={UNASSIGNED}>Unassigned</option>
+          {names.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
         <label className="prs-drafts">
           <input
             type="checkbox"
@@ -184,6 +250,29 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
           {pending > 0 ? "Refreshing…" : "Refresh"}
         </button>
       </div>
+
+      {(count > 0 || failures.length > 0) && (
+        <div className="prs-selection" role="group" aria-label="Selected requests">
+          <span aria-live="polite">{count} selected</span>
+          <button type="button" onClick={clearChosen} disabled={starting}>
+            Clear
+          </button>
+          <button type="button" className="primary" disabled={starting || count === 0 || !!over} onClick={() => void startPicked()}>
+            {starting ? "Checking out…" : picks.length > 1 ? `Start ${picks.length} reviews` : "Start review"}
+          </button>
+          {over && (
+            <p className="hint err-text">
+              A review covers at most {MAX_REVIEW_REQUESTS} requests per project. Deselect{" "}
+              {over.urls.length - MAX_REVIEW_REQUESTS} from {over.projectName}.
+            </p>
+          )}
+          {failures.map((f) => (
+            <p key={f.projectId} className="hint err-text" role="alert">
+              <strong>{f.projectName}</strong> {f.message}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div className={`prs-split${detail ? " has-detail" : ""}`}>
         <nav className="prs-list" aria-label="Pull requests">
@@ -210,9 +299,15 @@ export const PullRequestsPage = memo(function PullRequestsPage({ rpc, projects, 
               </header>
               <ul>
                 {g.rows.map((r) => (
-                  <li key={r.url}>
-                    <Row row={r} where={many ? r.repo : ""} on={detail?.url === r.url} onSelect={select} />
-                  </li>
+                  <Row
+                    key={r.url}
+                    row={r}
+                    where={many ? r.repo : ""}
+                    on={detail?.url === r.url}
+                    checked={chosen.has(r.url)}
+                    onSelect={select}
+                    onCheck={check}
+                  />
                 ))}
               </ul>
             </section>
@@ -239,44 +334,66 @@ const Row = memo(function Row({
   row,
   where,
   on,
+  checked,
   onSelect,
+  onCheck,
 }: {
   row: PullRow;
   /** The repository, shown when several are listed together. */
   where: string;
   on: boolean;
+  /** Picked for review, which is apart from being the one shown. */
+  checked: boolean;
   onSelect: (row: PullRow) => void;
+  onCheck: (row: PullRow, on: boolean) => void;
 }) {
   const label = row.labels?.[0];
+  const assignees = row.assignees ?? [];
   return (
-    <button type="button" className={`prs-row${on ? " on" : ""}`} aria-current={on || undefined} onClick={() => onSelect(row)}>
-      <StateIcon state={row.state} draft={row.draft} />
-      <span className="prs-row-title">
-        <span className="prs-num">#{row.number}</span> {row.title}
-      </span>
-      <span className="prs-row-facts">
-        {row.checks && <Checks state={row.checks} />}
-        {row.review === "approved" && <span className="prs-approved" title="Approved">Approved</span>}
-        {(row.additions || row.deletions) ? (
-          <>
-            <span className="prs-add">+{(row.additions ?? 0).toLocaleString()}</span>
-            <span className="prs-del">−{(row.deletions ?? 0).toLocaleString()}</span>
-          </>
-        ) : null}
-      </span>
-      <span className="prs-row-meta">
-        <span className="prs-who">{row.author}</span>
-        {where && <span className="prs-where" title={where}>{where.replace(/^(github|gitlab)\.com\//, "")}</span>}
-        {label && (
-          <span className="prs-label" style={label.color ? { borderColor: `#${label.color}` } : undefined}>
-            {label.name}
-            {row.labels!.length > 1 ? ` +${row.labels!.length - 1}` : ""}
-          </span>
-        )}
-      </span>
-      <time className="prs-row-time" dateTime={row.updatedAt}>
-        {ago(row.updatedAt)}
-      </time>
-    </button>
+    <li>
+      <label className="prs-pick">
+        <input
+          type="checkbox"
+          checked={checked}
+          aria-label={`Select ${row.provider === "gitlab" ? "!" : "#"}${row.number} ${row.title}`}
+          onChange={(e) => onCheck(row, e.target.checked)}
+        />
+      </label>
+      <button type="button" className={`prs-row${on ? " on" : ""}`} aria-current={on || undefined} onClick={() => onSelect(row)}>
+        <StateIcon state={row.state} draft={row.draft} />
+        <span className="prs-row-title">
+          <span className="prs-num">#{row.number}</span> {row.title}
+        </span>
+        <span className="prs-row-facts">
+          {row.checks && <Checks state={row.checks} />}
+          {row.review === "approved" && <span className="prs-approved" title="Approved">Approved</span>}
+          {(row.additions || row.deletions) ? (
+            <>
+              <span className="prs-add">+{(row.additions ?? 0).toLocaleString()}</span>
+              <span className="prs-del">−{(row.deletions ?? 0).toLocaleString()}</span>
+            </>
+          ) : null}
+        </span>
+        <span className="prs-row-meta">
+          <span className="prs-who">{row.author}</span>
+          {where && <span className="prs-where" title={where}>{where.replace(/^(github|gitlab)\.com\//, "")}</span>}
+          {assignees.length > 0 && (
+            <span className="prs-assignees" title={`Assigned to ${assignees.join(", ")}`}>
+              assigned {assignees.slice(0, 2).join(", ")}
+              {assignees.length > 2 ? ` +${assignees.length - 2}` : ""}
+            </span>
+          )}
+          {label && (
+            <span className="prs-label" style={label.color ? { borderColor: `#${label.color}` } : undefined}>
+              {label.name}
+              {row.labels!.length > 1 ? ` +${row.labels!.length - 1}` : ""}
+            </span>
+          )}
+        </span>
+        <time className="prs-row-time" dateTime={row.updatedAt}>
+          {ago(row.updatedAt)}
+        </time>
+      </button>
+    </li>
   );
 });

@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
   NO_FILTERS,
+  UNASSIGNED,
   ago,
+  assigneeNames,
   checksSummary,
+  commentCounts,
+  groupThreads,
   filterRows,
   groupRows,
   mergeListings,
   sortRows,
+  type PullDetail,
   type PullSummary,
   type RepoListing,
 } from "../src/lib/pullRequests";
@@ -99,4 +104,37 @@ test("ago and checksSummary", () => {
       { name: "c", state: "none" },
     ]),
   ).toEqual({ text: "1 of 2 passing", state: "pending" });
+});
+
+test("the assignee filter matches one name or nobody, and search matches names", () => {
+  const rows = mergeListings(
+    projects,
+    new Map([["a", ready([row(1, { assignees: ["zed", "bo"] }), row(2), row(3, { assignees: [] })])]]),
+  ).rows;
+  const numbers = (f: Partial<typeof NO_FILTERS>) => filterRows(rows, { ...NO_FILTERS, ...f }).map((r) => r.number);
+  expect(numbers({ assignee: "bo" })).toEqual([1]);
+  expect(numbers({ assignee: UNASSIGNED })).toEqual([2, 3]);
+  expect(numbers({ query: "zed" })).toEqual([1]);
+  expect(assigneeNames(rows)).toEqual(["bo", "zed"]);
+  expect(assigneeNames(rows, "gone")).toEqual(["bo", "gone", "zed"]);
+  expect(assigneeNames(rows, UNASSIGNED)).toEqual(["bo", "zed"]);
+});
+
+test("inline threads group by file and count as comments", () => {
+  const said = { author: "ann", at: "2026-12-01T00:00:00Z" };
+  const threads = [
+    { path: "b.go", line: 1, comments: [said, said] },
+    { path: "a.go", comments: [said] },
+    { path: "b.go", line: 9, resolved: true, comments: [said] },
+  ];
+  expect(groupThreads(threads).map((f) => [f.path, f.threads.map((t) => t.line)])).toEqual([
+    ["b.go", [1, 9]],
+    ["a.go", [undefined]],
+  ]);
+  const events = [
+    { kind: "commit", ...said },
+    { kind: "review", ...said },
+  ];
+  expect(commentCounts({ events, threads } as unknown as PullDetail)).toEqual({ general: 1, inline: 4 });
+  expect(commentCounts({} as PullDetail)).toEqual({ general: 0, inline: 0 });
 });
