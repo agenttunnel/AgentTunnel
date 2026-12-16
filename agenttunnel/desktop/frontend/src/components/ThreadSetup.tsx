@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type {
+  AutopilotModelView,
   HarnessInfo,
   LeadRuntimeView,
   RoleConfigView,
@@ -10,6 +11,7 @@ import type {
 import { LEADS_HINT, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
+import { AutopilotModelsPicker } from "./AutopilotModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { ThinkingPicker } from "./ThinkingPicker";
 
@@ -27,6 +29,9 @@ export type ThreadSetupProps = {
   setDesign: (rt: LeadRuntimeView | null) => Promise<void>;
   /** Replaces this thread's auto-mode allowlist; empty inherits the environment's. */
   setAutoApprovedModels: (models: Record<string, string[]>) => Promise<void>;
+  /** Replaces the models Autopilot may pick on this thread; the environment's
+   * setup in Settings stays as it is. Empty inherits Settings' list. */
+  setThreadAutopilotModels: (models: AutopilotModelView[]) => Promise<void>;
   /** Discovered models per harness, for the per-thread auto-mode picker. */
   harnessInfo: HarnessInfo;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
@@ -165,6 +170,44 @@ function AutoModelsPicker({
         harnessOrder={harnessInfo.all}
       />
       <p className="hint">Empty inherits the environment's approved models.</p>
+    </div>
+  );
+}
+
+/** The models Autopilot may pick for this thread. It starts from Settings'
+ * list; changes stay on this thread and never touch the environment's
+ * defaults. Autopilot's own note in the thread still carries its picks. */
+export function ThreadAutopilotModels({
+  settings,
+  thread,
+  setThreadAutopilotModels,
+  harnessInfo,
+}: Pick<ThreadSetupProps, "settings" | "thread" | "setThreadAutopilotModels" | "harnessInfo">) {
+  const autopilot = settings?.autopilot;
+  if (!autopilot || autopilot.mode === "off" || !thread) return null;
+  return (
+    <div className="field" style={{ marginTop: 12 }}>
+      <span>Autopilot models for this thread</span>
+      <AutopilotModelsPicker
+        value={thread.autopilotModels ?? autopilot.models}
+        onChange={(next) => setThreadAutopilotModels(next).catch(() => undefined)}
+        models={harnessInfo.models}
+        harnessOrder={harnessInfo.all}
+      />
+      <p className="hint">
+        {thread.autopilotModels
+          ? "This thread picks from its own list; the environment's setup is untouched."
+          : "Same models as Settings' Autopilot. Changing them here applies to this thread only."}
+      </p>
+      {thread.autopilotModels && (
+        <button
+          type="button"
+          className="sm"
+          onClick={() => setThreadAutopilotModels([]).catch(() => undefined)}
+        >
+          Use Settings' models
+        </button>
+      )}
     </div>
   );
 }
@@ -611,6 +654,7 @@ export function ThreadSetup({
   setPlan,
   setDesign,
   setAutoApprovedModels,
+  setThreadAutopilotModels,
   harnessInfo,
   updateRole,
   persistRole,
@@ -709,6 +753,12 @@ export function ThreadSetup({
           toggleRoleEnabled={toggleRoleEnabled}
         />
       )}
+      <ThreadAutopilotModels
+        settings={settings}
+        thread={thread}
+        setThreadAutopilotModels={setThreadAutopilotModels}
+        harnessInfo={harnessInfo}
+      />
       {settings && (
         <>
           <StatusReportsSection thread={thread} setStatusPeriod={setStatusPeriod} />

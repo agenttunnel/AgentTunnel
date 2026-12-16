@@ -397,6 +397,33 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{contracts.AutoApprovedModelsSet{Models: models}}, nil
 
+	case contracts.CmdAutopilotModelsSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.AutopilotModels == nil {
+			return nil, fmt.Errorf("%w: autopilot models are required", ErrInvalidCommand)
+		}
+		// Like Settings.SetAutopilot: entries without a known harness are
+		// dropped, the rest trimmed and de-deduped. A disabled entry stays, so
+		// switching a model off keeps its note. An empty list clears the
+		// override, so the thread inherits Settings' models again.
+		var models []contracts.AutopilotModel
+		seen := make(map[string]bool)
+		for _, m := range *cmd.AutopilotModels {
+			m.Model, m.Note = strings.TrimSpace(m.Model), strings.TrimSpace(m.Note)
+			if !m.Harness.Valid() {
+				continue
+			}
+			key := string(m.Harness) + "/" + m.Model
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			models = append(models, m)
+		}
+		return []contracts.EventPayload{contracts.AutopilotModelsSet{Models: models}}, nil
+
 	case contracts.CmdPRTrack:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

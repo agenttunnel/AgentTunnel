@@ -16,11 +16,14 @@ const (
 )
 
 // AutopilotModel is one runtime Autopilot may pick, with the user's note on
-// what it is good for. An empty Model is the harness default.
+// what it is good for. An empty Model is the harness default. Disabled turns
+// a model off without deleting it, so its note survives being switched back
+// on; the zero value is enabled, so setups older than the field stay on.
 type AutopilotModel struct {
-	Harness Harness `json:"harness"`
-	Model   string  `json:"model,omitempty"`
-	Note    string  `json:"note,omitempty"`
+	Harness  Harness `json:"harness"`
+	Model    string  `json:"model,omitempty"`
+	Note     string  `json:"note,omitempty"`
+	Disabled bool    `json:"disabled,omitempty"`
 }
 
 // AutopilotConfig is the user's Autopilot setup. Rules is free text, one rule

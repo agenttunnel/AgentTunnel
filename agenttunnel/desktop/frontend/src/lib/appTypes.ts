@@ -64,6 +64,8 @@ export type ThreadState = {
   autoMode: boolean;
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
+  /** The models Autopilot may pick for this thread; absent inherits Settings' list. */
+  autopilotModels?: AutopilotModelView[] | null;
   peerMailbox: boolean;
   /** Ralph loop: a solo turn re-runs until its reply reports done. */
   ralph?: boolean;
@@ -245,7 +247,7 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
-export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotModelView = { harness: string; model?: string; note?: string; disabled?: boolean };
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";
   error?: string;

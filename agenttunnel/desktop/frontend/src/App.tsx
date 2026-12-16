@@ -224,6 +224,7 @@ import { useThreadScoped } from "./lib/useThreadScoped";
 import {
   HOME_LABEL,
   type Agent,
+  type AutopilotModelView,
   type Diff,
   type HarnessInfo,
   type HomePage,
@@ -2467,6 +2468,19 @@ export default function App() {
     refresh(activeId).catch(() => undefined);
   };
 
+  /** Replaces the models Autopilot may pick on the active thread only; the
+   * environment's setup in Settings stays as it is. */
+  const setThreadAutopilotModels = async (models: AutopilotModelView[]) => {
+    const rpc = rpcRef.current;
+    if (!rpc || !activeId) return;
+    try {
+      await rpc.call("thread.setAutopilotModels", { threadId: activeId, models });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    refresh(activeId).catch(() => undefined);
+  };
+
   /** Sets how often a running turn reports workflow status; 0 turns it off. */
   const setStatusPeriod = async (seconds: number) => {
     const rpc = rpcRef.current;
@@ -4695,6 +4709,7 @@ export default function App() {
                     setPlan={setPlan}
                     setDesign={setDesign}
                     setAutoApprovedModels={setAutoApprovedModels}
+                    setThreadAutopilotModels={setThreadAutopilotModels}
                     harnessInfo={harnesses}
                     updateRole={updateRole}
                     persistRole={persistRole}
@@ -5017,6 +5032,7 @@ export default function App() {
                   setPlan={setPlan}
                   setDesign={setDesign}
                   setAutoApprovedModels={setAutoApprovedModels}
+                  setThreadAutopilotModels={setThreadAutopilotModels}
                   harnessInfo={harnesses}
                   updateRole={updateRole}
                   persistRole={persistRole}

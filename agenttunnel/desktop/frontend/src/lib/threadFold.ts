@@ -8,7 +8,7 @@
 // version folds; one at or below it is a duplicate; anything further ahead
 // means frames were dropped, and the caller refetches.
 
-import type { ReviewFindingRef, ReviewFixKind, ThreadState } from "./appTypes";
+import type { AutopilotModelView, ReviewFindingRef, ReviewFixKind, ThreadState } from "./appTypes";
 import type { AgentQuestion } from "./questions";
 import { addUsage, zeroUsage, type TokenUsage } from "./usage";
 
@@ -123,6 +123,9 @@ function apply(s: Wire, ev: ThreadEvent): Wire | null {
       return n;
     case "thread.auto-approved-models-set":
       n.autoApprovedModels = p.Models && typeof p.Models === "object" ? (p.Models as Record<string, string[]>) : {};
+      return n;
+    case "thread.autopilot-models-set":
+      n.autopilotModels = Array.isArray(p.Models) ? (p.Models as AutopilotModelView[]) : null;
       return n;
     case "thread.archive-set":
       n.archived = !!p.Archived;

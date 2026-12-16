@@ -606,6 +606,13 @@ type (
 		ThreadID contracts.ThreadID   `json:"threadId"`
 		Models   *map[string][]string `json:"models"`
 	}
+	// setAutopilotModelsParams replaces the models Autopilot may pick for one
+	// thread only — Settings' list stays as it is. An empty list clears it,
+	// so the thread inherits Settings' models again.
+	setAutopilotModelsParams struct {
+		ThreadID contracts.ThreadID          `json:"threadId"`
+		Models   *[]contracts.AutopilotModel `json:"models"`
+	}
 	setLeadRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Index    int                `json:"index"`
@@ -1991,6 +1998,22 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdAutoModelsSet, ThreadID: p.ThreadID,
 			AutoModels: p.Models,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
+	case "thread.setAutopilotModels":
+		var p setAutopilotModelsParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if p.Models == nil {
+			return nil, errors.New("models is required")
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdAutopilotModelsSet, ThreadID: p.ThreadID,
+			AutopilotModels: p.Models,
 		}); err != nil {
 			return nil, err
 		}

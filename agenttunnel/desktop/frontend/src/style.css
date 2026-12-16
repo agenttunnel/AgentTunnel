@@ -2602,13 +2602,6 @@ body.is-resizing * {
   outline-offset: 2px;
 }
 
-.autopilot-model {
-  display: grid;
-  grid-template-columns: 130px 170px 1fr auto;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 8px;
-}
 .role-edit {
   display: grid;
   grid-template-columns: 1fr 150px 1fr 110px;
@@ -8185,6 +8178,54 @@ button.danger-text {
 .amp-empty,
 .amp-more {
   margin: 8px 0 0;
+}
+/* Autopilot rows pair the switch with a note the whole row must not swallow:
+   only the switch toggles, so the note and the remove stay clickable. */
+.amp-row.amp-ap {
+  gap: 8px;
+}
+.amp-ap-switch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.amp-row.amp-ap .amp-model {
+  flex: 0 1 auto;
+}
+.amp-ap-note {
+  flex: 1;
+  min-width: 90px;
+  max-width: 260px;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text);
+}
+.amp-ap-note:focus-visible {
+  outline: 1px solid var(--accent-line);
+}
+.amp-ap-remove {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 1px 5px;
+  color: var(--faint);
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.amp-ap-remove:hover {
+  color: var(--err);
+}
+/* A switched-off model stays listed, dimmed, with its note kept server-side. */
+.amp-row.amp-ap:not(.on) .amp-model {
+  color: var(--dim);
 }
 
 /* --- master orchestrator page ------------------------------------------- */

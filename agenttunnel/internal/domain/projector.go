@@ -153,6 +153,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.AutoApprovedModelsSet:
 		s.AutoApprovedModels = cloneHarnessModels(p.Models)
 
+	case contracts.AutopilotModelsSet:
+		s.AutopilotModels = cloneAutopilotModels(p.Models)
+
 	case contracts.ArchiveSet:
 		s.Archived = p.Archived
 
@@ -489,6 +492,16 @@ func cloneHarnessModels(in map[string][]string) map[string][]string {
 		out[h] = append([]string(nil), list...)
 	}
 	return out
+}
+
+// cloneAutopilotModels copies a thread's own Autopilot candidate list so
+// projected state never aliases the event payload. An empty input projects to
+// nil ("inherit the environment's list").
+func cloneAutopilotModels(in []contracts.AutopilotModel) []contracts.AutopilotModel {
+	if len(in) == 0 {
+		return nil
+	}
+	return append([]contracts.AutopilotModel(nil), in...)
 }
 
 // reviewOff turns a review off. Its checkouts are worktrees the thread owns, like
