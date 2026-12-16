@@ -96,7 +96,7 @@ Everything is Go plus one TypeScript frontend. Layout (all under
 - `desktop/` — Wails v3 client (embeds the daemon; `frontend/` is React+Vite).
 - Per-thread worktrees are the default workflow (`internal/worktree/`). Each
   project's worktrees live in a sibling `<repo>.worktrees/<slug>-<id8>` on
-  branch `agenttunnel/<slug>-<id8>`. Every top-level thread in a git project
+  branch `<slug>-<id8>`; a branch name never carries "agenttunnel". Every top-level thread in a git project
   gets one on its first turn. A subthread in the same project gets its own,
   cut from its parent's branch, and its PR targets that branch. The Worktrees
   aside tab manages them. `thread.delete` keeps one unless `removeWorktree` is

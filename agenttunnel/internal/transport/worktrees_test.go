@@ -144,7 +144,7 @@ func TestThreadCreateWorktreeRidesCreationEvent(t *testing.T) {
 	if st.Worktree == nil || !f.exists(st.Worktree.Path) {
 		t.Fatalf("worktree = %+v, want a cut directory", st.Worktree)
 	}
-	if !strings.HasPrefix(st.Worktree.Branch, "agenttunnel/fix-login-") {
+	if !strings.HasPrefix(st.Worktree.Branch, "fix-login-") {
 		t.Fatalf("branch = %q", st.Worktree.Branch)
 	}
 
@@ -725,13 +725,13 @@ func TestFirstWorktreeNamedFromPromptWhileTitleIsPlaceholder(t *testing.T) {
 	placeholder := out.(map[string]any)["threadId"].(contracts.ThreadID)
 	f.disp.ensureWorktree(f.ctx, placeholder, "Fix the peer mailbox dropping lead messages")
 	got := f.state(placeholder).Worktree.Branch
-	if want := "agenttunnel/fix-the-peer-mailbox-dropping-lead-"; !strings.HasPrefix(got, want) {
+	if want := "fix-the-peer-mailbox-dropping-lead-"; !strings.HasPrefix(got, want) {
 		t.Fatalf("branch = %q, want prefix %q", got, want)
 	}
 
 	titled := f.createThread("Login bug", false)
 	f.disp.ensureWorktree(f.ctx, titled, "Something else entirely")
-	if got := f.state(titled).Worktree.Branch; !strings.HasPrefix(got, "agenttunnel/login-bug-") {
+	if got := f.state(titled).Worktree.Branch; !strings.HasPrefix(got, "login-bug-") {
 		t.Fatalf("titled branch = %q, want the title to name it", got)
 	}
 }
