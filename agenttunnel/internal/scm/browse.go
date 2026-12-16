@@ -1,11 +1,13 @@
 package scm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +28,10 @@ const (
 
 	maxDescriptionRunes = 20000
 	maxEvents           = 200
+	// maxDiscussionPages bounds how many pages of 100 GitLab discussions one
+	// view reads. They come oldest first and include system notes, so one page
+	// would lose the newest comments of a busy request.
+	maxDiscussionPages = 5
 	// maxRequestDiffBytes caps the patch read for one request: it is parsed and
 	// sent to the client in one frame.
 	maxRequestDiffBytes = 1_500_000
@@ -57,13 +63,14 @@ type Summary struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	// Additions and Deletions are zero on GitLab, whose listing has no size.
-	Additions int     `json:"additions,omitempty"`
-	Deletions int     `json:"deletions,omitempty"`
-	Head      string  `json:"head"`
-	Base      string  `json:"base"`
-	Labels    []Label `json:"labels,omitempty"`
-	Review    string  `json:"review,omitempty"` // approved | changes_requested | review_required
-	Checks    string  `json:"checks,omitempty"` // passing | failing | pending
+	Additions int      `json:"additions,omitempty"`
+	Deletions int      `json:"deletions,omitempty"`
+	Head      string   `json:"head"`
+	Base      string   `json:"base"`
+	Labels    []Label  `json:"labels,omitempty"`
+	Assignees []string `json:"assignees,omitempty"`
+	Review    string   `json:"review,omitempty"` // approved | changes_requested | review_required
+	Checks    string   `json:"checks,omitempty"` // passing | failing | pending
 	// ReviewRequested says the signed-in user has been asked to review it.
 	ReviewRequested bool `json:"reviewRequested,omitempty"`
 }
@@ -99,6 +106,26 @@ type Event struct {
 	At     time.Time `json:"at"`
 }
 
+// ReviewThread is one inline discussion on the request's diff.
+type ReviewThread struct {
+	Path string `json:"path"`
+	// Line is where the thread sits, or where it was written once the diff has
+	// moved on. Zero for a comment on a whole file.
+	Line     int             `json:"line,omitempty"`
+	Resolved bool            `json:"resolved,omitempty"`
+	Outdated bool            `json:"outdated,omitempty"` // GitHub only
+	URL      string          `json:"url,omitempty"`
+	Comments []ReviewComment `json:"comments"` // oldest first
+}
+
+// ReviewComment is one comment of a ReviewThread.
+type ReviewComment struct {
+	Author string    `json:"author"`
+	Body   string    `json:"body"`
+	URL    string    `json:"url,omitempty"`
+	At     time.Time `json:"at"`
+}
+
 // Detail is everything the page shows about one request except its diff.
 type Detail struct {
 	Summary
@@ -110,10 +137,12 @@ type Detail struct {
 	ChangedFiles int        `json:"changedFiles,omitempty"`
 	Commits      int        `json:"commits"`
 	Reviewers    []Person   `json:"reviewers,omitempty"`
-	Assignees    []string   `json:"assignees,omitempty"`
 	CheckRuns    []Check    `json:"checkRuns,omitempty"`
 	Events       []Event    `json:"events,omitempty"`      // oldest first
 	Conflicting  bool       `json:"conflicting,omitempty"` // the forge reports merge conflicts
+	// Threads are the inline diff comments, oldest thread first; none of them
+	// are repeated in Events.
+	Threads []ReviewThread `json:"threads,omitempty"`
 }
 
 // forgeRepo is the repository behind a project's origin.
@@ -199,7 +228,7 @@ func listFailure(stderr string, err error, cli string) RepoRequests {
 // ghRequestFields is the GraphQL selection for one row. A single query keeps a
 // repository to one round trip; `gh pr list` with check states times out on
 // large repositories.
-const ghRequestFields = `fragment F on PullRequest{number title url state isDraft createdAt updatedAt additions deletions headRefName baseRefName reviewDecision author{login} labels(first:8){nodes{name color}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}`
+const ghRequestFields = `fragment F on PullRequest{number title url state isDraft createdAt updatedAt additions deletions headRefName baseRefName reviewDecision author{login} labels(first:8){nodes{name color}} assignees(first:10){nodes{login}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}`
 
 type ghNode struct {
 	Number         int       `json:"number"`
@@ -218,6 +247,9 @@ type ghNode struct {
 	Labels         struct {
 		Nodes []Label `json:"nodes"`
 	} `json:"labels"`
+	Assignees struct {
+		Nodes []ghActor `json:"nodes"`
+	} `json:"assignees"`
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
@@ -235,6 +267,7 @@ func (n ghNode) summary() Summary {
 		Author: n.Author.Login, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt,
 		Additions: n.Additions, Deletions: n.Deletions, Head: n.HeadRefName, Base: n.BaseRefName,
 		Labels: n.Labels.Nodes, Review: ghDecision(n.ReviewDecision),
+		Assignees: ghLogins(n.Assignees.Nodes),
 	}
 	if len(n.Commits.Nodes) > 0 {
 		if r := n.Commits.Nodes[0].Commit.StatusCheckRollup; r != nil {
@@ -242,6 +275,14 @@ func (n ghNode) summary() Summary {
 		}
 	}
 	return s
+}
+
+func ghLogins(actors []ghActor) []string {
+	var out []string
+	for _, a := range actors {
+		out = append(out, a.Login)
+	}
+	return out
 }
 
 func ghDecision(d string) string {
@@ -339,6 +380,11 @@ func (m glListed) summary() Summary {
 		Draft: m.Draft || m.WorkInProgress, Author: m.Author.Username,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, Head: m.SourceBranch, Base: m.TargetBranch,
 		Review: gitlabReview(m.DetailedMergeStatus),
+	}
+	for _, u := range m.Assignees {
+		if u.Username != "" {
+			s.Assignees = append(s.Assignees, u.Username)
+		}
 	}
 	for _, l := range m.Labels {
 		s.Labels = append(s.Labels, Label{Name: l})
@@ -498,6 +544,7 @@ func (c Client) viewGitHub(ctx context.Context, dir string, repo forgeRepo, numb
 			Author: v.Author.Login, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
 			Additions: v.Additions, Deletions: v.Deletions, Head: v.HeadRefName, Base: v.BaseRefName,
 			Labels: v.Labels, Review: ghDecision(v.ReviewDecision),
+			Assignees: ghLogins(v.Assignees),
 		},
 		Body: capRunes(v.Body, maxDescriptionRunes), MergedAt: v.MergedAt, ClosedAt: v.ClosedAt,
 		HeadSHA: v.HeadRefOid, ChangedFiles: v.ChangedFiles, Commits: len(v.Commits),
@@ -505,9 +552,6 @@ func (c Client) viewGitHub(ctx context.Context, dir string, repo forgeRepo, numb
 	}
 	if v.MergedBy != nil {
 		d.MergedBy = v.MergedBy.Login
-	}
-	for _, a := range v.Assignees {
-		d.Assignees = append(d.Assignees, a.Login)
 	}
 
 	states := make([]string, 0, len(v.StatusCheckRollup))
@@ -557,7 +601,83 @@ func (c Client) viewGitHub(ctx context.Context, dir string, repo forgeRepo, numb
 		d.Events = append(d.Events, Event{Kind: "review", Author: r.Author.Login, Body: r.Body, URL: r.URL, State: state, At: r.SubmittedAt})
 	}
 	d.Events = timeline(d.Events)
+	d.Threads = c.threadsGitHub(ctx, dir, repo, number)
 	return d, nil
+}
+
+// ghThreadsQuery reads the inline comments, which `gh pr view --json` has no
+// field for.
+const ghThreadsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){` +
+	`reviewThreads(first:100){nodes{isResolved isOutdated path line originalLine comments(first:50){nodes{author{login} body url createdAt state}}}}}}}`
+
+// threadsGitHub is best effort: a failed read leaves the threads out.
+func (c Client) threadsGitHub(ctx context.Context, dir string, repo forgeRepo, number int) []ReviewThread {
+	owner, name, _ := strings.Cut(repo.path, "/")
+	out, _, err := c.Run(ctx, dir, "gh", "api", "graphql", "--hostname", repo.host,
+		"-f", "query="+ghThreadsQuery, "-f", "owner="+owner, "-f", "name="+name, "-F", "number="+fmt.Sprint(number))
+	if err != nil {
+		return nil
+	}
+	var reply struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					ReviewThreads struct {
+						Nodes []struct {
+							IsResolved   bool   `json:"isResolved"`
+							IsOutdated   bool   `json:"isOutdated"`
+							Path         string `json:"path"`
+							Line         int    `json:"line"` // null once outdated
+							OriginalLine int    `json:"originalLine"`
+							Comments     struct {
+								Nodes []struct {
+									ghComment
+									State string `json:"state"`
+								} `json:"nodes"`
+							} `json:"comments"`
+						} `json:"nodes"`
+					} `json:"reviewThreads"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(out, &reply) != nil {
+		return nil
+	}
+	var threads []ReviewThread
+	for _, n := range reply.Data.Repository.PullRequest.ReviewThreads.Nodes {
+		t := ReviewThread{Path: n.Path, Line: cmp.Or(n.Line, n.OriginalLine), Resolved: n.IsResolved, Outdated: n.IsOutdated}
+		for _, m := range n.Comments.Nodes {
+			if m.State == "PENDING" {
+				continue // the viewer's unsubmitted draft
+			}
+			t.Comments = append(t.Comments, ReviewComment{Author: m.Author.Login, Body: m.Body, URL: m.URL, At: m.CreatedAt})
+		}
+		threads = append(threads, t)
+	}
+	return reviewThreads(threads)
+}
+
+// reviewThreads orders threads oldest first, keeps the newest maxEvents
+// comments across them and caps each body. A thread that only partly fits keeps
+// its opening comments.
+func reviewThreads(in []ReviewThread) []ReviewThread {
+	in = slices.DeleteFunc(in, func(t ReviewThread) bool { return len(t.Comments) == 0 })
+	slices.SortStableFunc(in, func(a, b ReviewThread) int { return a.Comments[0].At.Compare(b.Comments[0].At) })
+	room := maxEvents
+	for i := len(in) - 1; i >= 0; i-- {
+		t := &in[i]
+		t.Comments = t.Comments[:min(room, len(t.Comments))]
+		room -= len(t.Comments)
+		t.URL = t.Comments[0].URL
+		for j := range t.Comments {
+			t.Comments[j].Body = capRunes(t.Comments[j].Body, maxBodyRunes)
+		}
+		if room == 0 {
+			return in[i:]
+		}
+	}
+	return in
 }
 
 // people keeps reviewers in the order they appear, one entry each.
@@ -627,6 +747,57 @@ type glViewed struct {
 	HasConflicts bool       `json:"has_conflicts"`
 }
 
+type glNote struct {
+	ID        int       `json:"id"`
+	Body      string    `json:"body"`
+	System    bool      `json:"system"`
+	Resolved  bool      `json:"resolved"`
+	Author    glUser    `json:"author"`
+	CreatedAt time.Time `json:"created_at"`
+	// Position places a note on the diff; general comments have none.
+	Position *struct {
+		NewPath string `json:"new_path"`
+		OldPath string `json:"old_path"`
+		NewLine int    `json:"new_line"`
+		OldLine int    `json:"old_line"`
+	} `json:"position"`
+}
+
+type glDiscussion struct {
+	Notes []glNote `json:"notes"`
+}
+
+// splitDiscussions turns diff discussions into threads and every other comment
+// into a timeline event. The API gives notes no link, so it is built from the
+// request's.
+func splitDiscussions(in []glDiscussion, requestURL string) (events []Event, threads []ReviewThread) {
+	for _, discussion := range in {
+		notes := slices.DeleteFunc(discussion.Notes, func(n glNote) bool { return n.System })
+		if len(notes) == 0 {
+			continue
+		}
+		link := func(n glNote) string {
+			if requestURL == "" || n.ID == 0 {
+				return ""
+			}
+			return fmt.Sprintf("%s#note_%d", requestURL, n.ID)
+		}
+		at := notes[0].Position
+		if at == nil {
+			for _, n := range notes {
+				events = append(events, Event{Kind: "comment", Author: n.Author.Username, Body: n.Body, URL: link(n), At: n.CreatedAt})
+			}
+			continue
+		}
+		t := ReviewThread{Path: cmp.Or(at.NewPath, at.OldPath), Line: cmp.Or(at.NewLine, at.OldLine), Resolved: notes[0].Resolved}
+		for _, n := range notes {
+			t.Comments = append(t.Comments, ReviewComment{Author: n.Author.Username, Body: n.Body, URL: link(n), At: n.CreatedAt})
+		}
+		threads = append(threads, t)
+	}
+	return events, reviewThreads(threads)
+}
+
 func (c Client) viewGitLab(ctx context.Context, dir string, repo forgeRepo, number int) (Detail, error) {
 	out, stderr, err := c.Run(ctx, dir, "glab", "mr", "view", fmt.Sprint(number), "-R", repo.cliArg(), "--output", "json")
 	if err != nil {
@@ -645,9 +816,6 @@ func (c Client) viewGitLab(ctx context.Context, dir string, repo forgeRepo, numb
 	if v.MergedBy != nil {
 		d.MergedBy = v.MergedBy.Username
 	}
-	for _, u := range v.Assignees {
-		d.Assignees = append(d.Assignees, u.Username)
-	}
 	for _, u := range v.Reviewers {
 		d.Reviewers = append(d.Reviewers, Person{Name: u.Username, State: "requested"})
 	}
@@ -655,25 +823,24 @@ func (c Client) viewGitLab(ctx context.Context, dir string, repo forgeRepo, numb
 		d.CheckRuns = []Check{{Name: "pipeline", State: d.Checks}}
 	}
 
-	// Notes and commits are best effort: the request itself has been read.
+	// Discussions and commits are best effort: the request itself has been read.
 	base := fmt.Sprintf("projects/%s/merge_requests/%d/", url.PathEscape(repo.path), number)
 	api := func(path string, into any) bool {
 		out, _, err := c.Run(ctx, dir, "glab", "api", base+path, "--hostname", repo.host)
 		return err == nil && json.Unmarshal(out, into) == nil
 	}
-	var notes []struct {
-		Body      string    `json:"body"`
-		System    bool      `json:"system"`
-		Author    glUser    `json:"author"`
-		CreatedAt time.Time `json:"created_at"`
-	}
-	if api("notes?per_page=100&order_by=created_at&sort=desc", &notes) {
-		for _, n := range notes {
-			if !n.System {
-				d.Events = append(d.Events, Event{Kind: "comment", Author: n.Author.Username, Body: n.Body, At: n.CreatedAt})
-			}
+	var discussions []glDiscussion
+	for page := 1; page <= maxDiscussionPages; page++ {
+		var found []glDiscussion
+		if !api(fmt.Sprintf("discussions?per_page=100&page=%d", page), &found) {
+			break
+		}
+		discussions = append(discussions, found...)
+		if len(found) < 100 {
+			break
 		}
 	}
+	d.Events, d.Threads = splitDiscussions(discussions, v.WebURL)
 	var commits []struct {
 		ID            string    `json:"id"`
 		Title         string    `json:"title"`

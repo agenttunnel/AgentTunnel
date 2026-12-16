@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scripted answers by command prefix, for calls whose argument list is long (a
@@ -191,5 +192,139 @@ func TestMergeRequestRefusesBadInputWithoutRunning(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("calls = %v, want none", *calls)
+	}
+}
+
+func TestListRequestsCarriesAssignees(t *testing.T) {
+	row := `{"number":1,"state":"OPEN","assignees":{"nodes":[{"login":"ann"},{"login":"bob"}]}}`
+	gh, calls := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh api graphql": {stdout: `{"data":{"repository":{"pullRequests":{"nodes":[` + row + `]}}}}`},
+	})
+	got := gh.ListRequests(context.Background(), "/repo", ListOpen)
+	if len(got.Requests) != 1 || !slices.Equal(got.Requests[0].Assignees, []string{"ann", "bob"}) {
+		t.Fatalf("github rows = %+v", got.Requests)
+	}
+	if !strings.Contains((*calls)[0], "assignees(first:10){nodes{login}}") {
+		t.Fatalf("query = %s", (*calls)[0])
+	}
+
+	gl, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr list": {stdout: `[{"iid":2,"state":"opened","assignees":[{"username":"ann"},{"username":"bob"}]}]`},
+	})
+	got = gl.ListRequests(context.Background(), "/repo", ListOpen)
+	if len(got.Requests) != 1 || !slices.Equal(got.Requests[0].Assignees, []string{"ann", "bob"}) {
+		t.Fatalf("gitlab rows = %+v", got.Requests)
+	}
+}
+
+const ghThreadsPrefix = "gh api graphql --hostname github.com"
+
+func TestViewRequestReadsGitHubThreads(t *testing.T) {
+	view := `{"number":7,"assignees":[{"login":"ann"}],"comments":[{"author":{"login":"ann"},"body":"general","createdAt":"2026-12-04T00:00:00Z"}]}`
+	long := strings.Repeat("x", maxBodyRunes+5)
+	threads := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+	{"path":"b.go","line":9,"originalLine":8,"comments":{"nodes":[{"author":{"login":"cy"},"body":"` + long + `","url":"u2","createdAt":"2026-12-03T00:00:00Z"}]}},
+	{"path":"a.go","line":null,"originalLine":4,"isResolved":true,"isOutdated":true,"comments":{"nodes":[
+		{"author":{"login":"bob"},"body":"why","url":"u1","createdAt":"2026-12-02T00:00:00Z"},
+		{"author":{"login":"ann"},"body":"because","url":"u1b","createdAt":"2026-12-05T00:00:00Z"},
+		{"author":{"login":"me"},"body":"draft","state":"PENDING","createdAt":"2026-12-06T00:00:00Z"}]}}]}}}}}`
+	c, calls := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh pr view 7":  {stdout: view},
+		ghThreadsPrefix: {stdout: threads},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if !slices.Equal(got.Assignees, []string{"ann"}) {
+		t.Fatalf("assignees = %v", got.Assignees)
+	}
+	if len(got.Threads) != 2 || len(got.Events) != 1 || got.Events[0].Body != "general" {
+		t.Fatalf("threads = %+v, events = %+v", got.Threads, got.Events)
+	}
+	first, second := got.Threads[0], got.Threads[1]
+	if first.Path != "a.go" || first.Line != 4 || !first.Resolved || !first.Outdated || first.URL != "u1" ||
+		len(first.Comments) != 2 || first.Comments[1].Author != "ann" {
+		t.Fatalf("first thread = %+v", first)
+	}
+	if second.Path != "b.go" || second.Line != 9 || len([]rune(second.Comments[0].Body)) != maxBodyRunes+1 {
+		t.Fatalf("second thread = %+v", second)
+	}
+	if want := "-f owner=o -f name=r -F number=7"; !strings.HasSuffix((*calls)[1], want) {
+		t.Fatalf("threads call = %s, want variables %q", (*calls)[1], want)
+	}
+}
+
+func TestViewRequestSurvivesFailedThreads(t *testing.T) {
+	c, _ := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh pr view 7":  {stdout: `{"number":7,"title":"t"}`},
+		ghThreadsPrefix: {stderr: "HTTP 502", err: errors.New("exit 1")},
+	})
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil || got.Title != "t" || got.Threads != nil {
+		t.Fatalf("detail = %+v, err = %v", got, err)
+	}
+
+	gl, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"title":"t","assignees":[{"username":"ann"}]}`},
+	})
+	got, err = gl.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil || got.Title != "t" || got.Threads != nil || !slices.Equal(got.Assignees, []string{"ann"}) {
+		t.Fatalf("detail = %+v, err = %v", got, err)
+	}
+}
+
+func TestViewRequestSplitsGitLabDiscussions(t *testing.T) {
+	page := []string{
+		`{"notes":[{"id":1,"body":"added 1 commit","system":true}]}`,
+		`{"notes":[{"id":2,"body":"general","author":{"username":"ann"},"created_at":"2026-12-01T00:00:00Z"}]}`,
+		`{"notes":[{"id":3,"body":"why","author":{"username":"bob"},"created_at":"2026-12-02T00:00:00Z","resolved":true,` +
+			`"position":{"new_path":"a.go","old_path":"old.go","new_line":null,"old_line":12}},` +
+			`{"id":4,"body":"because","author":{"username":"ann"},"created_at":"2026-12-03T00:00:00Z","resolved":true}]}`,
+	}
+	for len(page) < 100 {
+		page = append(page, `{"notes":[{"id":1,"system":true}]}`)
+	}
+	base := "glab api projects/g%2Fp/merge_requests/7/discussions?per_page=100&page="
+	c, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"web_url":"https://gitlab.com/g/p/-/merge_requests/7"}`},
+		base + "1":       {stdout: "[" + strings.Join(page, ",") + "]"},
+		base + "2": {stdout: `[{"notes":[{"id":5,"body":"newest","author":{"username":"cy"},"created_at":"2026-12-09T00:00:00Z",` +
+			`"position":{"new_path":"b.go","new_line":3}}]}]`},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if len(got.Events) != 1 || got.Events[0].Body != "general" || !strings.HasSuffix(got.Events[0].URL, "/7#note_2") {
+		t.Fatalf("events = %+v", got.Events)
+	}
+	if len(got.Threads) != 2 {
+		t.Fatalf("threads = %+v", got.Threads)
+	}
+	first := got.Threads[0]
+	if first.Path != "a.go" || first.Line != 12 || !first.Resolved || !strings.HasSuffix(first.URL, "#note_3") ||
+		len(first.Comments) != 2 || first.Comments[1].Body != "because" {
+		t.Fatalf("first thread = %+v", first)
+	}
+	if got.Threads[1].Path != "b.go" || got.Threads[1].Resolved {
+		t.Fatalf("second thread = %+v", got.Threads[1])
+	}
+}
+
+// The cap counts comments across threads and keeps the newest.
+func TestReviewThreadsAreCapped(t *testing.T) {
+	thread := func(path string, day, n int) ReviewThread {
+		out := ReviewThread{Path: path}
+		for range n {
+			out.Comments = append(out.Comments, ReviewComment{At: time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)})
+		}
+		return out
+	}
+	got := reviewThreads([]ReviewThread{thread("new", 3, maxEvents-1), thread("old", 1, 2), thread("mid", 2, 2), thread("empty", 4, 0)})
+	if len(got) != 2 || got[0].Path != "mid" || len(got[0].Comments) != 1 || got[1].Path != "new" {
+		t.Fatalf("threads = %d, first = %+v", len(got), got[0].Path)
 	}
 }
