@@ -4,9 +4,10 @@
 // rule re-renders nothing else.
 
 import { useState } from "react";
-import type { AutopilotModelView, AutopilotServeStatus, AutopilotView, SettingsView } from "../lib/appTypes";
+import type { AutopilotView, AutopilotServeStatus, HarnessInfo, SettingsView } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { DecisionServer } from "./DecisionServer";
+import { AutopilotModelsPicker } from "./AutopilotModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 
 const MODES: DropdownOption[] = [
@@ -26,24 +27,19 @@ export function AutopilotSection({
   serving,
   saveSettings,
   onSaved,
-  harnessOptionsFor,
-  modelOptions,
-  refreshModels,
+  harnesses,
 }: {
   rpc: Rpc | null;
   saved: AutopilotView;
   serving?: AutopilotServeStatus;
   saveSettings: (patch: object) => Promise<SettingsView>;
   onSaved: () => void;
-  harnessOptionsFor: (current: string) => DropdownOption[];
-  modelOptions: (harness: string, current: string) => DropdownOption[];
-  refreshModels: (harness: string) => Promise<void>;
+  /** Discovered models per harness, for the models multi-select. */
+  harnesses: HarnessInfo;
 }) {
   const [draft, setDraft] = useState(saved);
   const [error, setError] = useState<string | null>(null);
   const edit = (patch: Partial<AutopilotView>) => setDraft((d) => ({ ...d, ...patch }));
-  const editModel = (i: number, patch: Partial<AutopilotModelView>) =>
-    edit({ models: draft.models.map((m, j) => (i === j ? { ...m, ...patch } : m)) });
 
   const save = async (next: AutopilotView) => {
     if (!rpc) return;
@@ -101,54 +97,12 @@ export function AutopilotSection({
           </label>
           <div className="field" style={{ marginTop: 12 }}>
             <span>Models it may pick, and what each is good for</span>
-            {draft.models.map((m, i) => (
-              // Rows have no id of their own and are only appended or removed.
-              <div className="autopilot-model" key={i}>
-                <Dropdown
-                  value={m.harness}
-                  options={harnessOptionsFor(m.harness)}
-                  onChange={(harness) => {
-                    editModel(i, { harness, model: "" });
-                    refreshModels(harness).catch(() => undefined);
-                  }}
-                />
-                <Dropdown
-                  value={m.model ?? ""}
-                  options={modelOptions(m.harness, m.model ?? "")}
-                  searchable
-                  placeholder="model (default)"
-                  onAdd={(model) => editModel(i, { model })}
-                  addLabel="Use model"
-                  onRefresh={() => refreshModels(m.harness).catch(() => undefined)}
-                  onChange={(model) => editModel(i, { model })}
-                />
-                <input
-                  value={m.note ?? ""}
-                  onChange={(e) => editModel(i, { note: e.target.value })}
-                  placeholder="good for…"
-                  aria-label={`What ${m.harness} ${m.model ?? ""} is good for`}
-                />
-                <button
-                  type="button"
-                  className="sm"
-                  onClick={() => edit({ models: draft.models.filter((_, j) => j !== i) })}
-                  aria-label={`Remove ${m.harness} ${m.model ?? ""}`}
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
-            <button
-              type="button"
-              className="sm"
-              onClick={() =>
-                edit({
-                  models: [...draft.models, { harness: draft.models[draft.models.length - 1]?.harness ?? "claude" }],
-                })
-              }
-            >
-              Add model
-            </button>
+            <AutopilotModelsPicker
+              value={draft.models}
+              onChange={(models) => edit({ models })}
+              models={harnesses.models}
+              harnessOrder={harnesses.all}
+            />
           </div>
           <label className="field" style={{ marginTop: 12 }}>
             <span>Decision server (vLLM or llama.cpp, serving /v1/systemone)</span>

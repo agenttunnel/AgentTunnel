@@ -39,13 +39,13 @@ func Label(h contracts.Harness, model string) string {
 
 func (c Candidate) label() string { return Label(c.Harness, c.Model) }
 
-// Usable drops the models whose harness is off or whose quota is spent, and
-// notes how much quota the rest have used. A harness that reports no quota is
-// assumed to have some.
+// Usable drops the models the user switched off, the ones whose harness is off
+// or whose quota is spent, and notes how much quota the rest have used. A
+// harness that reports no quota is assumed to have some.
 func Usable(models []contracts.AutopilotModel, enabled func(contracts.Harness) bool, limits []contracts.HarnessLimits, now time.Time) []Candidate {
 	var out []Candidate
 	for _, m := range models {
-		if !enabled(m.Harness) {
+		if m.Disabled || !enabled(m.Harness) {
 			continue
 		}
 		status, spent := quota(m, limits, now)

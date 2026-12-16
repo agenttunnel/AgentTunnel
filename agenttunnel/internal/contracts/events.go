@@ -25,6 +25,7 @@ const (
 	EvtModelSet                EventType = "thread.model-set"
 	EvtAutoModeSet             EventType = "thread.automode-set"
 	EvtAutoApprovedModelsSet   EventType = "thread.auto-approved-models-set"
+	EvtAutopilotModelsSet      EventType = "thread.autopilot-models-set"
 	EvtArchiveSet              EventType = "thread.archive-set"
 	EvtGroupSet                EventType = "thread.group-set"
 	EvtThreadSeen              EventType = "thread.seen"
@@ -157,6 +158,9 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[AutoModeSet](data)
 	case EvtAutoApprovedModelsSet:
 		return decodePayload[AutoApprovedModelsSet](data)
+
+	case EvtAutopilotModelsSet:
+		return decodePayload[AutopilotModelsSet](data)
 	case EvtArchiveSet:
 		return decodePayload[ArchiveSet](data)
 	case EvtGroupSet:
@@ -430,6 +434,12 @@ func (AutoModeSet) eventType() EventType { return EvtAutoModeSet }
 type AutoApprovedModelsSet struct{ Models map[string][]string }
 
 func (AutoApprovedModelsSet) eventType() EventType { return EvtAutoApprovedModelsSet }
+
+// AutopilotModelsSet replaces the models Autopilot may pick for this thread.
+// An empty list clears it, so the thread falls back to Settings' list.
+type AutopilotModelsSet struct{ Models []AutopilotModel }
+
+func (AutopilotModelsSet) eventType() EventType { return EvtAutopilotModelsSet }
 
 // ArchiveSet files a thread under Archived or brings it back. An archived
 // thread is hidden from the board's working columns but keeps its history.

@@ -13,6 +13,7 @@ import {
   setupSummary,
   StatusReportsSection,
   TeamSettings,
+  ThreadAutopilotModels,
   threadModeHarness,
   useSchedule,
   type ModeCard,
@@ -391,6 +392,12 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
           />
         )}
         {settings && interviewOn && runtimePickers("Solo", thread?.soloRuntime, setup.setSolo)}
+        <ThreadAutopilotModels
+          settings={settings}
+          thread={thread}
+          setThreadAutopilotModels={setup.setThreadAutopilotModels}
+          harnessInfo={setup.harnessInfo}
+        />
       </section>
 
       <details
