@@ -633,14 +633,47 @@ func (r *Runner) redispatch(ctx context.Context, threadID contracts.ThreadID, ag
 	r.setStatus(ctx, threadID, agentID, contracts.AgentRunning, "")
 }
 
-// AdviseReview notes in the thread when what a turn changed deserves a review.
-// files and changedLines describe the turn's own diff.
-func (r *Runner) AdviseReview(ctx context.Context, threadID contracts.ThreadID, files []string, changedLines int) {
-	if _, ok := r.autopilotConfig(ctx, threadID); !ok {
+// ReviewTurn decides whether the change a finished turn made gets a code review,
+// and when Autopilot is on, opens it with launch. Only an implementation is
+// asked about. A subthread and a workflow stage get advice alone: the thread or
+// the workflow that opened them already says who reads their work.
+func (r *Runner) ReviewTurn(ctx context.Context, threadID contracts.ThreadID, change autopilot.Change, launch func(context.Context) error) {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok {
 		return
 	}
-	if reason := autopilot.ReviewReason(files, changedLines); reason != "" {
-		r.autopilotNote(ctx, threadID, contracts.AutopilotDecision{Kind: contracts.DecisionReview},
-			"Autopilot recommends a review of this turn: "+reason+".")
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || !st.Exists || st.Mode() != contracts.ModeImplement || st.ReviewURL != "" {
+		return
+	}
+	d := autopilot.Review(ctx, askFor(cfg), cfg.Rules, change)
+	if ctx.Err() != nil {
+		return
+	}
+	decision := contracts.AutopilotDecision{Kind: contracts.DecisionReview, Action: contracts.ReviewSkip, Confidence: d.Confidence}
+	why := " (" + sure(d.Confidence) + ")"
+	if d.Fallback != nil {
+		why = fmt.Sprintf(" (decided without the model: %v)", d.Fallback)
+	}
+	if !d.Review {
+		r.autopilotNote(ctx, threadID, decision, "Autopilot sees no need to review this turn"+why+".")
+		return
+	}
+	if d.Reason != "" {
+		why = ": " + d.Reason + why
+	}
+	decision.Action = contracts.ReviewStart
+	switch {
+	case cfg.Mode != contracts.AutopilotOn:
+		r.autopilotNote(ctx, threadID, decision, "Autopilot (shadow) would start a review of this turn"+why+". Nothing changed.")
+	case st.ParentThreadID != "" || st.WorkflowFrom != "":
+		r.autopilotNote(ctx, threadID, decision, "Autopilot recommends a review of this turn"+why+".")
+	default:
+		if err := launch(ctx); err != nil {
+			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot wanted a review of this turn%s but could not start it: %v", why, err))
+			return
+		}
+		decision.Applied = true
+		r.autopilotNote(ctx, threadID, decision, "Autopilot started a review of this turn"+why+". It runs in this thread's review thread.")
 	}
 }

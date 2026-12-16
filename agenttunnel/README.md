@@ -262,7 +262,8 @@ Off by default; turn it on under Settings → Autopilot (`settings.set` with
 setup page can turn Autopilot off for that thread alone (`thread.setAutopilot`).
 A decision model picks, from your rules, quota and the request:
 
-- solo, team or plan-first on a thread's first turn, and the model to use;
+- solo, team or plan-first on a thread's first turn, and the model to use. Work
+  with independent parts that can run in parallel goes to a team, whatever its size;
 - whether that request should be split into subthreads: if so, the lead or solo
   agent is told to start them, and if not, it is not offered them for that turn;
 - whether one of your saved workflows should take that request instead, when
@@ -273,8 +274,12 @@ A decision model picks, from your rules, quota and the request:
 - whether to resume, switch harness or model, or stop when a run fails or is
   rate limited (at most two retries per run).
 
-After a turn that changes sensitive paths, 8 or more files or 300 or more lines,
-it recommends a review. That one is a rule, not the model, and it starts nothing.
+When an implementation turn finishes, it also decides whether the change gets a
+review. If so, it opens the thread's review thread under it, the same one the
+Review stage opens, or asks an existing one for another pass. Sensitive paths, 8 or
+more files and 300 or more lines count towards a review, and decide it when the
+model cannot be reached. A turn that failed, was stopped or changed only Markdown
+is not reviewed. In a subthread or a workflow stage it only recommends one.
 
 Each decision is a note in the thread. *Shadow* records them and changes
 nothing; *On* applies them. A model you change on a thread afterwards is kept.

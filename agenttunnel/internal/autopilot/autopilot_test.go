@@ -258,3 +258,43 @@ func TestPickDecidesSubthreadsAndWorkflow(t *testing.T) {
 		t.Fatalf("route = %+v", route)
 	}
 }
+
+func TestReviewAsksTheModelAndFallsBackToTheRule(t *testing.T) {
+	down := func(context.Context, string, map[string]Question) (map[string]Answer, error) {
+		return nil, errors.New("no server")
+	}
+	auth := Change{Task: "fix login", Files: []string{"internal/auth/login.go"}, Lines: 3}
+	small := Change{Task: "rename it", Files: []string{"a.go"}, Lines: 3}
+	docs := Change{Task: "write docs", Files: []string{"docs/security.md"}, Lines: 900}
+	for name, tc := range map[string]struct {
+		ask    Ask
+		change Change
+		want   bool
+	}{
+		"model wants one":            {answering(map[string]string{"review": "review"}, nil), small, true},
+		"model overrules the rule":   {answering(map[string]string{"review": "skip"}, nil), auth, false},
+		"no model, sensitive change": {down, auth, true},
+		"no model, small change":     {down, small, false},
+		"documents are never asked":  {answering(map[string]string{"review": "review"}, nil), docs, false},
+	} {
+		if got := Review(context.Background(), tc.ask, "", tc.change); got.Review != tc.want {
+			t.Errorf("%s: %+v, want review %v", name, got, tc.want)
+		}
+	}
+
+	var asked map[string]Question
+	var state string
+	inner := answering(map[string]string{"review": "review"}, &asked)
+	Review(context.Background(), func(ctx context.Context, s string, qs map[string]Question) (map[string]Answer, error) {
+		state = s
+		return inner(ctx, s, qs)
+	}, "- always review auth", auth)
+	if !strings.Contains(asked["review"].Instructions, "- always review auth") {
+		t.Errorf("the rules are missing: %q", asked["review"].Instructions)
+	}
+	for _, want := range []string{"fix login", "internal/auth/login.go", "Worth noting: it changes"} {
+		if !strings.Contains(state, want) {
+			t.Errorf("state is missing %q: %q", want, state)
+		}
+	}
+}

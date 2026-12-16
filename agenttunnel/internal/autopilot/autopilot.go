@@ -136,8 +136,8 @@ var splitCriteria = map[string]string{
 }
 
 var flowCriteria = map[string]string{
-	contracts.FlowSolo: "one agent does it directly: a question, a small change, or a well-scoped task",
-	contracts.FlowTeam: "a lead splits it between several agents: large work with independent parts that is already clearly specified",
+	contracts.FlowSolo: "one agent does it directly: a question, a small change, or one well-scoped task whose steps depend on each other",
+	contracts.FlowTeam: "a lead splits it between several agents working in parallel: clearly specified work with two or more independent parts, whatever its size",
 	contracts.FlowPlan: "write a plan for the user to approve before changing anything: vague, risky or architectural work",
 }
 
@@ -388,11 +388,67 @@ const (
 // risky matches paths where a small mistake is expensive.
 var risky = regexp.MustCompile(`(?i)auth|secur|secret|credential|password|token|crypt|payment|billing|migrat|permission`)
 
+// Change is what one finished turn did to its worktree.
+type Change struct {
+	Task  string
+	Files []string
+	Lines int // added plus deleted
+}
+
+// code is the changed files without the documents.
+func (c Change) code() []string {
+	return slices.DeleteFunc(slices.Clone(c.Files), func(f string) bool { return strings.HasSuffix(f, ".md") })
+}
+
+// maxListed bounds the paths the decision model reads.
+const maxListed = 40
+
+// ReviewDecision is whether a change gets a review.
+type ReviewDecision struct {
+	Review     bool
+	Reason     string // the rule's reason, "" when it saw none
+	Confidence float64
+	// Fallback is set when the decision model could not be asked and
+	// ReviewReason decided; it holds why.
+	Fallback error
+}
+
+// Review decides whether a finished change gets a code review. What ReviewReason
+// sees is put to the model as evidence, and decides when there is no answer. A
+// change to documents alone is never asked about.
+func Review(ctx context.Context, ask Ask, rules string, c Change) ReviewDecision {
+	if len(c.code()) == 0 {
+		return ReviewDecision{Confidence: 1}
+	}
+	reason := ReviewReason(c.Files, c.Lines)
+	var state strings.Builder
+	fmt.Fprintf(&state, "Task:\n%s\n\nWhat changed: %d files, %d lines", contextstore.ClipMiddle(strings.TrimSpace(c.Task), 1000), len(c.Files), c.Lines)
+	for _, f := range c.Files[:min(len(c.Files), maxListed)] {
+		state.WriteString("\n- " + f)
+	}
+	if reason != "" {
+		state.WriteString("\nWorth noting: " + reason + ".")
+	}
+	answers, err := ask(ctx, state.String(), map[string]Question{"review": {
+		Type:         "choice",
+		Instructions: withRules("A coding agent finished this work. Should its changes get a code review?", rules),
+		Criteria: map[string]string{
+			contracts.ReviewStart: "start a review: the change adds or alters behaviour, is large, or touches something sensitive where a mistake is expensive",
+			contracts.ReviewSkip:  "no review: a small, low-risk change such as a typo, a label, styling, a version bump or only tests",
+		},
+	}})
+	if err != nil {
+		return ReviewDecision{Review: reason != "", Reason: reason, Fallback: err}
+	}
+	a := answers["review"]
+	return ReviewDecision{Review: a.Choice == contracts.ReviewStart, Reason: reason, Confidence: a.Confidence}
+}
+
 // ReviewReason says why a turn's changes deserve a review, or "" when they do
 // not. It reads the diff, not the request: what was done is better evidence
-// than what was asked, so no model is consulted.
+// than what was asked.
 func ReviewReason(files []string, changedLines int) string {
-	code := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return strings.HasSuffix(f, ".md") })
+	code := Change{Files: files}.code()
 	if len(code) == 0 {
 		return ""
 	}
