@@ -686,6 +686,19 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	if err != nil {
 		return nil, err
 	}
+	var ck *turnCheckpoint
+	finished := false
+	// Deferred before done, so it runs once the turn slot is free. The reply does
+	// not wait for it, and the caller's socket closing cannot cancel it.
+	defer func() {
+		if finished {
+			base := d.baseCtx
+			if base == nil {
+				base = context.WithoutCancel(ctx)
+			}
+			go ck.review(base, text)
+		}
+	}()
 	defer done()
 	// The turn-start gate runs before any agent: the thread's worktree must exist
 	// (cut on the first turn, restored if it vanished) or the turn does not run.
@@ -701,7 +714,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	}
 	// The baseline is taken before the anchor is dispatched, so the turn's
 	// changes start from this snapshot.
-	ck := d.beginCheckpoint(ctx, threadID, &cmd)
+	ck = d.beginCheckpoint(ctx, threadID, &cmd)
 	if err := d.engine.Dispatch(ctx, cmd); err != nil {
 		ck.abandon(ctx)
 		return nil, err
@@ -721,6 +734,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 		}
 		return nil, err
 	}
+	finished = true
 	return map[string]any{"ok": true}, nil
 }
 
@@ -801,12 +815,20 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 		return nil, err
 	}
 	go func() {
+		var ck *turnCheckpoint
+		finished := false
+		// Deferred before done, so it runs once the turn slot is free.
+		defer func() {
+			if finished {
+				ck.review(base, text)
+			}
+		}()
 		defer done()
 		if err := d.ensureWorktree(base, threadID, text); err != nil {
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
 			return
 		}
-		ck := d.beginCheckpoint(base, threadID, &cmd)
+		ck = d.beginCheckpoint(base, threadID, &cmd)
 		if err := d.engine.Dispatch(base, cmd); err != nil {
 			ck.abandon(base)
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
@@ -819,7 +841,9 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 				return
 			}
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
+			return
 		}
+		finished = true
 	}()
 	return map[string]any{"ok": true, "detached": true, "threadId": string(threadID)}, nil
 }

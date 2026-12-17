@@ -72,8 +72,7 @@ const (
 	// DecisionCompact says whether this turn resumes the thread's harness
 	// session or runs from the bounded history digest instead.
 	DecisionCompact = "compact"
-	// DecisionReview advises a review of what a turn changed. It is advice in
-	// every mode; Autopilot never starts a review itself.
+	// DecisionReview says whether what a turn changed gets a review thread.
 	DecisionReview = "review"
 )
 
@@ -81,6 +80,12 @@ const (
 const (
 	CompactKeep   = "keep"
 	CompactDigest = "digest"
+)
+
+// Autopilot review actions.
+const (
+	ReviewStart = "review"
+	ReviewSkip  = "skip"
 )
 
 // Autopilot recovery actions.
