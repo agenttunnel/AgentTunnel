@@ -389,7 +389,7 @@ function ReviewComments({ detail, provider, onRetry }: { detail: PullDetail; pro
       <summary>Review comments{count && ` (${count})`}</summary>
       {threadsError && (
         <p className="prs-problem" role="alert">
-          Review comments could not be read: {threadsError}{" "}
+          {threadsError.charAt(0).toUpperCase() + threadsError.slice(1)}{" "}
           <button type="button" className="sm" onClick={onRetry}>
             Retry
           </button>
