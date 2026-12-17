@@ -1,7 +1,20 @@
 // Review requests: link parsing, request labels and numbers.
 // Run with: npm test (bun test tests, no extra dependencies).
 import { expect, test } from "bun:test";
-import { parseReviewLinks, requestLabel, requestNumber, groupByProject, startReviews } from "../src/lib/reviewBatch";
+import {
+  allFailed,
+  beginRun,
+  clearFailures,
+  endRun,
+  failureText,
+  groupByProject,
+  parseReviewLinks,
+  requestLabel,
+  requestNumber,
+  retrySetup,
+  reviewRun,
+  startReviews,
+} from "../src/lib/reviewBatch";
 
 test("links split on lines, spaces and commas, drop duplicates, and keep their order", () => {
   const text = [
@@ -111,4 +124,43 @@ test("the reused thread takes its project's requests and is never deleted", asyn
   const outcome = await startReviews(refused, groups, setup, "go", reuse);
   expect(outcome.failed.map((f) => [f.projectId, f.opened])).toEqual([["a", true]]);
   expect(refused.methods("current")).not.toContain("thread.delete");
+});
+
+test("one batch runs at a time, and its outcome outlives the picker", () => {
+  const setup = { runtime: { harness: "codex" }, agents: 3 };
+  expect(beginRun(groups, "setup-thread")).toBe(true);
+  expect(reviewRun.get().run).toMatchObject({ starting: true, requests: 3, filling: "setup-thread" });
+  expect(beginRun(groups, null)).toBe(false);
+  expect(reviewRun.get().run.filling).toBe("setup-thread");
+
+  const failures = [{ projectId: "b", projectName: "B", message: "no origin" }];
+  endRun(groups, failures, setup);
+  const last = reviewRun.get().run;
+  expect(last).toMatchObject({ starting: false, filling: null, failures });
+  // Only what started leaves the selection.
+  expect([...last.taken]).toEqual([link("a", 1).url]);
+
+  // Trying the failed project again keeps the reviewers and runtime.
+  expect(retrySetup(last, [groups[1]!])).toEqual(setup);
+  expect(retrySetup(last, [groups[0]!])).toBeUndefined();
+  clearFailures();
+  expect(reviewRun.get().run.failures).toEqual([]);
+  expect(retrySetup(reviewRun.get().run, [groups[1]!])).toBeUndefined();
+});
+
+test("links opened on an unstarted thread leave the selection and are not retried", () => {
+  beginRun(groups, null);
+  endRun(groups, [{ projectId: "a", projectName: "A", message: "not started", opened: true }], {
+    runtime: { harness: "codex" },
+  });
+  const last = reviewRun.get().run;
+  expect(last.taken.size).toBe(3);
+  expect(retrySetup(last, [groups[0]!])).toBeUndefined();
+  clearFailures();
+});
+
+test("a failure before anything starts is reported for every project", () => {
+  const { started, failed } = allFailed(groups, new Error("Not connected"));
+  expect(started).toEqual([]);
+  expect(failureText(failed)).toBe("Some reviews did not start.\nA: Not connected\nB: Not connected");
 });

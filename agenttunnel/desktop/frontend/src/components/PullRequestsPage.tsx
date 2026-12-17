@@ -6,8 +6,10 @@ import {
   UNASSIGNED,
   ago,
   assigneeNames,
+  dropVanished,
   filterRows,
   groupRows,
+  latestPicks,
   mergeListings,
   sortRows,
   type Filters,
@@ -16,7 +18,8 @@ import {
   type RequestState,
   type SortKey,
 } from "../lib/pullRequests";
-import { MAX_REVIEW_REQUESTS, groupByProject, type FailedReview, type ReviewGroup } from "../lib/reviewBatch";
+import { MAX_REVIEW_REQUESTS, clearFailures, groupByProject, reviewRun, type ReviewGroup } from "../lib/reviewBatch";
+import { useStoreField } from "../lib/store";
 import { Checks, PullRequestDetail, StateIcon } from "./PullRequestDetail";
 
 /** A listing this old is read again when the page opens; younger ones show as they are. */
@@ -41,9 +44,10 @@ export type PullRequestsProps = {
   projectId?: string;
   /** Opens the request in a new review thread of its project. Throws the reason on failure. */
   onReview: (projectId: string, url: string) => Promise<void>;
-  /** Starts one review thread per group and returns the groups that failed.
-   * When none did, the caller has already moved to the first thread. */
-  onStartReviews: (groups: ReviewGroup[]) => Promise<FailedReview[]>;
+  /** Starts one review thread per group, reporting through `reviewRun`. `here`
+   * says whether this list is still up: if it is not, the caller shows the
+   * failures itself and moves nobody. */
+  onStartReviews: (groups: ReviewGroup[], here: () => boolean) => Promise<void>;
 };
 
 /**
@@ -68,8 +72,14 @@ export const PullRequestsPage = memo(function PullRequestsPage({
   // The requests picked for review, by link: kept while the list is searched,
   // filtered or scoped to one project, and dropped with the request state.
   const [chosen, setChosen] = useState<ReadonlyMap<string, PullRow>>(new Map());
-  const [failures, setFailures] = useState<FailedReview[]>([]);
-  const [starting, setStarting] = useState(false);
+  const { starting, requests, failures, taken } = useStoreField(reviewRun, "run");
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
   // Only the latest load may write, so switching state never mixes listings.
   const loadSeq = useRef(0);
 
@@ -125,13 +135,25 @@ export const PullRequestsPage = memo(function PullRequestsPage({
   const many = inScope.length > 1;
 
   const names = useMemo(() => assigneeNames(listed.rows, filters.assignee), [listed, filters.assignee]);
-  const picks = useMemo(() => groupByProject(chosen.values(), projects), [chosen, projects]);
+  const picks = useMemo(() => groupByProject(latestPicks(chosen.values(), listed.rows), projects), [chosen, listed, projects]);
   const count = picks.reduce((n, g) => n + g.urls.length, 0);
   const over = picks.find((g) => g.urls.length > MAX_REVIEW_REQUESTS);
 
+  // What started leaves the selection; a project that failed stays picked.
+  useEffect(() => {
+    setChosen((prev) => {
+      const next = [...prev].filter(([url]) => !taken.has(url));
+      return next.length === prev.size ? prev : new Map(next);
+    });
+  }, [taken]);
+  // A request merged or closed since it was picked has no row left to untick.
+  useEffect(() => {
+    setChosen((prev) => dropVanished(prev, listings, listed.rows));
+  }, [listings, listed]);
+
   const clearChosen = () => {
     setChosen(new Map());
-    setFailures([]);
+    clearFailures();
   };
   const check = useCallback((row: PullRow, on: boolean) => {
     setChosen((prev) => {
@@ -141,23 +163,7 @@ export const PullRequestsPage = memo(function PullRequestsPage({
       return next;
     });
   }, []);
-  const startPicked = async () => {
-    setStarting(true);
-    setFailures([]);
-    let failed: FailedReview[];
-    try {
-      failed = await onStartReviews(picks);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      failed = picks.map((g) => ({ projectId: g.projectId, projectName: g.projectName, message }));
-    }
-    // What started leaves the selection; a project that failed stays picked.
-    const retry = new Set(failed.filter((f) => !f.opened).map((f) => f.projectId));
-    const done = new Set(picks.filter((g) => !retry.has(g.projectId)).flatMap((g) => g.urls));
-    setChosen((prev) => new Map([...prev].filter(([url]) => !done.has(url))));
-    setFailures(failed);
-    setStarting(false);
-  };
+  const startPicked = () => void onStartReviews(picks, () => live.current);
 
   const select = useCallback((row: PullRow) => setSelected(row), []);
   const changed = useCallback(() => void load(true), [load]);
@@ -251,13 +257,13 @@ export const PullRequestsPage = memo(function PullRequestsPage({
         </button>
       </div>
 
-      {(count > 0 || failures.length > 0) && (
+      {(starting || count > 0 || failures.length > 0) && (
         <div className="prs-selection" role="group" aria-label="Selected requests">
-          <span aria-live="polite">{count} selected</span>
+          <span aria-live="polite">{starting && count === 0 ? `${requests} requests` : `${count} selected`}</span>
           <button type="button" onClick={clearChosen} disabled={starting}>
             Clear
           </button>
-          <button type="button" className="primary" disabled={starting || count === 0 || !!over} onClick={() => void startPicked()}>
+          <button type="button" className="primary" disabled={starting || count === 0 || !!over} onClick={startPicked}>
             {starting ? "Checking out…" : picks.length > 1 ? `Start ${picks.length} reviews` : "Start review"}
           </button>
           {over && (

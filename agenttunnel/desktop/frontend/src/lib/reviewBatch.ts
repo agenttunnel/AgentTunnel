@@ -1,5 +1,6 @@
 import type { LeadRuntimeView } from "./appTypes";
 import type { Rpc } from "./rpc";
+import { createStore } from "./store";
 import { createParams } from "./threads";
 
 /** The most requests one review takes; the daemon refuses more. */
@@ -153,4 +154,61 @@ export async function startReviews(
     started: results.flatMap((r) => ("threadId" in r ? [r] : [])),
     failed: results.flatMap((r) => ("message" in r ? [r] : [])),
   };
+}
+
+/** The batch of reviews being started, or how the last one ended. It lives
+ * outside the pickers, so closing one forgets nothing. */
+export type ReviewRun = {
+  starting: boolean;
+  /** How many requests the running batch is checking out. */
+  requests: number;
+  /** The setup thread the running batch is filling. */
+  filling: string | null;
+  /** Links the last batch took, for a picker to drop from its selection. */
+  taken: ReadonlySet<string>;
+  failures: FailedReview[];
+  /** What the failed projects were to run with. */
+  setup: ReviewSetup | null;
+};
+
+const IDLE: ReviewRun = { starting: false, requests: 0, filling: null, taken: new Set(), failures: [], setup: null };
+
+export const reviewRun = createStore<{ run: ReviewRun }>({ run: IDLE });
+const setRun = reviewRun.setter("run");
+
+/** Marks a batch as running. False while another one is: only one runs at a
+ * time, so no request is checked out twice. */
+export function beginRun(groups: ReviewGroup[], filling: string | null): boolean {
+  if (reviewRun.get().run.starting) return false;
+  setRun({ ...IDLE, starting: true, requests: groups.reduce((n, g) => n + g.urls.length, 0), filling });
+  return true;
+}
+
+/** Records how the running batch ended. A project that failed keeps its picks,
+ * unless its links are already open on a thread. */
+export function endRun(groups: ReviewGroup[], failures: FailedReview[], setup: ReviewSetup | null): void {
+  const kept = new Set(failures.filter((f) => !f.opened).map((f) => f.projectId));
+  const taken = new Set(groups.filter((g) => !kept.has(g.projectId)).flatMap((g) => g.urls));
+  setRun({ ...IDLE, taken, failures, setup: failures.length > 0 ? setup : null });
+}
+
+export function clearFailures(): void {
+  setRun((run) => (run.failures.length > 0 || run.setup ? { ...run, failures: [], setup: null } : run));
+}
+
+/** The last batch's setup, when these groups try one of its failed projects again. */
+export function retrySetup(last: ReviewRun, groups: ReviewGroup[]): ReviewSetup | undefined {
+  const again = groups.some((g) => last.failures.some((f) => !f.opened && f.projectId === g.projectId));
+  return again ? (last.setup ?? undefined) : undefined;
+}
+
+/** Every group failing for one reason, such as no connection. */
+export function allFailed(groups: ReviewGroup[], reason: unknown): StartedReviews {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  return { started: [], failed: groups.map(({ projectId, projectName }) => ({ projectId, projectName, message })) };
+}
+
+/** The failures as one message, for when no picker is left to list them. */
+export function failureText(failures: FailedReview[]): string {
+  return ["Some reviews did not start.", ...failures.map((f) => `${f.projectName}: ${f.message}`)].join("\n");
 }

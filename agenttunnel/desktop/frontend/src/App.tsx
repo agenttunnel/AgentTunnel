@@ -114,13 +114,19 @@ import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import { soloHue } from "./lib/soloIdentity";
 import {
+  allFailed,
+  beginRun,
   createReviewThread,
+  endRun,
+  failureText,
   openRequests,
   requestNumber,
+  retrySetup,
+  reviewRun,
   startReviews,
-  type FailedReview,
   type ReviewGroup,
   type ReviewSetup,
+  type StartedReviews,
 } from "./lib/reviewBatch";
 import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
@@ -2243,37 +2249,57 @@ export default function App() {
   );
 
   /** Starts a review thread per project for the picked requests. From a new
-   * review's setup, that thread takes its own project's requests. Goes to the
-   * first started thread unless a project failed, which keeps the list up. */
-  const startPickedReviews = useLatestCallback(async (groups: ReviewGroup[]): Promise<FailedReview[]> => {
+   * review's setup, that thread takes its own project's requests. While the
+   * list that asked is still up, goes to the first started thread unless a
+   * project failed; once it is gone, only reports the failures. */
+  const startPickedReviews = useLatestCallback(async (groups: ReviewGroup[], here: () => boolean) => {
     const rpc = rpcRef.current;
-    if (!rpc) throw new Error("Not connected");
     const from =
       browseFrom && thread?.id === browseFrom && thread.interview && !thread.reviewUrl && !thread.messages?.length
         ? thread
         : null;
     const reuse = from && browseHome ? { projectId: browseHome, threadId: from.id } : undefined;
-    const setup = { runtime: from?.soloRuntime ?? reviewRuntime(), agents: from?.reviewAgents };
-    const ordered = [...groups].sort(
-      (a, b) => Number(b.projectId === reuse?.projectId) - Number(a.projectId === reuse?.projectId),
-    );
-    const { started, failed } = await startReviews(rpc, ordered, setup, INTERVIEW_OPENER, reuse);
+    const last = reviewRun.get().run;
+    if (!beginRun(groups, groups.some((g) => g.projectId === reuse?.projectId) ? reuse!.threadId : null)) return;
+    let setup: ReviewSetup | null = null;
+    let result: StartedReviews;
+    try {
+      if (!rpc) throw new Error("Not connected");
+      setup = from
+        ? { runtime: from.soloRuntime ?? reviewRuntime(), agents: from.reviewAgents }
+        : (retrySetup(last, groups) ?? { runtime: reviewRuntime() });
+      const ordered = [...groups].sort(
+        (a, b) => Number(b.projectId === reuse?.projectId) - Number(a.projectId === reuse?.projectId),
+      );
+      result = await startReviews(rpc, ordered, setup, INTERVIEW_OPENER, reuse);
+    } catch (e) {
+      result = allFailed(groups, e);
+    }
+    const { started, failed } = result;
     for (const { threadId } of started) {
       setTurnBusy(threadId, true);
       noteDetachedTurn(threadId);
     }
     if (from && started.length > 0) rememberMode(from.soloRuntime);
-    // The threads exist whether or not the list can be read again right now.
+    // The threads exist whether or not they can be read again right now.
     await reloadThreads().catch(() => undefined);
-    if (from) refresh(from.id).catch(() => undefined);
+    // Read before the run ends, so the setup's start button does not come back on.
+    if (from) await refresh(from.id).catch(() => undefined);
+    endRun(groups, failed, setup);
+    if (reuse && activeIdRef.current === reuse.threadId && started.some((s) => s.threadId === reuse.threadId)) {
+      setSetupReadyId(reuse.threadId);
+    }
+    if (!here()) {
+      if (failed.length > 0) setError(failureText(failed), activeIdRef.current ?? from?.id ?? null);
+      return;
+    }
     const first = started[0];
     if (first && failed.length === 0) {
       pinnedRef.current = true;
       setSetupReadyId(first.threadId);
       setBrowseFrom(null);
-      if (first.threadId !== activeId) showReviewThread(first.projectId, first.threadId);
+      if (first.threadId !== activeIdRef.current) showReviewThread(first.projectId, first.threadId);
     }
-    return failed;
   });
   useEscapeClose(() => setBrowseFrom(null), !!browseFrom);
 

@@ -6,7 +6,10 @@ import {
   assigneeNames,
   checksSummary,
   commentCounts,
+  countLabel,
+  dropVanished,
   groupThreads,
+  latestPicks,
   filterRows,
   groupRows,
   mergeListings,
@@ -137,4 +140,50 @@ test("inline threads group by file and count as comments", () => {
   ];
   expect(commentCounts({ events, threads } as unknown as PullDetail)).toEqual({ general: 1, inline: 4 });
   expect(commentCounts({} as PullDetail)).toEqual({ general: 0, inline: 0 });
+});
+
+describe("a selection across refreshes", () => {
+  const picked = (listings: [string, RepoListing][]) => {
+    const { rows } = mergeListings(projects, new Map(listings));
+    return new Map(rows.map((r) => [r.url, r]));
+  };
+  const chosen = picked([["a", ready([row(1), row(2)])]]);
+  const after = (listings: [string, RepoListing][], inView = projects) => {
+    const map = new Map(listings);
+    return [...dropVanished(chosen, map, mergeListings(inView, map).rows).keys()];
+  };
+  const both = [row(1).url, row(2).url];
+
+  test("drops a request its project no longer lists", () => {
+    expect(after([["a", ready([row(1)])]])).toEqual([row(1).url]);
+    expect(after([["a", ready([], { total: 0 })]])).toEqual([]);
+  });
+
+  test("keeps everything on a failed, clipped or absent listing", () => {
+    expect(after([["a", { status: "error", requests: [] }]])).toEqual(both);
+    expect(after([["a", ready([row(1)], { total: 40 })]])).toEqual(both);
+    // GitLab says no total, so a full page may have left some out.
+    expect(after([["a", ready(Array.from({ length: 100 }, (_, i) => row(100 + i)), { provider: "gitlab" })]])).toEqual(both);
+    // Scoped to another project.
+    expect(after([["b", ready([row(9)], { repo: "github.com/o/other" })]])).toEqual(both);
+  });
+
+  test("returns the same map when nothing left", () => {
+    expect(dropVanished(chosen, new Map(), [])).toBe(chosen);
+  });
+
+  test("a pick follows its request to the project that now lists it", () => {
+    const early = picked([["b", ready([row(1)])]]);
+    expect(early.get(row(1).url)?.projectId).toBe("b");
+    const rows = mergeListings(projects, new Map([["a", ready([row(1)])], ["b", ready([row(1)])]])).rows;
+    expect(latestPicks(early.values(), rows).map((r) => r.projectId)).toEqual(["a"]);
+    expect(latestPicks(early.values(), []).map((r) => r.projectId)).toEqual(["b"]);
+  });
+});
+
+test("a partial comment count is never shown as the whole", () => {
+  expect(countLabel(0, false)).toBe("0");
+  expect(countLabel(200, false)).toBe("200");
+  expect(countLabel(200, true)).toBe("200+");
+  expect(countLabel(0, true)).toBe("");
 });

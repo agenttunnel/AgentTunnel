@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
-import { MAX_REVIEW_REQUESTS, parseReviewLinks } from "../lib/reviewBatch";
+import { MAX_REVIEW_REQUESTS, parseReviewLinks, reviewRun } from "../lib/reviewBatch";
+import { useStoreField } from "../lib/store";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
   firstHarness,
@@ -102,6 +103,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
     unschedule: setup.unschedule,
   });
   const linkRef = useRef<HTMLTextAreaElement>(null);
+  // Requests picked from the list are being checked out onto this thread.
+  const run = useStoreField(reviewRun, "run");
+  const filling = !!thread && run.filling === thread.id;
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
   const reviewLinks = parseReviewLinks(reviewText);
@@ -142,7 +146,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
   }, [openError]);
 
   const start = async () => {
-    if (reviewTooMany) return;
+    if (reviewTooMany || filling) return;
     // A review opened on a link must have the request's head checked out before
     // the first pass reads it; a link that cannot be opened keeps the wizard here.
     if (reviewPending) {
@@ -249,7 +253,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
               <textarea
                 ref={linkRef}
                 value={openedLinks ? openedLinks.join("\n") : reviewText}
-                disabled={opening || !!thread?.reviewUrl}
+                disabled={opening || filling || !!thread?.reviewUrl}
                 rows={Math.min(Math.max(openedLinks?.length ?? reviewLinks.length, 1), 4)}
                 placeholder={`https://github.com/owner/repo/pull/123\nOne link per line, up to ${MAX_REVIEW_REQUESTS}`}
                 spellCheck={false}
@@ -282,7 +286,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
               )}
             </label>
             <div className="wizard-browse">
-              <button type="button" onClick={onBrowse} disabled={opening || !!thread?.reviewUrl}>
+              <button type="button" onClick={onBrowse} disabled={opening || (!!thread?.reviewUrl && !filling)}>
                 Browse open requests
               </button>
             </div>
@@ -443,11 +447,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
               ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
               : setupSummary(thread)}
         </span>
-        {sched.action ? (
+        {sched.action && !filling ? (
           <ScheduleButton action={sched.action} className="wizard-start" />
         ) : (
-          <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
-            {opening ? "Fetching the request..." : startLabel}
+          <button type="button" className="primary wizard-start" disabled={opening || filling} onClick={() => void start()}>
+            {opening || filling ? "Fetching the request..." : startLabel}
           </button>
         )}
       </div>

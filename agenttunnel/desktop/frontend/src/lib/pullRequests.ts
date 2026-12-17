@@ -74,6 +74,10 @@ export type PullDetail = PullSummary & {
   /** Inline review comments, oldest thread first. `events` holds the rest. */
   threads?: PullThread[];
   conflicting?: boolean;
+  /** `threads` holds only part of the inline comments. */
+  threadsClipped?: boolean;
+  /** Why the inline comments could not be read, in full or in part. */
+  threadsError?: string;
 };
 
 export type PullRow = PullSummary & {
@@ -133,6 +137,39 @@ export function mergeListings(
     }
   }
   return out;
+}
+
+/** How many requests of a state the daemon reads at most. */
+const LISTING_PAGE = 100;
+
+/** A listing holding every request of its state, so a link it lacks is gone.
+ * GitLab says no total, so there a full page may have left some out. */
+function complete({ status, total, requests }: RepoListing): boolean {
+  return status === "ready" && (total ? requests.length >= total : requests.length < LISTING_PAGE);
+}
+
+/** The picks without those that left the forge's listing (merged or closed):
+ * the pick's project listed everything and it was not there, and no other row
+ * in view has it. A failed or clipped listing drops nothing. Returns `chosen`
+ * itself when all stay. */
+export function dropVanished(
+  chosen: ReadonlyMap<string, PullRow>,
+  listings: ReadonlyMap<string, RepoListing>,
+  rows: PullRow[],
+): ReadonlyMap<string, PullRow> {
+  const inView = new Set(rows.map((r) => r.url));
+  const kept = [...chosen].filter(([url, pick]) => {
+    const listing = listings.get(pick.projectId);
+    return inView.has(url) || !listing || !complete(listing) || listing.requests.some((r) => r.url === url);
+  });
+  return kept.length === chosen.size ? chosen : new Map(kept);
+}
+
+/** Each pick as the rows now have it. Two clones of one repository can hand a
+ * request from one project to the other as their listings load. */
+export function latestPicks(chosen: Iterable<PullRow>, rows: PullRow[]): PullRow[] {
+  const latest = new Map(rows.map((r) => [r.url, r]));
+  return [...chosen].map((pick) => latest.get(pick.url) ?? pick);
 }
 
 export type SortKey = "updated" | "created" | "size" | "title";
@@ -228,6 +265,13 @@ export function commentCounts(detail: PullDetail): { general: number; inline: nu
     general: (detail.events ?? []).filter((e) => e.kind !== "commit").length,
     inline: (detail.threads ?? []).reduce((n, t) => n + t.comments.length, 0),
   };
+}
+
+/** A comment count that does not pass a part off as the whole: "12", "200+",
+ * or nothing when none of an incomplete set was read. */
+export function countLabel(count: number, partial: boolean): string {
+  if (!partial) return String(count);
+  return count > 0 ? `${count}+` : "";
 }
 
 /** "9m ago", "3h ago", "27d ago". */
