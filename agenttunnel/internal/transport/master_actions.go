@@ -114,14 +114,11 @@ func (d *Dispatcher) startMasterThread(ctx context.Context, a orchestrator.Maste
 // sendMasterMessage steers the thread when a turn is already running, and
 // otherwise starts a turn on the message, detached so the reply does not wait.
 func (d *Dispatcher) sendMasterMessage(ctx context.Context, id contracts.ThreadID, text string) error {
-	st, err := d.engine.State(ctx, id)
+	_, err := d.requireThread(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !st.Exists {
-		return fmt.Errorf("thread %q does not exist", id)
-	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return d.steerThread(ctx, id, text, text, nil, nil)
 	}
 	_, err = d.startDetachedTurn(ctx, id, text, contracts.Command{

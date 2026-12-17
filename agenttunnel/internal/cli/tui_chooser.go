@@ -178,6 +178,15 @@ func (m *tuiModel) chooserBox(cols, rows int) ([]tuiRow, int) {
 		}
 		lines = append(lines, hint)
 	}
+	// The hint yields before any destination does: the width-break path above
+	// can leave a hinted layout taller than the room, and the keys it names
+	// are already in the footer under the box.
+	if len(lines) > room && hinted {
+		lines = lines[:len(lines)-1]
+		if columns == 1 {
+			lines = lines[:len(lines)-1]
+		}
+	}
 	if len(lines) > room {
 		lines = lines[len(lines)-room:]
 	}

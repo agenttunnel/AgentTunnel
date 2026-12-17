@@ -541,3 +541,56 @@ func TestSavedWorkflowRunsTwiceWithItsOwnTasks(t *testing.T) {
 		t.Fatalf("a run changed the saved workflow: %+v", after)
 	}
 }
+
+// A run paused at its gate is edited: one pending build is removed and a new
+// one added. Approving the gate runs the new build on its own thread, and the
+// removed one never starts.
+func TestWorkflowRunEditAddsAndRemovesSteps(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.withWorkflowScript(workflowScript(t.TempDir()))
+	store := openWorkflowStore(t)
+	f.disp.workflows = store
+	ctx := context.Background()
+	stop := f.disp.StartWorkflows(ctx)
+	defer stop()
+
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: authWorkflow(), ProjectID: f.projectID, Task: "login with passkeys"})
+	if err != nil {
+		t.Fatalf("WorkflowBegin: %v", err)
+	}
+	f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Nodes["h"].Status == workflow.StatusWaiting })
+
+	swapBuild := func() workflow.Workflow {
+		def := authWorkflow()
+		def.Nodes = append(def.Nodes[:5], workflow.Node{ID: "ic", Key: "c", Kind: workflow.KindImplement, Label: "Build C",
+			Runtimes: []contracts.LeadRuntime{{Harness: contracts.HarnessCodex}}, Instructions: "ROLE:IMPLEMENT"})
+		def.Edges = append(def.Edges[:5], workflow.Edge{From: "h", To: "ic"})
+		return def
+	}
+	edited, err := f.disp.WorkflowEdit(ctx, run.ID, swapBuild())
+	if err != nil {
+		t.Fatalf("WorkflowEdit: %v", err)
+	}
+	if _, ok := edited.Nodes["ib"]; ok || edited.Nodes["ic"].Status != workflow.StatusPending {
+		t.Fatalf("edited nodes = %+v, want ib gone and ic pending", edited.Nodes)
+	}
+
+	// Rewriting what already ran is refused, and leaves the run as it was.
+	rewrite := swapBuild()
+	rewrite.Nodes[1].Kind = workflow.KindPlan
+	if _, err := f.disp.WorkflowEdit(ctx, run.ID, rewrite); err == nil {
+		t.Fatal("changing the finished design's kind was allowed")
+	}
+
+	if _, err := f.disp.WorkflowDecide(ctx, run.ID, "h", workflow.Decision{Action: workflow.DecideApprove}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
+	c := f.state(contracts.ThreadID(done.Nodes["ic"].ThreadID))
+	if c.SoloRuntime == nil || c.SoloRuntime.Harness != contracts.HarnessCodex {
+		t.Fatalf("added build runs on %+v, want codex", c.SoloRuntime)
+	}
+	if len(f.threadsFrom(contracts.ThreadID(done.Nodes["r"].ThreadID))) != 2 {
+		t.Fatalf("threads stacked on the review = %v, want build A and the added build C", f.threadsFrom(contracts.ThreadID(done.Nodes["r"].ThreadID)))
+	}
+}

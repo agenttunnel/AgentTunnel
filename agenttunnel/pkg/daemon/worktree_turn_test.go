@@ -151,7 +151,7 @@ func TestTurnCutsWorktreeAndAgentsRunInIt(t *testing.T) {
 	call(t, c, "turn", "thread.turn.start", map[string]any{"threadId": id, "text": "build the feature"})
 
 	ref := threadRef(t, d, id)
-	if ref.Inherited || !strings.HasPrefix(ref.Branch, "agenttunnel/feature-") {
+	if ref.Inherited || !strings.HasPrefix(ref.Branch, "feature-") {
 		t.Fatalf("ref = %+v", ref)
 	}
 	if !strings.HasPrefix(ref.Path, worktree.Dir(repo)+string(filepath.Separator)) {

@@ -130,6 +130,19 @@ export function DeliverablesPage({
             })}
           </nav>
           <article className="dv-preview">
+            {selected !== null && (
+              <header className="dv-preview-head">
+                <span className="dv-thread" title={selected.path}>
+                  {selected.name}
+                </span>
+                <button
+                  className="dv-open"
+                  onClick={() => onOpenThread(selected.projectId, selected.threadId)}
+                >
+                  Open thread
+                </button>
+              </header>
+            )}
             {selected === null ? null : readError !== null ? (
               <p className="hint err-text">{readError}</p>
             ) : text === null ? (

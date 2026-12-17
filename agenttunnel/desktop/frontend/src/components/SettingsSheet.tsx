@@ -3,7 +3,7 @@
 // refills them without holding them as state. Daemon settings and the
 // harness list stay with App, which other panels read too.
 
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type {
   DependencyView,
   HarnessInfo,
@@ -16,6 +16,7 @@ import { createStore, useStoreField } from "../lib/store";
 import { switchProps } from "../lib/switchProps";
 import { THEMES, applyTheme, loadTheme, onRemoteTheme, type ThemeId } from "../lib/themes";
 import { MINIMAL_MODULES, setMinimal, setMinimalModule, useMinimal } from "../lib/minimal";
+import { setVimMode, useVimMode } from "../lib/vimMode";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { AutopilotSection } from "./AutopilotSection";
 import { BrowserNotifyToggle } from "./BrowserNotifyToggle";
@@ -77,6 +78,8 @@ export const SettingsSheet = memo(function SettingsSheet({
   attached,
   keepRunning,
   onToggleKeepRunning,
+  island,
+  onToggleIsland,
   onSaveThreadDefaults,
   onClose,
   harnessOptionsFor,
@@ -95,6 +98,9 @@ export const SettingsSheet = memo(function SettingsSheet({
   attached: boolean;
   keepRunning: boolean;
   onToggleKeepRunning: (enabled: boolean) => void;
+  /** The saved status island flag; null where the shell has no island. */
+  island: boolean | null;
+  onToggleIsland: (enabled: boolean) => void;
   onSaveThreadDefaults: () => void;
   onClose: () => void;
   harnessOptionsFor: (current: string) => DropdownOption[];
@@ -119,6 +125,25 @@ export const SettingsSheet = memo(function SettingsSheet({
   const deps = useStoreField(settingsForm, "deps");
   const depsError = useStoreField(settingsForm, "depsError");
   const [depsBusy, setDepsBusy] = useState(false);
+  const vim = useVimMode();
+  const [query, setQuery] = useState("");
+  const [noMatch, setNoMatch] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // Sections the query does not match are hidden in place: each one keeps its
+  // own state, and React never re-renders them just to filter.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const needle = query.trim().toLowerCase();
+    let shown = 0;
+    for (const section of Array.from(body.querySelectorAll<HTMLElement>(":scope > section"))) {
+      const match = !needle || (section.textContent ?? "").toLowerCase().includes(needle);
+      section.hidden = !match;
+      if (match) shown++;
+    }
+    setNoMatch(shown === 0);
+  }, [query, settings]);
 
   const pickTheme = (id: ThemeId) => {
     setTheme(id);
@@ -234,7 +259,17 @@ export const SettingsSheet = memo(function SettingsSheet({
             <button onClick={onClose}>Close</button>
           </div>
         </div>
-        <div className="sheet-body">
+        <div className="set-search">
+          <input
+            type="search"
+            placeholder="Search settings"
+            aria-label="Search settings"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <div className="sheet-body" ref={bodyRef}>
+          {noMatch && <p className="hint set-none">No settings match “{query.trim()}”.</p>}
           <section className="set-section">
             <h4>Appearance</h4>
             <p className="hint">
@@ -261,6 +296,16 @@ export const SettingsSheet = memo(function SettingsSheet({
               ))}
             </div>
           </section>
+          <section className="set-section">
+            <h4>Editor</h4>
+            <p className="hint">
+              Vim keybindings in the code editor. Esc returns to normal mode, i inserts, and :w saves.
+              The Vim button in the editor's status bar changes the same setting.
+            </p>
+            <div className={`toggle ${vim ? "on" : ""}`} {...switchProps(vim, () => setVimMode(!vim))}>
+              <span className="sw" /> Vim keybindings
+            </div>
+          </section>
           <MinimalSection />
           <section className="set-section">
             <h4>New thread defaults</h4>
@@ -285,6 +330,21 @@ export const SettingsSheet = memo(function SettingsSheet({
                 {...switchProps(keepRunning, () => onToggleKeepRunning(!keepRunning))}
               >
                 <span className="sw" /> Keep daemon running after the window closes
+              </div>
+            </section>
+          )}
+          {island !== null && (
+            <section className="set-section">
+              <h4>Status island</h4>
+              <p className="hint">
+                The pill around the notch that shows running threads and questions waiting on
+                you. Changes apply the next time the app starts.
+              </p>
+              <div
+                className={`toggle ${island ? "on" : ""}`}
+                {...switchProps(island, () => onToggleIsland(!island))}
+              >
+                <span className="sw" /> Show the status island in the notch
               </div>
             </section>
           )}
@@ -337,19 +397,6 @@ export const SettingsSheet = memo(function SettingsSheet({
               </button>
             </div>
           </section>
-          {settings.autopilot && (
-            <AutopilotSection
-              rpc={rpc}
-              saved={settings.autopilot}
-              serving={settings.autopilotServe}
-              saveSettings={saveSettings}
-              onSaved={flashSaved}
-              harnessOptionsFor={harnessOptionsFor}
-              modelOptions={modelOptions}
-              refreshModels={refreshModels}
-            />
-          )}
-
           <section className="set-section">
             <h4>Harnesses</h4>
             <p className="hint">Disable a harness to remove it from every role.</p>
@@ -474,56 +521,69 @@ export const SettingsSheet = memo(function SettingsSheet({
           <ReviewRulesSection rpc={rpc} rules={settings.reviewRules ?? ""} saveSettings={saveSettings} />
 
           <section className="set-section">
-            <h4>
-              Workflows <span className="badge experimental">Experimental</span>
-            </h4>
-            <div
-              className={`toggle ${settings.workflows ? "on" : ""}`}
-              {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
-            >
-              <span className="sw" /> Build and run workflows
-            </div>
+            <h4>Experimental</h4>
             <p className="hint">
-              Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
-              implementations, human gates, and sources fetched for the agents. Save it, then run it on any
-              task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+              Features still being built. Each is off by default and can change or go away
+              without notice — turn one on to try it.
             </p>
-          </section>
-
-          <section className="set-section">
-            <h4>
-              Fluid UI <span className="badge experimental">Experimental</span>
-            </h4>
-            <div
-              className={`toggle ${settings.fluidUI ? "on" : ""}`}
-              {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
-            >
-              <span className="sw" /> Agents can answer with HTML
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.workflows ? "on" : ""}`}
+                {...switchProps(!!settings.workflows, () => toggleWorkflows(!settings.workflows).catch(() => undefined))}
+              >
+                <span className="sw" /> Build and run workflows
+              </div>
+              <p className="hint">
+                Draw a workflow on a canvas: stages, reviews that loop back, compare nodes that pick or merge
+                implementations, human gates, and sources fetched for the agents. Save it, then run it on any
+                task. Runs use ordinary threads, so their worktrees and deliverables work as usual.
+              </p>
             </div>
-            <p className="hint">
-              The orchestrator, its subagents and solo agents may add a live HTML page to their reply
-              for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
-              no network access. Applies from the next turn.
-            </p>
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.fluidUI ? "on" : ""}`}
+                {...switchProps(!!settings.fluidUI, () => toggleFluidUI(!settings.fluidUI).catch(() => undefined))}
+              >
+                <span className="sw" /> Agents can answer with HTML
+              </div>
+              <p className="hint">
+                The orchestrator, its subagents and solo agents may add a live HTML page to their reply
+                for charts, timelines and dashboards that markdown cannot show. Pages run sandboxed with
+                no network access. Applies from the next turn.
+              </p>
+            </div>
+            <div className="exp-item">
+              <div
+                className={`toggle ${settings.experimentalRoles ? "on" : ""}`}
+                {...switchProps(settings.experimentalRoles, () =>
+                  toggleExperimentalRoles(!settings.experimentalRoles).catch(() => undefined),
+                )}
+              >
+                <span className="sw" /> Experimental roles
+              </div>
+              <p className="hint">
+                Roles marked experimental are off by default. Turn this on to dispatch them; configure
+                them in the Roles section below.
+              </p>
+            </div>
+            {settings.autopilot && (
+              <AutopilotSection
+                rpc={rpc}
+                saved={settings.autopilot}
+                serving={settings.autopilotServe}
+                saveSettings={saveSettings}
+                onSaved={flashSaved}
+                harnesses={harnesses}
+              />
+            )}
           </section>
 
           <section className="set-section">
             <h4>Roles</h4>
             <p className="hint">
               Each subagent role runs on its own harness and model; the Orchestrator role is the
-              master orchestrator above. Changes apply to the next turn.
-            </p>
-            <div
-              className={`toggle ${settings.experimentalRoles ? "on" : ""}`}
-              {...switchProps(settings.experimentalRoles, () =>
-                toggleExperimentalRoles(!settings.experimentalRoles).catch(() => undefined),
-              )}
-              style={{ marginBottom: 10 }}
-            >
-              <span className="sw" /> Experimental roles
-            </div>
-            <p className="hint">
-              Experimental roles are off by default. Turn this on to dispatch them.
+              master orchestrator above. Changes apply to the next turn. Experimental roles are
+              enabled in the Experimental section above.
             </p>
             {modelsNotice && <p className="hint warn">{modelsNotice}</p>}
             {settings.roles

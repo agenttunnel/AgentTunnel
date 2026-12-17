@@ -128,10 +128,17 @@ type ThreadState struct {
 	// AutoApprovedModels is the thread's own auto-mode allowlist, keyed by
 	// harness. Empty means the thread inherits the environment's approved models.
 	AutoApprovedModels map[string][]string `json:"autoApprovedModels,omitempty"`
+	// AutopilotModels is the thread's own list of models Autopilot may pick,
+	// replacing Settings' list on this thread only. Nil means inherit; the
+	// per-model Disabled flag is honored here as anywhere else.
+	AutopilotModels []contracts.AutopilotModel `json:"autopilotModels,omitempty"`
 	// StatusPeriodSeconds is how often a running turn posts a workflow status
 	// report into the thread. Zero means off.
 	StatusPeriodSeconds int  `json:"statusPeriodSeconds"`
 	PeerMailbox         bool `json:"peerMailbox"`
+	// AutopilotOff opts this thread out of Autopilot, whatever the environment
+	// setting. A thread starts with Autopilot on, so it follows that setting.
+	AutopilotOff bool `json:"autopilotOff,omitempty"`
 	// Leads is the stored orchestrator team size; zero means one. Read it
 	// through LeadCount.
 	Leads int `json:"leads"`
@@ -513,6 +520,7 @@ func (s *ThreadState) Clone() *ThreadState {
 	}
 	c.TriggeredFrom = append([]contracts.ThreadID(nil), s.TriggeredFrom...)
 	c.PullRequests = append([]contracts.PullRequestRef(nil), s.PullRequests...)
+	c.AutopilotModels = cloneAutopilotModels(s.AutopilotModels)
 	c.LeadRuntimes = append([]contracts.LeadRuntime(nil), s.LeadRuntimes...)
 	if s.AutopilotPick != nil {
 		rt := *s.AutopilotPick

@@ -1,9 +1,6 @@
 package providers
 
 import (
-	"encoding/json"
-	"strings"
-
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 )
 
@@ -16,9 +13,9 @@ import (
 type CommandCodeTranslator struct{}
 
 func (CommandCodeTranslator) Translate(line string) []Event {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &raw); err != nil {
-		return JSONLineTranslator{}.Translate(line)
+	raw, fallback, ok := decodeFrame(line)
+	if !ok {
+		return fallback
 	}
 	switch firstString(raw, "type") {
 	case "event":
@@ -26,22 +23,16 @@ func (CommandCodeTranslator) Translate(line string) []Event {
 		// Named at the start too, so a stopped run still leaves its session.
 		if firstString(ev, "type") == "run_start" {
 			if id := firstString(ev, "sessionId"); id != "" {
-				return []Event{{HarnessSession: id}}
+				return attachSession(nil, id)
 			}
 		}
 		return commandCodeToolEvent(ev)
 	case "result":
-		out := commandCodeResult(raw)
 		// The result frame names the session the next turn resumes.
-		if id := firstString(raw, "sessionId"); id != "" {
-			if len(out) == 0 {
-				out = []Event{{}}
-			}
-			out[0].HarnessSession = id
-		}
-		return out
+		return attachSession(commandCodeResult(raw), firstString(raw, "sessionId"))
 	}
-	return JSONLineTranslator{}.Translate(line)
+	// Frames Command Code's grammar does not claim go through the any-harness translator.
+	return attachSession(anyHarnessFrame(raw), anyHarnessSessionID(raw))
 }
 
 // commandCodeToolEvent shows a tool as it starts, with its arguments, and
@@ -54,7 +45,7 @@ func commandCodeToolEvent(ev map[string]any) []Event {
 	case "tool_queued":
 		return commandCodeToolStart(ev)
 	case "tool_completed":
-		return toolResult(firstString(ev, "toolCallId"), false, commandCodeOutput(ev["result"]), nil)
+		return toolResult(firstString(ev, "toolCallId"), false, contentText(ev["result"]), nil)
 	case "tool_errored":
 		return toolResult(firstString(ev, "toolCallId"), true, firstString(ev, "error"), nil)
 	}
@@ -76,20 +67,6 @@ func commandCodeToolStart(ev map[string]any) []Event {
 	}
 	call := toolCall(firstString(ev, "toolCallId"), name, args, contracts.ToolRunning)
 	return []Event{{Kind: contracts.LogTool, Text: summary + toolDetail(args, []string{"description"}), ToolName: name, Tool: call}}
-}
-
-// commandCodeOutput joins a completed tool's text blocks into its output.
-func commandCodeOutput(result any) string {
-	blocks, _ := result.([]any)
-	var parts []string
-	for _, b := range blocks {
-		if m, ok := b.(map[string]any); ok {
-			if text := firstString(m, "text"); text != "" {
-				parts = append(parts, text)
-			}
-		}
-	}
-	return strings.Join(parts, "\n")
 }
 
 // commandCodeResult emits the final answer (or the failure) and the run's usage.

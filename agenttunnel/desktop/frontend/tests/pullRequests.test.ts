@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import {
   NO_FILTERS,
+  UNASSIGNED,
   ago,
+  assigneeNames,
   checksSummary,
+  commentCounts,
+  countLabel,
+  dropVanished,
+  groupThreads,
+  latestPicks,
   filterRows,
   groupRows,
   mergeListings,
   sortRows,
+  type PullDetail,
   type PullSummary,
   type RepoListing,
 } from "../src/lib/pullRequests";
@@ -99,4 +107,83 @@ test("ago and checksSummary", () => {
       { name: "c", state: "none" },
     ]),
   ).toEqual({ text: "1 of 2 passing", state: "pending" });
+});
+
+test("the assignee filter matches one name or nobody, and search matches names", () => {
+  const rows = mergeListings(
+    projects,
+    new Map([["a", ready([row(1, { assignees: ["zed", "bo"] }), row(2), row(3, { assignees: [] })])]]),
+  ).rows;
+  const numbers = (f: Partial<typeof NO_FILTERS>) => filterRows(rows, { ...NO_FILTERS, ...f }).map((r) => r.number);
+  expect(numbers({ assignee: "bo" })).toEqual([1]);
+  expect(numbers({ assignee: UNASSIGNED })).toEqual([2, 3]);
+  expect(numbers({ query: "zed" })).toEqual([1]);
+  expect(assigneeNames(rows)).toEqual(["bo", "zed"]);
+  expect(assigneeNames(rows, "gone")).toEqual(["bo", "gone", "zed"]);
+  expect(assigneeNames(rows, UNASSIGNED)).toEqual(["bo", "zed"]);
+});
+
+test("inline threads group by file and count as comments", () => {
+  const said = { author: "ann", at: "2026-12-01T00:00:00Z" };
+  const threads = [
+    { path: "b.go", line: 1, comments: [said, said] },
+    { path: "a.go", comments: [said] },
+    { path: "b.go", line: 9, resolved: true, comments: [said] },
+  ];
+  expect(groupThreads(threads).map((f) => [f.path, f.threads.map((t) => t.line)])).toEqual([
+    ["b.go", [1, 9]],
+    ["a.go", [undefined]],
+  ]);
+  const events = [
+    { kind: "commit", ...said },
+    { kind: "review", ...said },
+  ];
+  expect(commentCounts({ events, threads } as unknown as PullDetail)).toEqual({ general: 1, inline: 4 });
+  expect(commentCounts({} as PullDetail)).toEqual({ general: 0, inline: 0 });
+});
+
+describe("a selection across refreshes", () => {
+  const picked = (listings: [string, RepoListing][]) => {
+    const { rows } = mergeListings(projects, new Map(listings));
+    return new Map(rows.map((r) => [r.url, r]));
+  };
+  const chosen = picked([["a", ready([row(1), row(2)])]]);
+  const after = (listings: [string, RepoListing][], inView = projects) => {
+    const map = new Map(listings);
+    return [...dropVanished(chosen, map, mergeListings(inView, map).rows).keys()];
+  };
+  const both = [row(1).url, row(2).url];
+
+  test("drops a request its project no longer lists", () => {
+    expect(after([["a", ready([row(1)])]])).toEqual([row(1).url]);
+    expect(after([["a", ready([], { total: 0 })]])).toEqual([]);
+  });
+
+  test("keeps everything on a failed, clipped or absent listing", () => {
+    expect(after([["a", { status: "error", requests: [] }]])).toEqual(both);
+    expect(after([["a", ready([row(1)], { total: 40 })]])).toEqual(both);
+    // GitLab says no total, so a full page may have left some out.
+    expect(after([["a", ready(Array.from({ length: 100 }, (_, i) => row(100 + i)), { provider: "gitlab" })]])).toEqual(both);
+    // Scoped to another project.
+    expect(after([["b", ready([row(9)], { repo: "github.com/o/other" })]])).toEqual(both);
+  });
+
+  test("returns the same map when nothing left", () => {
+    expect(dropVanished(chosen, new Map(), [])).toBe(chosen);
+  });
+
+  test("a pick follows its request to the project that now lists it", () => {
+    const early = picked([["b", ready([row(1)])]]);
+    expect(early.get(row(1).url)?.projectId).toBe("b");
+    const rows = mergeListings(projects, new Map([["a", ready([row(1)])], ["b", ready([row(1)])]])).rows;
+    expect(latestPicks(early.values(), rows).map((r) => r.projectId)).toEqual(["a"]);
+    expect(latestPicks(early.values(), []).map((r) => r.projectId)).toEqual(["b"]);
+  });
+});
+
+test("a partial comment count is never shown as the whole", () => {
+  expect(countLabel(0, false)).toBe("0");
+  expect(countLabel(200, false)).toBe("200");
+  expect(countLabel(200, true)).toBe("200+");
+  expect(countLabel(0, true)).toBe("");
 });

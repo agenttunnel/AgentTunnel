@@ -2272,11 +2272,11 @@ body.is-resizing * {
   font-size: 11.5px;
 }
 .setup-view .role-edit {
-  grid-template-columns: 1fr 130px 1fr 96px;
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
   padding: 3px 0;
 }
 .setup-view .role-edit.has-switch {
-  grid-template-columns: 1fr 130px 1fr 96px auto;
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) var(--role-switch-col);
 }
 .setup-view .role-edit .role-switch {
   margin: 0;
@@ -2383,10 +2383,10 @@ body.is-resizing * {
   --role-switch-col: 48px;
 }
 :is(.setup-view, .aside-models) .role-edit {
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
 }
 :is(.setup-view, .aside-models) .role-edit.has-switch {
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) var(--role-switch-col);
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) var(--role-switch-col);
 }
 :is(.setup-view, .aside-models) .role-edit .role-switch {
   margin: 0;
@@ -2602,12 +2602,143 @@ body.is-resizing * {
   outline-offset: 2px;
 }
 
-.autopilot-model {
-  display: grid;
-  grid-template-columns: 130px 170px 1fr auto;
-  gap: 8px;
+/* The served decision model: deploy, state and its log. */
+.ap-serve {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel-2);
+}
+.ap-serve[data-state="running"] {
+  border-color: var(--ok-line);
+}
+.ap-serve[data-state="failed"] {
+  border-color: var(--err-line);
+}
+.ap-serve-head {
+  display: flex;
   align-items: center;
-  margin-bottom: 8px;
+  gap: var(--sp-3);
+}
+.ap-serve-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-md);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+.ap-serve-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.ap-serve-title strong {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+}
+.ap-serve-title span {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--faint);
+}
+.ap-serve-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  border: 1px solid var(--border);
+}
+.ap-serve-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.ap-serve-pill[data-state="starting"] {
+  color: var(--warn);
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+}
+.ap-serve-pill[data-state="starting"] i {
+  background: var(--warn);
+}
+.ap-serve-pill[data-state="running"] {
+  color: var(--ok);
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+}
+.ap-serve-pill[data-state="running"] i {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.ap-serve-pill[data-state="failed"] {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+.ap-serve-pill[data-state="failed"] i {
+  background: var(--err);
+}
+.ap-serve-note {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--faint);
+}
+.ap-serve-note.warn {
+  color: var(--err);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  word-break: break-word;
+}
+.ap-serve-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+button.ap-deploy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+}
+button.ap-stop {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+button.ap-stop:hover:not(:disabled) {
+  border-color: var(--err);
+  background: var(--err-soft);
+}
+button.ap-logs-toggle {
+  margin-left: auto;
+}
+.ap-logs {
+  margin: var(--sp-3) 0 0;
+  padding: var(--sp-2) var(--sp-3);
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-soft);
+  background: var(--log-code-bg);
+  color: var(--log-text);
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  contain: content;
 }
 .role-edit {
   display: grid;
@@ -2694,11 +2825,12 @@ body.is-resizing * {
   display: flex;
   align-items: stretch;
   gap: 0;
-  margin-top: 10px;
-  padding: 8px 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
   border: 1px dashed var(--border);
   border-radius: var(--r-md);
   min-width: 0;
+  min-height: 96px;
 }
 .sched-flow-src,
 .sched-flow-dst {
@@ -2724,12 +2856,16 @@ body.is-resizing * {
   stroke-linecap: round;
   opacity: 0.75;
 }
+/* Each node sits centred in its 36px wire row (FLOW_ROW in ThreadSetup). */
+.sched-flow-src .sched-node {
+  margin: 3px 0;
+}
 .sched-node {
   display: block;
   box-sizing: border-box;
   max-width: 100%;
-  height: 24px;
-  line-height: 22px;
+  height: 30px;
+  line-height: 28px;
   padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -2744,8 +2880,8 @@ body.is-resizing * {
   background: var(--accent-soft);
 }
 .sched-flow-empty {
-  height: 24px;
-  line-height: 24px;
+  height: 36px;
+  line-height: 36px;
   color: var(--faint);
   font-size: 11px;
 }
@@ -2758,17 +2894,17 @@ body.is-resizing * {
 .sched-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 6px;
-  max-height: 240px;
+  gap: 8px;
+  max-height: 360px;
   overflow: auto;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 .sched-card {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 10px 10px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--panel-2);
@@ -2822,19 +2958,10 @@ body.is-resizing * {
   text-overflow: ellipsis;
 }
 .schedule-prompt-input {
-  margin-top: 8px;
+  margin-top: 10px;
+  min-height: 110px;
   font-size: 12px;
   resize: vertical;
-}
-.schedule-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-}
-.schedule-actions button {
-  padding: 5px 14px;
-  font-size: 12px;
 }
 
 /* --- activity ----------------------------------------------------------- */
@@ -5612,6 +5739,16 @@ button.danger-text {
   overflow: auto;
   padding: var(--sp-1) var(--sp-5) var(--sp-5);
 }
+/* The settings search sits above the sections and stays put while they scroll. */
+.set-search {
+  padding: var(--sp-3) var(--sp-5) 0;
+}
+.set-search input {
+  width: 100%;
+}
+.set-none {
+  margin: var(--sp-4) 0;
+}
 .set-section {
   padding: var(--sp-4) 0;
   border-bottom: 1px solid var(--border-soft);
@@ -5677,6 +5814,32 @@ button.danger-text {
   color: var(--faint);
   font-size: var(--fs-sm);
   margin: 0 0 12px;
+}
+
+/* Features grouped in the settings sheet's Experimental section. */
+.exp-item {
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.exp-item:first-of-type {
+  padding-top: 0;
+}
+.exp-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.exp-item > .toggle {
+  margin-bottom: 6px;
+}
+.exp-item > .hint {
+  margin: 6px 0 0;
+}
+.exp-name {
+  display: block;
+  margin-bottom: 8px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
 }
 .about-section .hint:last-child {
   margin-bottom: 0;
@@ -8195,6 +8358,54 @@ button.danger-text {
 .amp-more {
   margin: 8px 0 0;
 }
+/* Autopilot rows pair the switch with a note the whole row must not swallow:
+   only the switch toggles, so the note and the remove stay clickable. */
+.amp-row.amp-ap {
+  gap: 8px;
+}
+.amp-ap-switch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.amp-row.amp-ap .amp-model {
+  flex: 0 1 auto;
+}
+.amp-ap-note {
+  flex: 1;
+  min-width: 90px;
+  max-width: 260px;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text);
+}
+.amp-ap-note:focus-visible {
+  outline: 1px solid var(--accent-line);
+}
+.amp-ap-remove {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 1px 5px;
+  color: var(--faint);
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.amp-ap-remove:hover {
+  color: var(--err);
+}
+/* A switched-off model stays listed, dimmed, with its note kept server-side. */
+.amp-row.amp-ap:not(.on) .amp-model {
+  color: var(--dim);
+}
 
 /* --- master orchestrator page ------------------------------------------- */
 /* The conversation is the page. The composer sits centered while the chat is
@@ -8907,66 +9118,73 @@ button.danger-text {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin: 0 0 14px;
 }
+/* Plain labels, no outline: the current filter is filled, open projects are
+ * brighter. Padding is the same on both sides, so a label is always centered. */
 .mc-chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: 26px;
+  justify-content: center;
+  height: var(--control-h-sm);
   padding: 0 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
+  border: 0;
+  border-radius: var(--r-md);
   background: none;
-  color: var(--muted);
+  color: var(--faint);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
-.mc-chip:hover {
+.mc-chip:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
-.mc-chip[aria-pressed="true"] {
+.mc-chip[aria-pressed="true"],
+.mc-chip[aria-pressed="true"]:hover {
   background: var(--surface-2);
-  border-color: var(--border);
   color: var(--text);
 }
 .mc-chip.is-open {
-  border-color: var(--accent-line);
   color: var(--text);
 }
+/* The name button carries the padding, so the whole label is clickable. */
 .mc-chip-project {
-  padding: 0 3px 0 0;
+  position: relative;
+  padding: 0;
 }
-.mc-chip-name {
-  height: 24px;
-  padding: 0 6px 0 0;
+.mc-chip-name,
+.mc-chip-name:hover:not(:disabled) {
+  height: 100%;
+  padding: 0 10px;
   background: none;
   border: 0;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
+/* A corner badge, out of the flow so it never shifts the name. Shown on hover
+ * of its label, or on keyboard focus. */
 .mc-chip-del {
+  position: absolute;
+  z-index: 1;
+  top: -5px;
+  right: -4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--faint);
-  font-size: 13px;
+  border-radius: var(--r-sm);
+  background: var(--panel-3);
+  color: var(--dim);
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
-}
-/* Shown on hover of its chip, or on keyboard focus. Opacity keeps the box, so the chip does not resize. */
-.mc-chip-del {
   opacity: 0;
 }
 .mc-chip-project:hover .mc-chip-del,
@@ -8974,12 +9192,7 @@ button.danger-text {
   opacity: 1;
 }
 .mc-chip-del:hover:not(:disabled) {
-  background: var(--err-soft);
   color: var(--err);
-}
-.mc-chip-add {
-  border-style: dashed;
-  color: var(--faint);
 }
 .mc-toggle {
   padding: 0;
@@ -9744,6 +9957,16 @@ section.turn {
   border-radius: 12px;
   background: var(--panel);
 }
+.dv-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
 @media (max-width: 760px) {
   .dv-body {
     grid-template-columns: minmax(0, 1fr);
@@ -9847,15 +10070,6 @@ textarea.review-rules {
   align-self: end;
   min-height: 0;
   padding: 0 0 20px;
-}
-.threads-starters {
-  align-self: start;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 8px;
-  width: min(560px, 100%);
-  margin: 0 auto;
-  padding-top: 24px;
 }
 .threads-composer {
   width: 100%;

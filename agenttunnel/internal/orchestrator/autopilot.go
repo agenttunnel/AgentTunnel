@@ -35,7 +35,13 @@ const (
 type autopilotState struct {
 	mu sync.Mutex
 	// moved holds the runtime a lead was switched to, for the rest of its turn.
-	moved   map[movedKey]contracts.LeadRuntime
+	moved map[movedKey]contracts.LeadRuntime
+	// compacted holds the threads whose current turn runs from the history
+	// digest instead of the session holding the whole conversation.
+	compacted map[contracts.ThreadID]bool
+	// split holds, for the rest of a turn, whether Autopilot decided it should
+	// be split into subthreads. A thread with no entry was not asked about.
+	split   map[contracts.ThreadID]bool
 	history []modelHistory
 	readAt  time.Time
 }
@@ -51,16 +57,36 @@ type modelHistory struct {
 	runs, successful int
 }
 
-func (r *Runner) autopilotConfig() (contracts.AutopilotConfig, bool) {
+// autopilotConfig is the environment's Autopilot setup, and whether it acts on
+// this thread: on in shadow or on mode, and the thread has not opted out.
+func (r *Runner) autopilotConfig(ctx context.Context, threadID contracts.ThreadID) (contracts.AutopilotConfig, bool) {
 	if r.settings == nil || r.engine == nil {
 		return contracts.AutopilotConfig{}, false
 	}
 	cfg := r.settings.Autopilot()
-	return cfg, cfg.Mode == contracts.AutopilotShadow || cfg.Mode == contracts.AutopilotOn
+	if cfg.Mode != contracts.AutopilotShadow && cfg.Mode != contracts.AutopilotOn {
+		return cfg, false
+	}
+	if st, err := r.engine.State(ctx, threadID); err == nil && st.AutopilotOff {
+		return cfg, false
+	}
+	return cfg, true
 }
 
 func askFor(cfg contracts.AutopilotConfig) autopilot.Ask {
 	return autopilot.Client{Endpoint: cfg.Endpoint, Model: cfg.DecisionModel}.Ask
+}
+
+// withThreadModels bends cfg to the thread's own Autopilot models when it set
+// any. Only what Autopilot may pick is the thread's to change; the mode, rules
+// and decision server stay with the environment.
+func (r *Runner) withThreadModels(ctx context.Context, threadID contracts.ThreadID, cfg contracts.AutopilotConfig) contracts.AutopilotConfig {
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || len(st.AutopilotModels) == 0 {
+		return cfg
+	}
+	cfg.Models = st.AutopilotModels
+	return cfg
 }
 
 // candidates are the configured models that can take work now, each carrying
@@ -134,17 +160,22 @@ func sure(confidence float64) string {
 }
 
 // routeTurn picks the flow and model of a user turn. A thread's first turn gets
-// both; a later turn gets a model only while the thread still runs on the one
-// Autopilot gave it, so a runtime the user chose afterwards stands. Threads in
-// a mode picked for a purpose (plan, design, review, a council) are left alone.
-func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string) {
-	cfg, ok := r.autopilotConfig()
+// both, a decision on splitting it into subthreads and the offer of a saved
+// workflow; a later turn gets a model only while the thread still runs on the
+// one Autopilot gave it, so a runtime the user chose afterwards stands. Threads
+// in a mode picked for a purpose (plan, design, review, a council) are left
+// alone. It reports whether a workflow took the request, which ends the turn.
+func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string, images bool) bool {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok {
-		return
+		return false
 	}
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil || st.Designing() || st.Planning() || st.Interview || st.ReviewURL != "" || st.LeadCount() > 1 {
-		return
+		return false
+	}
+	if len(st.AutopilotModels) > 0 {
+		cfg.Models = st.AutopilotModels
 	}
 	apply := cfg.Mode == contracts.AutopilotOn
 	first := st.Turn <= 1
@@ -154,25 +185,52 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 			current = *st.SoloRuntime
 		}
 		if st.AutopilotPick == nil || st.AutopilotPick.Harness != current.Harness || st.AutopilotPick.Model != current.Model {
-			return
+			return false
 		}
 	}
-	// A subthread or pipeline stage already has the shape its creator chose.
-	withFlow := first && st.ParentThreadID == "" && st.PipelineFrom == ""
+	// A subthread, pipeline stage or workflow stage already has the shape its
+	// creator chose.
+	var extra autopilot.Extra
+	extra.Flow = first && st.ParentThreadID == "" && st.PipelineFrom == "" && st.WorkflowFrom == ""
+	if extra.Flow {
+		extra.Subthreads = st.PeerMailbox && len(st.Subthreads) < contracts.MaxSubthreads
+		// A workflow takes the request as text and runs it once.
+		if r.workflows != nil && st.WorkflowRun == "" && !st.Ralph && !images {
+			extra.Workflows = r.workflows()
+		}
+	}
 
 	decision := contracts.AutopilotDecision{Kind: contracts.DecisionRoute}
 	candidates := r.candidates(ctx, cfg, false)
 	if len(candidates) == 0 {
 		r.autopilotNote(ctx, threadID, decision, "Autopilot made no pick: every model it may use is off or out of quota.")
-		return
+		return false
 	}
-	route, err := autopilot.Pick(ctx, askFor(cfg), cfg.Rules, message, candidates, withFlow)
+	route, err := autopilot.Pick(ctx, askFor(cfg), cfg.Rules, message, candidates, extra)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot made no pick, so the thread's own settings apply: %v", err))
 		}
-		return
+		return false
 	}
+
+	if w := route.Workflow; w != nil {
+		picked := contracts.AutopilotDecision{Kind: contracts.DecisionRoute, Workflow: w.Name, Confidence: route.WorkflowConfidence}
+		what := fmt.Sprintf("the workflow %q (%s)", w.Name, sure(route.WorkflowConfidence))
+		if !apply {
+			r.autopilotNote(ctx, threadID, picked, "Autopilot (shadow) would start "+what+". Nothing changed.")
+			return false
+		}
+		err := w.Start(context.WithoutCancel(ctx), threadID, message)
+		if err == nil {
+			picked.Applied = true
+			r.autopilotNote(ctx, threadID, picked, "Autopilot started "+what+".")
+			r.handOff(ctx, threadID, message)
+			return true
+		}
+		r.autopilotNote(ctx, threadID, picked, fmt.Sprintf("Autopilot picked %s but could not start it, so this thread works the request: %v", what, err))
+	}
+
 	rt := contracts.LeadRuntime{Harness: route.Model.Harness, Model: route.Model.Model}
 	decision.Flow, decision.Harness, decision.Model, decision.Confidence = route.Flow, rt.Harness, rt.Model, route.Confidence
 
@@ -181,9 +239,18 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 		how := map[string]string{contracts.FlowSolo: "solo", contracts.FlowTeam: "a team", contracts.FlowPlan: "plan first"}[route.Flow]
 		pick = fmt.Sprintf("%s (%s) on %s", how, sure(route.FlowConfidence), pick)
 	}
+	// A plan changes nothing, so there is nothing to split yet.
+	if route.Split != nil && route.Flow != contracts.FlowPlan {
+		decision.Subthreads = route.Split
+		how := "without subthreads"
+		if *route.Split {
+			how = "split into subthreads"
+		}
+		pick += fmt.Sprintf(", %s (%s)", how, sure(route.SplitConfidence))
+	}
 	if !apply {
 		r.autopilotNote(ctx, threadID, decision, "Autopilot (shadow) would pick "+pick+". Nothing changed.")
-		return
+		return false
 	}
 
 	flow := route.Flow
@@ -209,21 +276,62 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 		cmd.ID, cmd.ThreadID = r.nextID(), threadID
 		if err := r.engine.Dispatch(ctx, cmd); err != nil {
 			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot picked %s but could not apply it: %v", pick, err))
-			return
+			return false
 		}
+	}
+	if decision.Subthreads != nil {
+		r.setSplit(threadID, *decision.Subthreads)
 	}
 	decision.Applied = true
 	r.autopilotNote(ctx, threadID, decision, "Autopilot picked "+pick+".")
+	return false
+}
+
+// handOff closes a turn a workflow took. No agent works it, but a turn ends
+// when its lead does, so the lead is recorded as done.
+func (r *Runner) handOff(ctx context.Context, threadID contracts.ThreadID, message string) {
+	id := leadAgentID(0)
+	if err := r.Dispatch(ctx, threadID, []contracts.DispatchTask{{
+		AgentID: id, Name: leadName(0), Role: contracts.RoleOrchestrator, Task: message,
+	}}); err != nil {
+		return
+	}
+	r.setStatus(ctx, threadID, id, contracts.AgentRunning, "")
+	r.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
+}
+
+func (r *Runner) setSplit(threadID contracts.ThreadID, split bool) {
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	if r.pilot.split == nil {
+		r.pilot.split = map[contracts.ThreadID]bool{}
+	}
+	r.pilot.split[threadID] = split
+}
+
+// subthreadChoice is what a turn's prompt says about subthreads: whether to
+// offer them, and whether Autopilot decided the request should be split.
+// Autopilot deciding against it withholds the offer.
+func (r *Runner) subthreadChoice(threadID contracts.ThreadID, state *domain.ThreadState) (offered, split bool) {
+	offered = subthreadsOffered(state)
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	decided, ok := r.pilot.split[threadID]
+	if ok && !decided {
+		return false, false
+	}
+	return offered, offered && decided
 }
 
 // routeTasks picks the model of each task a lead dispatched, in place, before
 // the tasks are recorded. A task the user placed on a runtime, or one resuming
 // a session, keeps it.
 func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) {
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok {
 		return
 	}
+	cfg = r.withThreadModels(ctx, threadID, cfg)
 	candidates := r.candidates(ctx, cfg, false)
 	if len(candidates) == 0 {
 		return
@@ -238,7 +346,7 @@ func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, ta
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			routes[i], errs[i] = autopilot.Pick(ctx, askFor(cfg), cfg.Rules, t.Task, candidates, false)
+			routes[i], errs[i] = autopilot.Pick(ctx, askFor(cfg), cfg.Rules, t.Task, candidates, autopilot.Extra{})
 		}()
 	}
 	wg.Wait()
@@ -264,6 +372,81 @@ func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, ta
 			Harness: route.Model.Harness, Model: route.Model.Model, Confidence: route.Confidence,
 		}, text)
 	}
+}
+
+// compactTurn decides, before a turn runs, whether that turn resumes the
+// session holding the whole conversation or runs from the bounded history
+// digest instead. The ask is worth making only when there is something to
+// drop: an earlier conversation that outgrows the digest. A thread in a mode
+// picked for a purpose (plan, design, review, an interview) is left alone, as
+// routeTurn leaves it.
+func (r *Runner) compactTurn(ctx context.Context, threadID contracts.ThreadID, state *domain.ThreadState, current string) {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok || state.Designing() || state.Planning() || state.Interview || state.ReviewURL != "" {
+		return
+	}
+	prior := conversation(priorMessages(state, current))
+	if len(prior) == 0 {
+		return
+	}
+	digest := len(renderHistory(prior))
+	full, turns := 0, 0
+	for i, m := range prior {
+		full += len(strings.TrimSpace(m.Text))
+		if i == 0 || m.Turn != prior[i-1].Turn {
+			turns++
+		}
+	}
+	if full <= digest {
+		// The digest carries the whole conversation; there is nothing to drop.
+		return
+	}
+	rt := state.LeadRuntimeFor(0)
+	if state.SoloRuntime != nil {
+		rt = *state.SoloRuntime
+	}
+	d, err := autopilot.Compact(ctx, askFor(cfg), cfg.Rules, autopilot.CompactState{
+		Runtime: autopilot.Label(rt.Harness, rt.Model), Turns: turns, Messages: len(prior), Full: full, Digest: digest,
+	})
+	decision := contracts.AutopilotDecision{Kind: contracts.DecisionCompact, Confidence: d.Confidence}
+	if err != nil {
+		if ctx.Err() == nil {
+			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+				"Autopilot could not decide whether to compact this turn, so the thread resumes its session: %v", err))
+		}
+		return
+	}
+	if !d.Digest {
+		decision.Action = contracts.CompactKeep
+		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot kept this turn on the thread's session (%s sure).", sure(d.Confidence)))
+		return
+	}
+	decision.Action = contracts.CompactDigest
+	if cfg.Mode != contracts.AutopilotOn {
+		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+			"Autopilot (shadow) would compact this turn and run it from the conversation's digest (%s sure). Nothing changed.", sure(d.Confidence)))
+		return
+	}
+	decision.Applied = true
+	r.markCompacted(threadID)
+	r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
+		"Autopilot compacted this turn (%s sure): it runs from the conversation's digest rather than the session holding all of it.", sure(d.Confidence)))
+}
+
+// compacted reports whether this thread's current turn runs from the digest.
+func (r *Runner) compacted(threadID contracts.ThreadID) bool {
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	return r.pilot.compacted[threadID]
+}
+
+func (r *Runner) markCompacted(threadID contracts.ThreadID) {
+	r.pilot.mu.Lock()
+	defer r.pilot.mu.Unlock()
+	if r.pilot.compacted == nil {
+		r.pilot.compacted = map[contracts.ThreadID]bool{}
+	}
+	r.pilot.compacted[threadID] = true
 }
 
 // harnessError is a failed run together with the end of what the harness said,
@@ -316,9 +499,9 @@ func (t *failureTail) wrap(ctx context.Context, err error) error {
 // autopilotTakes reports whether a failed lead pass that did say something is
 // still Autopilot's to recover: its quota is spent and it dispatched nothing, so
 // keeping the pass would end the turn on the limit message.
-func (r *Runner) autopilotTakes(err error, calls []ToolCall) bool {
+func (r *Runner) autopilotTakes(ctx context.Context, threadID contracts.ThreadID, err error, calls []ToolCall) bool {
 	var he *harnessError
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	return ok && cfg.Mode == contracts.AutopilotOn && len(calls) == 0 &&
 		errors.As(err, &he) && autopilot.RateLimited(he.output)
 }
@@ -329,10 +512,11 @@ func (r *Runner) autopilotTakes(err error, calls []ToolCall) bool {
 // lists the runtimes this run already failed on.
 func (r *Runner) recoverRun(ctx context.Context, threadID contracts.ThreadID, agentID contracts.AgentID, task string, rt contracts.LeadRuntime, runErr error, failed []string) (contracts.LeadRuntime, bool) {
 	var he *harnessError
-	cfg, ok := r.autopilotConfig()
+	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok || ctx.Err() != nil || !errors.As(runErr, &he) || len(failed) >= maxRecoveries {
 		return rt, false
 	}
+	cfg = r.withThreadModels(ctx, threadID, cfg)
 	candidates := slices.DeleteFunc(r.candidates(ctx, cfg, true), func(c autopilot.Candidate) bool {
 		return slices.Contains(failed, autopilot.Label(c.Harness, c.Model))
 	})
@@ -416,14 +600,17 @@ func (r *Runner) moveLead(threadID contracts.ThreadID, agentID contracts.AgentID
 	r.pilot.moved[movedKey{threadID, agentID}] = rt
 }
 
-func (r *Runner) forgetMoves(threadID contracts.ThreadID) {
+// forgetTurn drops what Autopilot decided for the turn that is ending.
+func (r *Runner) forgetTurn(threadID contracts.ThreadID) {
 	r.pilot.mu.Lock()
 	defer r.pilot.mu.Unlock()
+	delete(r.pilot.split, threadID)
 	for k := range r.pilot.moved {
 		if k.thread == threadID {
 			delete(r.pilot.moved, k)
 		}
 	}
+	delete(r.pilot.compacted, threadID)
 }
 
 // redispatch records that a running agent now runs on rt, so its row, stats and
@@ -446,14 +633,47 @@ func (r *Runner) redispatch(ctx context.Context, threadID contracts.ThreadID, ag
 	r.setStatus(ctx, threadID, agentID, contracts.AgentRunning, "")
 }
 
-// AdviseReview notes in the thread when what a turn changed deserves a review.
-// files and changedLines describe the turn's own diff.
-func (r *Runner) AdviseReview(ctx context.Context, threadID contracts.ThreadID, files []string, changedLines int) {
-	if _, ok := r.autopilotConfig(); !ok {
+// ReviewTurn decides whether the change a finished turn made gets a code review,
+// and when Autopilot is on, opens it with launch. Only an implementation is
+// asked about. A subthread and a workflow stage get advice alone: the thread or
+// the workflow that opened them already says who reads their work.
+func (r *Runner) ReviewTurn(ctx context.Context, threadID contracts.ThreadID, change autopilot.Change, launch func(context.Context) error) {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok {
 		return
 	}
-	if reason := autopilot.ReviewReason(files, changedLines); reason != "" {
-		r.autopilotNote(ctx, threadID, contracts.AutopilotDecision{Kind: contracts.DecisionReview},
-			"Autopilot recommends a review of this turn: "+reason+".")
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || !st.Exists || st.Mode() != contracts.ModeImplement || st.ReviewURL != "" {
+		return
+	}
+	d := autopilot.Review(ctx, askFor(cfg), cfg.Rules, change)
+	if ctx.Err() != nil {
+		return
+	}
+	decision := contracts.AutopilotDecision{Kind: contracts.DecisionReview, Action: contracts.ReviewSkip, Confidence: d.Confidence}
+	why := " (" + sure(d.Confidence) + ")"
+	if d.Fallback != nil {
+		why = fmt.Sprintf(" (decided without the model: %v)", d.Fallback)
+	}
+	if !d.Review {
+		r.autopilotNote(ctx, threadID, decision, "Autopilot sees no need to review this turn"+why+".")
+		return
+	}
+	if d.Reason != "" {
+		why = ": " + d.Reason + why
+	}
+	decision.Action = contracts.ReviewStart
+	switch {
+	case cfg.Mode != contracts.AutopilotOn:
+		r.autopilotNote(ctx, threadID, decision, "Autopilot (shadow) would start a review of this turn"+why+". Nothing changed.")
+	case st.ParentThreadID != "" || st.WorkflowFrom != "":
+		r.autopilotNote(ctx, threadID, decision, "Autopilot recommends a review of this turn"+why+".")
+	default:
+		if err := launch(ctx); err != nil {
+			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot wanted a review of this turn%s but could not start it: %v", why, err))
+			return
+		}
+		decision.Applied = true
+		r.autopilotNote(ctx, threadID, decision, "Autopilot started a review of this turn"+why+". It runs in this thread's review thread.")
 	}
 }

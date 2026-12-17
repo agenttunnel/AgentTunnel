@@ -403,14 +403,6 @@ func inheritWorktree(parent *contracts.WorktreeRef) *contracts.WorktreeRef {
 	return &ref
 }
 
-// threadRunning reports whether a turn holds the thread's slot.
-func (d *Dispatcher) threadRunning(id contracts.ThreadID) bool {
-	d.turnsMu.Lock()
-	defer d.turnsMu.Unlock()
-	_, running := d.turns[id]
-	return running
-}
-
 // worktreeCreate gives an existing thread its worktree on request. Unlike the
 // automatic path, failures are returned to the caller.
 func (d *Dispatcher) worktreeCreate(ctx context.Context, id contracts.ThreadID) (any, error) {
@@ -481,7 +473,7 @@ func (d *Dispatcher) worktreeRemove(ctx context.Context, projectID, path string,
 			if err != nil || !usesWorktree(st, path) {
 				continue
 			}
-			if d.threadRunning(id) {
+			if d.turnRunning(id) {
 				return nil, fmt.Errorf("thread %q is running in this worktree; stop it first", id)
 			}
 		}
