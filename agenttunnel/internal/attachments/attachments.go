@@ -1,7 +1,7 @@
 // Package attachments stores image uploads on disk, one directory per
-// thread. Bytes never ride the event log or the WebSocket: an upload answers
-// with meta (id, mime, size, dimensions) and the bytes are fetched again over
-// HTTP by id.
+// thread. Bytes never ride the event log: an upload answers with meta (id,
+// mime, size, dimensions) and the bytes are fetched again by id, over HTTP or,
+// behind a relay, in chunks over the attachment RPCs.
 package attachments
 
 import (
@@ -117,6 +117,28 @@ func (st *Store) Open(threadID contracts.ThreadID, id string) (contracts.ImageRe
 		return contracts.ImageRef{}, nil, ErrNotFound
 	}
 	return meta, data, nil
+}
+
+// ReadChunk returns the stored meta and up to n bytes starting at off, for a
+// client that fetches an image in pieces. An offset past the end reads nothing.
+func (st *Store) ReadChunk(threadID contracts.ThreadID, id string, off int64, n int) (contracts.ImageRef, []byte, error) {
+	meta, err := st.Meta(threadID, id)
+	if err != nil {
+		return contracts.ImageRef{}, nil, err
+	}
+	f, err := os.Open(st.path(threadID, id))
+	if err != nil {
+		return contracts.ImageRef{}, nil, ErrNotFound
+	}
+	defer f.Close()
+	if off < 0 || off >= meta.Size {
+		return meta, nil, nil
+	}
+	buf := make([]byte, min(int64(n), meta.Size-off))
+	if _, err := f.ReadAt(buf, off); err != nil {
+		return contracts.ImageRef{}, nil, err
+	}
+	return meta, buf, nil
 }
 
 // Meta returns the stored meta for one attachment, without the bytes.

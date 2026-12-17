@@ -1,7 +1,7 @@
-// Command agenttunnel-desktop is the desktop client. It either embeds the AgentTunnel
-// daemon on a loopback port, or attaches to a daemon another process owns
-// (started by the `agenttunnel` CLI or left running in the background), and opens a
-// native window (system webview) onto the UI. The UI is just another client: it
+// Command agenttunnel-desktop is the desktop client. It embeds the AgentTunnel
+// daemon on a loopback port, attaches to a daemon another process owns
+// (started by the `agenttunnel` CLI or left running in the background), or drives a
+// paired daemon on another machine through a relay, and opens a native window (system webview) onto the UI. The UI is just another client: it
 // talks to the daemon over the same WebSocket API that web and mobile use.
 package main
 
@@ -136,6 +136,27 @@ func main() {
 	daemon.EnrichPATH()
 
 	state := stateDir()
+	// Desktop preferences load before any branch, so a paired start honours them
+	// too: a branch that returns early must not leave a flag at its default.
+	saved := loadPrefs(state)
+	keepRunning.Store(saved.KeepRunning)
+	islandEnabled.Store(saved.Island)
+	// A paired computer is a shell for the daemon it is paired with: it starts
+	// none of its own. Launcher panels belong to the local atd that started them.
+	if profile, ok := savedRemote(state); ok && mode == overlayAttached {
+		if dir != "" {
+			fmt.Fprintf(os.Stderr, "agenttunnel-desktop: this app is paired with %s, which cannot open folders on this computer\n", profile.Name)
+			os.Exit(2)
+		}
+		if remoteAppRunning(state) {
+			if !background && !focusRemote(state, thread) {
+				fmt.Fprintln(os.Stderr, "agenttunnel-desktop: already running, but the remote daemon is not reachable")
+			}
+			return
+		}
+		runRemote(state, profile, thread, background)
+		return
+	}
 	// An instance is already running: hand the request to it and stay out of
 	// the way — two daemons must never share one state directory. A background
 	// start has nothing to hand over; the running app already hosts the launcher.
@@ -148,10 +169,6 @@ func main() {
 	} else if mode == overlayAttached && forwardToRunning(state, dir, thread) {
 		return
 	}
-
-	saved := loadPrefs(state)
-	keepRunning.Store(saved.KeepRunning)
-	islandEnabled.Store(saved.Island)
 
 	// A daemon someone else owns (an `agenttunnel` autostart, or a desktop left in the
 	// background) answers discovery. Attach to it: never start a second daemon
@@ -182,9 +199,18 @@ func runAttached(state string, target daemonTarget, dir, thread string, backgrou
 		launchThread: thread,
 		host:         target.host,
 		attached:     true,
+		saved:        clientprefs.FetchFunc(target.httpURL, target.token),
 	}
 	// Closing the window ends this shell; the external daemon keeps running.
-	app := newApp(conn, state, background, mode, nil, clientprefs.FetchFunc(target.httpURL, target.token))
+	remote := &remoteShell{state: state, conn: newConnSource(conn), local: &conn}
+	defer func() {
+		// Pairing may have moved this app to a link, which holds a lock.
+		if remote.conn.get().remote {
+			remote.closeLink()
+			removeLaunchLock(state)
+		}
+	}()
+	app := newApp(remote, background, mode, nil)
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
@@ -264,8 +290,11 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 		launchDir:    dir,
 		launchThread: thread,
 		host:         ln.Addr().String(),
+		saved:        d.Prefs.Snapshot,
 	}
-	app := newApp(conn, state, background, overlayAttached, func(a *application.App) {
+	remote := &remoteShell{state: state, conn: newConnSource(conn), local: &conn}
+	defer remote.closeLink()
+	app := newApp(remote, background, overlayAttached, func(a *application.App) {
 		windowClosed.Store(true)
 		if keepRunning.Load() {
 			// The daemon stays. While the island's pill can bring a window
@@ -275,18 +304,22 @@ func runOwned(ctx context.Context, cancel context.CancelFunc, state, dir, thread
 			// the island (other platforms, or turned off), the old behaviour stands: drop
 			// the lock so a fresh start attaches and gets a window.
 			if !islandLive.Load() {
+				// The lock goes, so a fresh launch starts its own link. Close this
+				// one too: two links on one token replace each other at the relay.
 				_ = os.Remove(lockPath(state))
+				remote.closeLink()
 			}
 			return
 		}
 		go a.Quit()
-	}, d.Prefs.Snapshot)
+	})
 	appRef.Store(app)
 	// The island's window recreation rewrites the launch lock the close may
 	// have dropped, so a fresh `agenttunnel` forwards here again. Only this
 	// process owns the lock; an attached app writes nothing.
 	relock = func() {
-		if err := writeLock(state, launchLock{WsURL: conn.wsURL, Token: conn.token}); err != nil {
+		c := remote.conn.get()
+		if err := writeLaunchLock(state, launchLock{WsURL: c.wsURL, Token: c.token}); err != nil {
 			log.Printf("agenttunnel-desktop: rewrite launch lock: %v", err)
 		}
 	}
@@ -329,6 +362,11 @@ type shellConn struct {
 	launchThread string
 	host         string
 	attached     bool
+	// remote marks a daemon on another machine: its paths are not this
+	// computer's, so the page must not offer the native folder picker.
+	remote bool
+	// saved supplies the client preferences a page starts from.
+	saved webui.PrefsFunc
 }
 
 func (c shellConn) payload() map[string]any {
@@ -342,6 +380,7 @@ func (c shellConn) payload() map[string]any {
 		"launchThread": c.launchThread,
 		"host":         c.host,
 		"attached":     c.attached,
+		"remote":       c.remote,
 		"keepRunning":  keepRunning.Load(),
 		// Only where the island can run; the UI hides its toggle otherwise.
 		"island": islandPayload(),
@@ -360,13 +399,17 @@ func islandPayload() any {
 // client preferences before the app's scripts run, so the window opens with
 // the theme and layout chosen on any client. The page's HTTP calls to
 // /attachments and /prefs are proxied to the daemon. Every other asset is
-// served by Wails as before.
-func clientAssets(daemonURL, token string, saved webui.PrefsFunc) http.Handler {
+// served by Wails as before. The connection is read per request, since pairing
+// moves open windows to another daemon.
+func clientAssets(conn func() shellConn) http.Handler {
 	files := application.AssetFileServerFS(assets)
 	// `all:frontend/dist` guarantees the directory exists, so fs.Sub cannot fail.
 	spa, _ := fs.Sub(assets, "frontend/dist")
-	seeded := webui.HandlerFor(spa, saved)
-	daemon := bufferUploads(daemonProxy(daemonURL, token))
+	seeded := webui.HandlerFor(spa, func() map[string]string { return conn().saved() })
+	daemon := bufferUploads(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := conn()
+		daemonProxy(c.httpURL, c.token).ServeHTTP(w, r)
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/attachments", "/prefs":
@@ -517,8 +560,8 @@ func showMainWindow(pendingThread string) {
 
 // newApp creates the window and wires the shell's capability events. A nil
 // onWindowClosing (attached mode) quits the shell with its window: the hidden
-// launcher overlay must not keep it alive. saved supplies the client
-// preferences the page starts from.
+// launcher overlay must not keep it alive. remote holds the connection the
+// pages use and moves it when the user pairs.
 //
 // background is the login-item start (`--background`): the main window starts
 // hidden and closing it only hides it, because this process is what answers
@@ -532,11 +575,12 @@ func showMainWindow(pendingThread string) {
 // mode overlayResident is `--launcher`: the same panel with no main window, but
 // built hidden and kept, so each press is only a show. It quits when atd closes
 // its stdin.
-func newApp(conn shellConn, state string, background bool, mode overlayMode, onWindowClosing func(*application.App), saved webui.PrefsFunc) *application.App {
+func newApp(remote *remoteShell, background bool, mode overlayMode, onWindowClosing func(*application.App)) *application.App {
+	conn := remote.conn.get()
 	app := application.New(application.Options{
 		Name:        "AgentTunnel",
 		Description: "Multi-agent coding workflow",
-		Assets:      application.AssetOptions{Handler: clientAssets(conn.httpURL, conn.token, saved)},
+		Assets:      application.AssetOptions{Handler: clientAssets(remote.conn.get)},
 		Mac: application.MacOptions{
 			// An attached shell ends with its window; an owned daemon decides in
 			// onWindowClosing. The resident launcher outlives its hidden panel.
@@ -557,7 +601,8 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 		mainWinBuilder = func() *application.WebviewWindow { return newMainWindow(app, false, closing) }
 	}
 
-	installShellEvents(app, conn, state)
+	installShellEvents(app, remote.conn, remote.state)
+	remote.install(app)
 	installExport(app)
 	installAttention(app)
 	// An owned daemon has no standalone atd to hold the chord, so this process
@@ -584,11 +629,11 @@ func newApp(conn shellConn, state string, background bool, mode overlayMode, onW
 // installShellEvents wires the events only the native shell can answer:
 // connection info, the native folder picker, external links, and the
 // keep-running preference.
-func installShellEvents(app *application.App, conn shellConn, state string) {
+func installShellEvents(app *application.App, conn *connSource, state string) {
 	// Hand connection info to the UI. The UI asks for it on mount; the startup
 	// burst below covers the window before the webview is listening.
 	app.Event.On("at:request", func(*application.CustomEvent) {
-		payload := conn.payload()
+		payload := conn.get().payload()
 		// A recreated window never replays the process's one-shot launch
 		// arguments — the first page already consumed them, and a Dock reopen
 		// would call thread.open on the launch directory all over again.
@@ -654,7 +699,7 @@ func installShellEvents(app *application.App, conn shellConn, state string) {
 
 	go func() {
 		for i := 0; i < 40; i++ {
-			payload := conn.payload()
+			payload := conn.get().payload()
 			// See the at:request handler: a recreated window gets neither the
 			// spent launch arguments nor (below) an island handoff it must not
 			// shadow.

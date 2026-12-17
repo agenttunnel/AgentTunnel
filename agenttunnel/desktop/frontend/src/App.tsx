@@ -99,6 +99,8 @@ import { parseRoute, useUrlRoute, type Route, type RouteTab } from "./lib/route"
 import { loadVimKeys, onVimKeysChanged, saveVimKeys, useVimKeys } from "./lib/vimKeys";
 import { Updates } from "./components/Updates";
 import { SidebarFooter } from "./components/SidebarFooter";
+import { RemoteDaemon } from "./components/RemoteDaemon";
+import { linkDownText, useRemoteLink } from "./lib/remoteLink";
 import { NextStep } from "./components/NextStep";
 import { EmptyChat } from "./components/EmptyChat";
 import { FirstRunTour } from "./components/FirstRunTour";
@@ -277,6 +279,8 @@ export default function App() {
   });
   // Short drops are covered by the status popover; past this grace the live stream is visibly paused.
   const [linkDown, setLinkDown] = useState(false);
+  // The shell's link to a daemon on another machine, when it is paired with one.
+  const remoteLink = useRemoteLink();
   useEffect(() => {
     if (status !== "reconnecting") return;
     const timer = window.setTimeout(() => setLinkDown(true), 2_000);
@@ -948,8 +952,9 @@ export default function App() {
 
   /** Adding a project is the native folder picker; the folder's name is the project name. */
   const addProject = async () => {
-    // Browsers have no native picker: open the daemon-backed folder browser.
-    if (!inDesktopShell()) {
+    // Browsers have no native picker, and the native one cannot see a remote
+    // daemon's disk: open the daemon-backed folder browser.
+    if (!inDesktopShell() || connRef.current?.remote) {
       setNewProjectOpen(true);
       return;
     }
@@ -3685,6 +3690,18 @@ export default function App() {
   // A dropped socket keeps the app on screen while it reconnects; only a
   // daemon that never answered shows the splash.
   if (status === "connecting" || status === "offline") {
+    if (remoteLink?.paired || remoteLink?.restart) {
+      return (
+        <div className="splash">
+          <img src="/brand-mark.svg" alt="" />
+          <div className="mark">AgentTunnel</div>
+          <div className="splash-remote">
+            <RemoteDaemon link={remoteLink} />
+            {remoteLink.detail && <p className="hint remote-note">{remoteLink.detail}</p>}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="splash">
         <img src="/brand-mark.svg" alt="" />
@@ -3702,10 +3719,19 @@ export default function App() {
     );
   }
   // Floats under the titlebar (.link-banner): it takes no grid row or flex slot, and stays clear of the composer.
+  // A revoked pairing offers the form here: minimal mode can hide the footer
+  // that holds Remote, so the banner must not point at a panel that is not there.
   const linkBanner = linkDown ? (
-    <div className="link-banner" role="status" aria-live="polite">
-      Reconnecting to the daemon. Live output is paused until it returns.
-    </div>
+    remoteLink?.state === "revoked" ? (
+      <div className="link-banner link-banner-pair" role="status" aria-live="polite">
+        <p>{linkDownText(remoteLink)}</p>
+        <RemoteDaemon link={remoteLink} />
+      </div>
+    ) : (
+      <div className="link-banner" role="status" aria-live="polite">
+        {linkDownText(remoteLink)}
+      </div>
+    )
   ) : null;
   const buildPaletteView = (): { left: PaletteSection[]; right: PaletteSection[]; rightTitle: string } => {
     const left = groupItems(
@@ -4406,7 +4432,7 @@ export default function App() {
             onDelete={requestDeleteThreadStable}
           />
         )}
-        {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} />}
+        {minimal.shows("sidebarFooter") && <SidebarFooter rpc={rpcRef.current} remoteLink={remoteLink} />}
       </div>
 
       <SplitHandle
