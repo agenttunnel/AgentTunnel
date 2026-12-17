@@ -29,9 +29,9 @@ const (
 	maxDescriptionRunes = 20000
 	maxEvents           = 200
 	// maxDiscussionPages bounds how many pages of 100 GitLab discussions one
-	// view reads. They come oldest first and include system notes, so one page
-	// would lose the newest comments of a busy request.
-	maxDiscussionPages = 5
+	// view reads. They come oldest first, so the walk only stops at a short
+	// page; at the cap the rest is left unread and the threads are clipped.
+	maxDiscussionPages = 10
 	// maxRequestDiffBytes caps the patch read for one request: it is parsed and
 	// sent to the client in one frame.
 	maxRequestDiffBytes = 1_500_000
@@ -143,6 +143,12 @@ type Detail struct {
 	// Threads are the inline diff comments, oldest thread first; none of them
 	// are repeated in Events.
 	Threads []ReviewThread `json:"threads,omitempty"`
+	// ThreadsClipped says the forge holds review-thread comments this reply
+	// does not carry: a page or per-thread comment limit was reached.
+	ThreadsClipped bool `json:"threadsClipped,omitempty"`
+	// ThreadsError says why the review threads could not be read, fully or
+	// partway; the view still holds whatever was read.
+	ThreadsError string `json:"threadsError,omitempty"`
 }
 
 // forgeRepo is the repository behind a project's origin.
@@ -601,36 +607,40 @@ func (c Client) viewGitHub(ctx context.Context, dir string, repo forgeRepo, numb
 		d.Events = append(d.Events, Event{Kind: "review", Author: r.Author.Login, Body: r.Body, URL: r.URL, State: state, At: r.SubmittedAt})
 	}
 	d.Events = timeline(d.Events)
-	d.Threads = c.threadsGitHub(ctx, dir, repo, number)
+	d.Threads, d.ThreadsClipped, d.ThreadsError = c.threadsGitHub(ctx, dir, repo, number)
 	return d, nil
 }
 
 // ghThreadsQuery reads the inline comments, which `gh pr view --json` has no
-// field for.
+// field for. last: asks for the newest threads and replies, so a busy request
+// does not lose them to older ones.
 const ghThreadsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){` +
-	`reviewThreads(first:100){nodes{isResolved isOutdated path line originalLine comments(first:50){nodes{author{login} body url createdAt state}}}}}}}`
+	`reviewThreads(last:100){totalCount nodes{isResolved isOutdated path line originalLine comments(last:50){totalCount nodes{author{login} body url createdAt state}}}}}}}`
 
-// threadsGitHub is best effort: a failed read leaves the threads out.
-func (c Client) threadsGitHub(ctx context.Context, dir string, repo forgeRepo, number int) []ReviewThread {
+// threadsGitHub is best effort: a failed read leaves the threads out and
+// says why, so a failed read is never shown as an empty comment list.
+func (c Client) threadsGitHub(ctx context.Context, dir string, repo forgeRepo, number int) ([]ReviewThread, bool, string) {
 	owner, name, _ := strings.Cut(repo.path, "/")
-	out, _, err := c.Run(ctx, dir, "gh", "api", "graphql", "--hostname", repo.host,
+	out, stderr, err := c.Run(ctx, dir, "gh", "api", "graphql", "--hostname", repo.host,
 		"-f", "query="+ghThreadsQuery, "-f", "owner="+owner, "-f", "name="+name, "-F", "number="+fmt.Sprint(number))
 	if err != nil {
-		return nil
+		return nil, false, "could not read review comments: " + firstLine(stderr, err.Error())
 	}
 	var reply struct {
 		Data struct {
 			Repository struct {
 				PullRequest struct {
 					ReviewThreads struct {
-						Nodes []struct {
+						TotalCount int `json:"totalCount"`
+						Nodes      []struct {
 							IsResolved   bool   `json:"isResolved"`
 							IsOutdated   bool   `json:"isOutdated"`
 							Path         string `json:"path"`
 							Line         int    `json:"line"` // null once outdated
 							OriginalLine int    `json:"originalLine"`
 							Comments     struct {
-								Nodes []struct {
+								TotalCount int `json:"totalCount"`
+								Nodes      []struct {
 									ghComment
 									State string `json:"state"`
 								} `json:"nodes"`
@@ -641,12 +651,17 @@ func (c Client) threadsGitHub(ctx context.Context, dir string, repo forgeRepo, n
 			} `json:"repository"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(out, &reply) != nil {
-		return nil
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return nil, false, "could not read review comments: " + err.Error()
 	}
+	list := reply.Data.Repository.PullRequest.ReviewThreads
+	clipped := list.TotalCount > len(list.Nodes)
 	var threads []ReviewThread
-	for _, n := range reply.Data.Repository.PullRequest.ReviewThreads.Nodes {
+	for _, n := range list.Nodes {
 		t := ReviewThread{Path: n.Path, Line: cmp.Or(n.Line, n.OriginalLine), Resolved: n.IsResolved, Outdated: n.IsOutdated}
+		if n.Comments.TotalCount > len(n.Comments.Nodes) {
+			clipped = true
+		}
 		for _, m := range n.Comments.Nodes {
 			if m.State == "PENDING" {
 				continue // the viewer's unsubmitted draft
@@ -655,29 +670,36 @@ func (c Client) threadsGitHub(ctx context.Context, dir string, repo forgeRepo, n
 		}
 		threads = append(threads, t)
 	}
-	return reviewThreads(threads)
+	var capped bool
+	threads, capped = reviewThreads(threads)
+	return threads, clipped || capped, ""
 }
 
-// reviewThreads orders threads oldest first, keeps the newest maxEvents
-// comments across them and caps each body. A thread that only partly fits keeps
-// its opening comments.
-func reviewThreads(in []ReviewThread) []ReviewThread {
+// reviewThreads orders threads oldest first by their newest comment, keeps
+// the newest maxEvents comments across them and caps each body. A thread that
+// only partly fits keeps its opening comments. The second result says a
+// comment was left out to stay under that cap.
+func reviewThreads(in []ReviewThread) ([]ReviewThread, bool) {
 	in = slices.DeleteFunc(in, func(t ReviewThread) bool { return len(t.Comments) == 0 })
-	slices.SortStableFunc(in, func(a, b ReviewThread) int { return a.Comments[0].At.Compare(b.Comments[0].At) })
+	slices.SortStableFunc(in, func(a, b ReviewThread) int {
+		return a.Comments[len(a.Comments)-1].At.Compare(b.Comments[len(b.Comments)-1].At)
+	})
 	room := maxEvents
 	for i := len(in) - 1; i >= 0; i-- {
 		t := &in[i]
-		t.Comments = t.Comments[:min(room, len(t.Comments))]
-		room -= len(t.Comments)
+		kept := min(room, len(t.Comments))
+		clipped := kept < len(t.Comments) || i > 0 // a comment, or a whole older thread, is dropped
+		t.Comments = t.Comments[:kept]
+		room -= kept
 		t.URL = t.Comments[0].URL
 		for j := range t.Comments {
 			t.Comments[j].Body = capRunes(t.Comments[j].Body, maxBodyRunes)
 		}
 		if room == 0 {
-			return in[i:]
+			return in[i:], clipped
 		}
 	}
-	return in
+	return in, false
 }
 
 // people keeps reviewers in the order they appear, one entry each.
@@ -769,8 +791,8 @@ type glDiscussion struct {
 
 // splitDiscussions turns diff discussions into threads and every other comment
 // into a timeline event. The API gives notes no link, so it is built from the
-// request's.
-func splitDiscussions(in []glDiscussion, requestURL string) (events []Event, threads []ReviewThread) {
+// request's. The third result says the comment cap left a comment out.
+func splitDiscussions(in []glDiscussion, requestURL string) (events []Event, threads []ReviewThread, clipped bool) {
 	for _, discussion := range in {
 		notes := slices.DeleteFunc(discussion.Notes, func(n glNote) bool { return n.System })
 		if len(notes) == 0 {
@@ -795,7 +817,8 @@ func splitDiscussions(in []glDiscussion, requestURL string) (events []Event, thr
 		}
 		threads = append(threads, t)
 	}
-	return events, reviewThreads(threads)
+	threads, clipped = reviewThreads(threads)
+	return events, threads, clipped
 }
 
 func (c Client) viewGitLab(ctx context.Context, dir string, repo forgeRepo, number int) (Detail, error) {
@@ -825,29 +848,47 @@ func (c Client) viewGitLab(ctx context.Context, dir string, repo forgeRepo, numb
 
 	// Discussions and commits are best effort: the request itself has been read.
 	base := fmt.Sprintf("projects/%s/merge_requests/%d/", url.PathEscape(repo.path), number)
-	api := func(path string, into any) bool {
-		out, _, err := c.Run(ctx, dir, "glab", "api", base+path, "--hostname", repo.host)
-		return err == nil && json.Unmarshal(out, into) == nil
+	// A failed call reports why, so a missing thread read is never mistaken
+	// for an empty one.
+	api := func(path string, into any) (string, bool) {
+		out, stderr, err := c.Run(ctx, dir, "glab", "api", base+path, "--hostname", repo.host)
+		if err != nil {
+			return firstLine(stderr, err.Error()), false
+		}
+		if err := json.Unmarshal(out, into); err != nil {
+			return err.Error(), false
+		}
+		return "", true
 	}
+	// Discussions come oldest first, so the walk keeps going until a page runs
+	// dry; stopping early would lose the newest comments of a busy request.
+	// The page cap leaves the rest unread and says the threads are clipped; a
+	// failed page leaves an error instead.
 	var discussions []glDiscussion
 	for page := 1; page <= maxDiscussionPages; page++ {
 		var found []glDiscussion
-		if !api(fmt.Sprintf("discussions?per_page=100&page=%d", page), &found) {
+		if why, ok := api(fmt.Sprintf("discussions?per_page=100&page=%d", page), &found); !ok {
+			d.ThreadsError = fmt.Sprintf("could not read discussions (page %d): %s", page, why)
 			break
 		}
 		discussions = append(discussions, found...)
 		if len(found) < 100 {
 			break
 		}
+		if page == maxDiscussionPages {
+			d.ThreadsClipped = true // a busier request may hold more discussions
+		}
 	}
-	d.Events, d.Threads = splitDiscussions(discussions, v.WebURL)
+	var clipped bool
+	d.Events, d.Threads, clipped = splitDiscussions(discussions, v.WebURL)
+	d.ThreadsClipped = d.ThreadsClipped || clipped
 	var commits []struct {
 		ID            string    `json:"id"`
 		Title         string    `json:"title"`
 		AuthorName    string    `json:"author_name"`
 		CommittedDate time.Time `json:"committed_date"`
 	}
-	if api("commits?per_page=100", &commits) {
+	if _, ok := api("commits?per_page=100", &commits); ok {
 		d.Commits = len(commits)
 		for _, k := range commits {
 			d.Events = append(d.Events, Event{Kind: "commit", Author: k.AuthorName, Body: k.Title, SHA: k.ID, At: k.CommittedDate})
