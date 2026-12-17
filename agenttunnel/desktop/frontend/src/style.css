@@ -9109,66 +9109,73 @@ button.danger-text {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin: 0 0 14px;
 }
+/* Plain labels, no outline: the current filter is filled, open projects are
+ * brighter. Padding is the same on both sides, so a label is always centered. */
 .mc-chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: 26px;
+  justify-content: center;
+  height: var(--control-h-sm);
   padding: 0 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
+  border: 0;
+  border-radius: var(--r-md);
   background: none;
-  color: var(--muted);
+  color: var(--faint);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
-.mc-chip:hover {
+.mc-chip:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
-.mc-chip[aria-pressed="true"] {
+.mc-chip[aria-pressed="true"],
+.mc-chip[aria-pressed="true"]:hover {
   background: var(--surface-2);
-  border-color: var(--border);
   color: var(--text);
 }
 .mc-chip.is-open {
-  border-color: var(--accent-line);
   color: var(--text);
 }
+/* The name button carries the padding, so the whole label is clickable. */
 .mc-chip-project {
-  padding: 0 3px 0 0;
+  position: relative;
+  padding: 0;
 }
-.mc-chip-name {
-  height: 24px;
-  padding: 0 6px 0 0;
+.mc-chip-name,
+.mc-chip-name:hover:not(:disabled) {
+  height: 100%;
+  padding: 0 10px;
   background: none;
   border: 0;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
+/* A corner badge, out of the flow so it never shifts the name. Shown on hover
+ * of its label, or on keyboard focus. */
 .mc-chip-del {
+  position: absolute;
+  z-index: 1;
+  top: -5px;
+  right: -4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--faint);
-  font-size: 13px;
+  border-radius: var(--r-sm);
+  background: var(--panel-3);
+  color: var(--dim);
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
-}
-/* Shown on hover of its chip, or on keyboard focus. Opacity keeps the box, so the chip does not resize. */
-.mc-chip-del {
   opacity: 0;
 }
 .mc-chip-project:hover .mc-chip-del,
@@ -9176,12 +9183,7 @@ button.danger-text {
   opacity: 1;
 }
 .mc-chip-del:hover:not(:disabled) {
-  background: var(--err-soft);
   color: var(--err);
-}
-.mc-chip-add {
-  border-style: dashed;
-  color: var(--faint);
 }
 .mc-toggle {
   padding: 0;
