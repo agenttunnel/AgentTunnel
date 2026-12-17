@@ -34,7 +34,7 @@ import {
 import { copyText as writeClipboard } from "./lib/clipboard";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { ThreadSetup, firstHarness, runMode, setupSummary } from "./components/ThreadSetup";
-import { ThreadWizard, loadLastSolo } from "./components/ThreadWizard";
+import { ThreadWizard, loadLastSolo, rememberMode } from "./components/ThreadWizard";
 import { shellRecall } from "./lib/shellMessage";
 import { clickable, switchProps } from "./lib/switchProps";
 import {
@@ -113,7 +113,21 @@ import { recentIds, recordRecent } from "./lib/recent";
 import type { FileMatch } from "./lib/mentions";
 import { useScrollMemory } from "./lib/scrollMemory";
 import { soloHue } from "./lib/soloIdentity";
-import { requestNumber } from "./lib/reviewBatch";
+import {
+  allFailed,
+  beginRun,
+  createReviewThread,
+  endRun,
+  failureText,
+  openRequests,
+  requestNumber,
+  retrySetup,
+  reviewRun,
+  startReviews,
+  type ReviewGroup,
+  type ReviewSetup,
+  type StartedReviews,
+} from "./lib/reviewBatch";
 import { applyRemotePrefs, setPref } from "./lib/prefs";
 import { useMinimal } from "./lib/minimal";
 import { loadTheme, onRemoteTheme, paintTheme } from "./lib/themes";
@@ -2190,10 +2204,26 @@ export default function App() {
   const openReviewLinks = async (urls: string[]) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
-    if (urls.length === 1) await rpc.call("review.open", { threadId: activeId, url: urls[0] });
-    else await rpc.call("review.openMany", { threadId: activeId, urls });
+    await openRequests(rpc, activeId, urls);
     refresh(activeId).catch(() => undefined);
     refreshThreadList();
+  };
+
+  /** What a review thread made from the request list runs with: the last solo
+   * pick, else the first harness. */
+  const reviewRuntime = (): ReviewSetup["runtime"] => {
+    const last = loadLastSolo();
+    const runtime =
+      last && harnessOptionsFor("").some((o) => o.value === last.harness)
+        ? last
+        : { harness: firstHarness("", settings, harnessOptionsFor) };
+    if (!runtime.harness) throw new Error("No provider CLI is available to review with.");
+    return runtime;
+  };
+
+  const showReviewThread = (pid: string, threadId: string) => {
+    if (pid === projectId) selectThread(threadId);
+    else openWorktreeThread(pid, threadId);
   };
 
   /** Opens a pull or merge request in a new review thread of its project: the
@@ -2202,26 +2232,76 @@ export default function App() {
   const reviewRequest = useLatestCallback(async (pid: string, url: string) => {
     const rpc = rpcRef.current;
     if (!rpc) throw new Error("Not connected");
-    const last = loadLastSolo();
-    const runtime =
-      last && harnessOptionsFor("").some((o) => o.value === last.harness)
-        ? last
-        : { harness: firstHarness("", settings, harnessOptionsFor) };
-    if (!runtime.harness) throw new Error("No provider CLI is available to review with.");
-    const { threadId } = await rpc.call<{ threadId: string }>("thread.create", createParams(pid));
-    try {
-      await rpc.call("thread.setSolo", { threadId, ...runtime });
-      await rpc.call("thread.setInterview", { threadId, enabled: true });
-      await rpc.call("review.open", { threadId, url });
-    } catch (e) {
-      // A link that cannot be opened leaves no half-made thread behind.
-      await rpc.call("thread.delete", { threadId, removeWorktree: true }).catch(() => undefined);
-      throw e;
-    }
+    const threadId = await createReviewThread(rpc, pid, [url], { runtime: reviewRuntime() });
     setThreads(await rpc.call<ThreadSummary[]>("thread.list"));
-    if (pid === projectId) selectThread(threadId);
-    else openWorktreeThread(pid, threadId);
+    setBrowseFrom(null);
+    showReviewThread(pid, threadId);
   });
+
+  /** The thread whose setup opened the request list in a sheet. */
+  const [browseFrom, setBrowseFrom] = useState<string | null>(null);
+  useEffect(() => setBrowseFrom(null), [activeId]);
+  const browseHome = browseFrom ? threads.find((t) => t.id === browseFrom)?.projectId : undefined;
+  // Its project leads, so a repository two projects share is listed under it.
+  const browseProjects = useMemo(
+    () => [...projects].sort((a, b) => Number(b.id === browseHome) - Number(a.id === browseHome)),
+    [projects, browseHome],
+  );
+
+  /** Starts a review thread per project for the picked requests. From a new
+   * review's setup, that thread takes its own project's requests. While the
+   * list that asked is still up, goes to the first started thread unless a
+   * project failed; once it is gone, only reports the failures. */
+  const startPickedReviews = useLatestCallback(async (groups: ReviewGroup[], here: () => boolean) => {
+    const rpc = rpcRef.current;
+    const from =
+      browseFrom && thread?.id === browseFrom && thread.interview && !thread.reviewUrl && !thread.messages?.length
+        ? thread
+        : null;
+    const reuse = from && browseHome ? { projectId: browseHome, threadId: from.id } : undefined;
+    const last = reviewRun.get().run;
+    if (!beginRun(groups, groups.some((g) => g.projectId === reuse?.projectId) ? reuse!.threadId : null)) return;
+    let setup: ReviewSetup | null = null;
+    let result: StartedReviews;
+    try {
+      if (!rpc) throw new Error("Not connected");
+      setup = from
+        ? { runtime: from.soloRuntime ?? reviewRuntime(), agents: from.reviewAgents }
+        : (retrySetup(last, groups) ?? { runtime: reviewRuntime() });
+      const ordered = [...groups].sort(
+        (a, b) => Number(b.projectId === reuse?.projectId) - Number(a.projectId === reuse?.projectId),
+      );
+      result = await startReviews(rpc, ordered, setup, INTERVIEW_OPENER, reuse);
+    } catch (e) {
+      result = allFailed(groups, e);
+    }
+    const { started, failed } = result;
+    for (const { threadId } of started) {
+      setTurnBusy(threadId, true);
+      noteDetachedTurn(threadId);
+    }
+    if (from && started.length > 0) rememberMode(from.soloRuntime);
+    // The threads exist whether or not they can be read again right now.
+    await reloadThreads().catch(() => undefined);
+    // Read before the run ends, so the setup's start button does not come back on.
+    if (from) await refresh(from.id).catch(() => undefined);
+    endRun(groups, failed, setup);
+    if (reuse && activeIdRef.current === reuse.threadId && started.some((s) => s.threadId === reuse.threadId)) {
+      setSetupReadyId(reuse.threadId);
+    }
+    if (!here()) {
+      if (failed.length > 0) setError(failureText(failed), activeIdRef.current ?? from?.id ?? null);
+      return;
+    }
+    const first = started[0];
+    if (first && failed.length === 0) {
+      pinnedRef.current = true;
+      setSetupReadyId(first.threadId);
+      setBrowseFrom(null);
+      if (first.threadId !== activeIdRef.current) showReviewThread(first.projectId, first.threadId);
+    }
+  });
+  useEscapeClose(() => setBrowseFrom(null), !!browseFrom);
 
   // Stable handles for the memoized thread lists.
   const newThreadStable = useLatestCallback(() => void newThread());
@@ -3955,7 +4035,12 @@ export default function App() {
               <p className="screen-sub">Pull and merge requests from every project's origin</p>
             </div>
           </div>
-          <PullRequestsPage rpc={rpcRef.current} projects={projects} onReview={reviewRequest} />
+          <PullRequestsPage
+            rpc={rpcRef.current}
+            projects={projects}
+            onReview={reviewRequest}
+            onStartReviews={startPickedReviews}
+          />
         </div>
         {overlays}
       </div>
@@ -4182,6 +4267,7 @@ export default function App() {
               projects={projects}
               projectId={projectId}
               onReview={reviewRequest}
+              onStartReviews={startPickedReviews}
             />
           ) : (
             <ProjectThreads
@@ -4738,6 +4824,7 @@ export default function App() {
                     setInterview={setInterview}
                     setAutopilot={setAutopilot}
                     openReview={openReviewLinks}
+                    onBrowse={() => setBrowseFrom(activeId)}
                     workflows={
                       settings?.workflows
                         ? {
@@ -5413,6 +5500,24 @@ export default function App() {
 
       {settingsSheet}
       {pruneDialog}
+      {browseFrom !== null && browseFrom === activeId && (
+        <ModalSheet label="Open pull and merge requests" className="prs-sheet" onDismiss={() => setBrowseFrom(null)}>
+          <div className="sheet-head">
+            <strong>Open pull and merge requests</strong>
+            <button type="button" onClick={() => setBrowseFrom(null)}>
+              Close
+            </button>
+          </div>
+          <div className="prs-sheet-body">
+            <PullRequestsPage
+              rpc={rpcRef.current}
+              projects={browseProjects}
+              onReview={reviewRequest}
+              onStartReviews={startPickedReviews}
+            />
+          </div>
+        </ModalSheet>
+      )}
 
       {threadOverlays}
       {superViewDialog}

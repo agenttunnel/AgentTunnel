@@ -5,9 +5,12 @@ import { useDialogFocus } from "../lib/dialogFocus";
 export function ModalSheet({
   label,
   onDismiss,
+  className,
   children,
 }: {
   label: string;
+  /** Sizes this sheet beside the shared `.sheet`. */
+  className?: string;
   onDismiss: () => void;
   children: ReactNode;
 }) {
@@ -16,7 +19,7 @@ export function ModalSheet({
     <div className="overlay" onClick={onDismiss}>
       <div
         ref={box}
-        className="sheet"
+        className={className ? `sheet ${className}` : "sheet"}
         role="dialog"
         aria-modal="true"
         aria-label={label}

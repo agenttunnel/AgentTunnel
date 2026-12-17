@@ -661,6 +661,10 @@
   resize: vertical;
   font-family: inherit;
 }
+/* The pull-request picker's entry point, under its link box. */
+.wizard-browse {
+  margin-top: var(--sp-2);
+}
 /* The reviewer count, the workflow pick and AutoPilot: one labelled row each, with its hint beneath. */
 .wizard-reviewers,
 .wizard-workflow,

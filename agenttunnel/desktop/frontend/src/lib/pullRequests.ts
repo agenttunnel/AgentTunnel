@@ -18,6 +18,7 @@ export type PullSummary = {
   head: string;
   base: string;
   labels?: { name: string; color?: string }[];
+  assignees?: string[];
   review?: "approved" | "changes_requested" | "review_required";
   checks?: "passing" | "failing" | "pending";
   reviewRequested?: boolean;
@@ -46,6 +47,18 @@ export type PullEvent = {
   at: string;
 };
 
+export type PullComment = { author: string; body?: string; url?: string; at: string };
+
+/** An inline discussion on a line of the diff, as pr.view carries it. */
+export type PullThread = {
+  path: string;
+  line?: number;
+  resolved?: boolean;
+  outdated?: boolean;
+  url?: string;
+  comments: PullComment[];
+};
+
 /** The pr.view reply. */
 export type PullDetail = PullSummary & {
   body?: string;
@@ -56,10 +69,15 @@ export type PullDetail = PullSummary & {
   changedFiles?: number;
   commits: number;
   reviewers?: { name: string; state: "requested" | "approved" | "changes_requested" | "commented" }[];
-  assignees?: string[];
   checkRuns?: Check[];
   events?: PullEvent[];
+  /** Inline review comments, oldest thread first. `events` holds the rest. */
+  threads?: PullThread[];
   conflicting?: boolean;
+  /** `threads` holds only part of the inline comments. */
+  threadsClipped?: boolean;
+  /** Why the inline comments could not be read, in full or in part. */
+  threadsError?: string;
 };
 
 export type PullRow = PullSummary & {
@@ -121,6 +139,39 @@ export function mergeListings(
   return out;
 }
 
+/** How many requests of a state the daemon reads at most. */
+const LISTING_PAGE = 100;
+
+/** A listing holding every request of its state, so a link it lacks is gone.
+ * GitLab says no total, so there a full page may have left some out. */
+function complete({ status, total, requests }: RepoListing): boolean {
+  return status === "ready" && (total ? requests.length >= total : requests.length < LISTING_PAGE);
+}
+
+/** The picks without those that left the forge's listing (merged or closed):
+ * the pick's project listed everything and it was not there, and no other row
+ * in view has it. A failed or clipped listing drops nothing. Returns `chosen`
+ * itself when all stay. */
+export function dropVanished(
+  chosen: ReadonlyMap<string, PullRow>,
+  listings: ReadonlyMap<string, RepoListing>,
+  rows: PullRow[],
+): ReadonlyMap<string, PullRow> {
+  const inView = new Set(rows.map((r) => r.url));
+  const kept = [...chosen].filter(([url, pick]) => {
+    const listing = listings.get(pick.projectId);
+    return inView.has(url) || !listing || !complete(listing) || listing.requests.some((r) => r.url === url);
+  });
+  return kept.length === chosen.size ? chosen : new Map(kept);
+}
+
+/** Each pick as the rows now have it. Two clones of one repository can hand a
+ * request from one project to the other as their listings load. */
+export function latestPicks(chosen: Iterable<PullRow>, rows: PullRow[]): PullRow[] {
+  const latest = new Map(rows.map((r) => [r.url, r]));
+  return [...chosen].map((pick) => latest.get(pick.url) ?? pick);
+}
+
 export type SortKey = "updated" | "created" | "size" | "title";
 
 export const SORT_LABEL: Record<SortKey, string> = {
@@ -146,18 +197,38 @@ export function sortRows(rows: PullRow[], key: SortKey): PullRow[] {
   });
 }
 
-export type Filters = { query: string; drafts: boolean; checks: "" | "passing" | "failing" | "pending" };
+/** The assignee filter's "nobody". No forge allows it as a user name. */
+export const UNASSIGNED = "*";
 
-export const NO_FILTERS: Filters = { query: "", drafts: true, checks: "" };
+export type Filters = {
+  query: string;
+  drafts: boolean;
+  checks: "" | "passing" | "failing" | "pending";
+  /** A user name, UNASSIGNED, or "" for anyone. */
+  assignee: string;
+};
+
+export const NO_FILTERS: Filters = { query: "", drafts: true, checks: "", assignee: "" };
+
+/** The names the assignee filter offers: everyone assigned in `rows`, and the
+ * one already picked, so the control never shows a choice it does not list. */
+export function assigneeNames(rows: PullRow[], picked = ""): string[] {
+  const names = new Set(rows.flatMap((r) => r.assignees ?? []));
+  if (picked && picked !== UNASSIGNED) names.add(picked);
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
 
 /** Every word of the query must appear somewhere in the row. */
-export function filterRows(rows: PullRow[], { query, drafts, checks }: Filters): PullRow[] {
+export function filterRows(rows: PullRow[], { query, drafts, checks, assignee }: Filters): PullRow[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((r) => {
     if (!drafts && r.draft) return false;
     if (checks && r.checks !== checks) return false;
+    if (assignee === UNASSIGNED && r.assignees?.length) return false;
+    if (assignee && assignee !== UNASSIGNED && !r.assignees?.includes(assignee)) return false;
     if (words.length === 0) return true;
-    const text = [`#${r.number}`, r.title, r.author, r.head, r.repo, r.projectName, ...(r.labels ?? []).map((l) => l.name)]
+    const names = [...(r.assignees ?? []), ...(r.labels ?? []).map((l) => l.name)];
+    const text = [`#${r.number}`, r.title, r.author, r.head, r.repo, r.projectName, ...names]
       .join("\n")
       .toLowerCase();
     return words.every((w) => text.includes(w));
@@ -175,6 +246,32 @@ export function groupRows(rows: PullRow[]): Group[] {
   ];
   for (const r of rows) groups[r.mine ? 0 : r.reviewRequested ? 1 : 2].rows.push(r);
   return groups.filter((g) => g.rows.length > 0);
+}
+
+/** Inline threads by file, files in the order their first thread appeared. */
+export function groupThreads(threads: PullThread[]): { path: string; threads: PullThread[] }[] {
+  const files = new Map<string, PullThread[]>();
+  for (const t of threads) {
+    const list = files.get(t.path);
+    if (list) list.push(t);
+    else files.set(t.path, [t]);
+  }
+  return [...files].map(([path, list]) => ({ path, threads: list }));
+}
+
+/** How many comments a request has: general ones with review verdicts, and inline ones. */
+export function commentCounts(detail: PullDetail): { general: number; inline: number } {
+  return {
+    general: (detail.events ?? []).filter((e) => e.kind !== "commit").length,
+    inline: (detail.threads ?? []).reduce((n, t) => n + t.comments.length, 0),
+  };
+}
+
+/** A comment count that does not pass a part off as the whole: "12", "200+",
+ * or nothing when none of an incomplete set was read. */
+export function countLabel(count: number, partial: boolean): string {
+  if (!partial) return String(count);
+  return count > 0 ? `${count}+` : "";
 }
 
 /** "9m ago", "3h ago", "27d ago". */
