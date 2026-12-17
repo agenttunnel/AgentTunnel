@@ -5532,6 +5532,15 @@ button.danger-text {
   grid-column: 1 / -1;
 }
 
+.remote-note {
+  margin: 2px 10px 6px 25px;
+  font-size: 11px;
+}
+.splash-remote {
+  width: 320px;
+  text-align: left;
+}
+
 /* --- overlays / sheets -------------------------------------------------- */
 .overlay {
   position: fixed;
@@ -9370,6 +9379,16 @@ section.turn {
 /* Shown after a dropped daemon socket outlasts its grace period. Centered
  * pill under the 46px titlebar: no grid row, no animation, and it never
  * reaches the composer at the bottom edge. Above drawers, below popovers. */
+.link-banner-pair {
+  border-radius: 12px;
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.link-banner-pair p {
+  margin: 0 0 8px;
+}
+
 .link-banner {
   position: fixed;
   top: 54px;

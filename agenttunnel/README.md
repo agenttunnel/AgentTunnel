@@ -28,7 +28,7 @@ stays light.
 agenttunnel/
   cmd/atd/            the daemon entrypoint (HTTP + WebSocket server)
   cmd/agenttunnel/    the CLI, TUI, and service commands
-  cmd/atrelay/        the self-hosted relay for phones
+  cmd/atrelay/        the self-hosted relay for phones and remote desktops
   internal/
     contracts/        wire types: roles, harnesses, commands, events, usage, logs
     domain/           event-sourced core: Decider (pure) + Projector + Engine
@@ -46,6 +46,7 @@ agenttunnel/
     cli/              CLI and TUI
     webui/            the embedded web client
     relay/            daemon side of the relay connection
+    remotelink/       desktop side: drives a paired daemon on another machine
   pkg/daemon/         public assembly (engine + orchestrator + HTTP surface)
   pkg/relay/          relay server
   desktop/            Wails v3 desktop client (embeds or attaches to the daemon)

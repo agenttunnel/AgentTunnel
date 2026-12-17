@@ -2995,11 +2995,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 	case "remote.status":
 		st := d.RemoteStatus()
 		if isRelayedSession(ctx) {
-			// A pairing QR is a secret: the phone that reaches this daemon
-			// through the relay must never be handed another surface's link.
-			for i := range st.Items {
-				st.Items[i].QR = ""
-			}
+			st = st.withoutQR()
 		}
 		return st, nil
 

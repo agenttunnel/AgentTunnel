@@ -245,6 +245,17 @@ accumulates.
   the device is linked, pairing fails, or you press Ctrl-C (pairing keeps going
   in the daemon). On a terminal the code redraws in place as WhatsApp rotates it.
 
+## Pairing
+
+- `pair [--relay <url>]`: print the relay address and a one-time code that pair
+  another computer's desktop app, or a phone, with this daemon. `--relay` turns the
+  relay on at that address first and the setting persists. The command waits up to
+  20 s for the daemon to reach the relay. When the saved address is loopback it
+  prints this machine's LAN address instead. `--json` prints `relay`, `code` and
+  `expires`.
+- `devices list`: print the paired laptops and phones (client id, name, date paired).
+- `devices unpair <clientId>|--all`: revoke one paired device, or all of them.
+
 ## Desktop
 
 - `desktop [dir]`: start the desktop app. With a directory, it opens that

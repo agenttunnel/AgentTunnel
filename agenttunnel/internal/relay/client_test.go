@@ -8,11 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/settings"
+	"github.com/agenttunnel/agenttunnel-go/internal/transport"
+	relaywire "github.com/agenttunnel/agenttunnel-go/pkg/relay"
 )
 
 // Overflow drops the oldest thread.event and leaves one resync hint for its
@@ -203,5 +206,124 @@ func TestIdentityIsSavedOwnerOnly(t *testing.T) {
 	b, _ := json.Marshal(back)
 	if !bytes.Equal(a, b) {
 		t.Fatalf("round trip changed the identity:\n%s\n%s", a, b)
+	}
+}
+
+// Replies larger than the queue together are the normal opening of a desktop
+// client, so they wait for the writer instead of closing a healthy socket.
+func TestOutboxReplyWaitsForRoom(t *testing.T) {
+	o := newOutbox()
+	big := make([]byte, queueBytes)
+	if !o.pushReply(big, "a") {
+		t.Fatal("a reply that fits an empty queue was refused")
+	}
+	queued := make(chan bool, 1)
+	go func() { queued <- o.pushReply(big, "a") }()
+	for range 2 {
+		if data, ok := o.pop(nil); !ok || len(data) != len(big) {
+			t.Fatalf("pop = %d bytes, %v", len(data), ok)
+		}
+	}
+	if !<-queued {
+		t.Fatal("the waiting reply was not queued once there was room")
+	}
+
+	if !o.pushReply(big, "a") {
+		t.Fatal("push after drain")
+	}
+	go func() { queued <- o.pushReply(big, "a") }()
+	o.close()
+	if <-queued {
+		t.Fatal("a reply waiting on a closed outbox must give up")
+	}
+}
+
+// One frame over the relay's limit would cost every client the socket.
+func TestOversizedFramesDoNotReachTheSocket(t *testing.T) {
+	u := &uplink{out: newOutbox()}
+	huge := strings.Repeat("x", relaywire.MaxFrameBytes)
+	u.reply("a", transport.Response{ID: "7", Result: huge})
+	data, _ := u.out.pop(nil)
+	var got struct {
+		C     string              `json:"c"`
+		ID    string              `json:"id"`
+		Error *transport.RPCError `json:"error"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil || got.ID != "7" || got.C != "a" || got.Error == nil || got.Error.Code != codeReplyTooLarge {
+		t.Fatalf("oversized reply became %.200s", data)
+	}
+	u.reply("a", transport.Response{Method: "thread.event", Params: huge})
+	data, _ = u.out.pop(nil)
+	if !strings.Contains(string(data), `"resync":true`) {
+		t.Fatalf("oversized push should leave a resync hint, got %.200s", data)
+	}
+}
+
+// A push client gets an oversized reply as ordered parts; any other client gets
+// the error, since it cannot join them.
+func TestOversizedReplyGoesInPartsToPushClients(t *testing.T) {
+	u := &uplink{out: newOutbox(), srv: &transport.Server{}, sessions: map[string]*transport.Session{}}
+	u.session("a").Handle([]byte(`{"id":"h","method":"client.hello","params":{"push":true}}`))
+	u.session("b").Handle([]byte(`{"id":"h","method":"client.hello","params":{}}`))
+	u.out.pop(nil)
+	u.out.pop(nil)
+
+	huge := strings.Repeat("x", relaywire.MaxFrameBytes)
+	// The queue holds about two parts, so the writer must drain while they are queued.
+	go u.reply("a", transport.Response{ID: "7", Result: huge})
+	var whole []byte
+	for i := 0; ; i++ {
+		var p partFrame
+		data, _ := u.out.pop(nil)
+		if err := json.Unmarshal(data, &p); err != nil || p.C != "a" || p.Part.ID != "7" || p.Part.I != i {
+			t.Fatalf("part %d: %.200s", i, data)
+		}
+		whole = append(whole, p.Data...)
+		if i == p.Part.N-1 {
+			if p.Part.N < 2 {
+				t.Fatalf("a %d-byte reply should need several parts, got %d", len(whole), p.Part.N)
+			}
+			break
+		}
+	}
+	var got struct {
+		ID     string `json:"id"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal(whole, &got); err != nil || got.ID != "7" || got.Result != huge {
+		t.Fatalf("parts did not join to the reply: %v", err)
+	}
+
+	u.reply("b", transport.Response{ID: "8", Result: huge})
+	data, _ := u.out.pop(nil)
+	if !strings.Contains(string(data), `"code":-32004`) {
+		t.Fatalf("a non-push client should get the error, got %.200s", data)
+	}
+}
+
+// A control frame gets out even when the queue is full of replies, since the
+// relay's keepalive must not close the socket over a busy queue.
+func TestControlFramesPassAFullQueue(t *testing.T) {
+	o := newOutbox()
+	for range queueFrames {
+		if !o.push([]byte("r"), false, "") {
+			t.Fatal("the queue should take up to its frame bound")
+		}
+	}
+	if o.push([]byte("r"), false, "") {
+		t.Fatal("a full queue of replies must refuse more replies")
+	}
+	if !o.pushControl([]byte(`{"t":"pong"}`)) {
+		t.Fatal("a pong must not be refused by a full queue")
+	}
+}
+
+// A large frame gets time to leave: 10 s plus one second per 256 KiB.
+func TestWriteTimeoutScalesWithFrameSize(t *testing.T) {
+	if got := writeTimeout(64); got != 10*time.Second {
+		t.Fatalf("small frame timeout = %v", got)
+	}
+	if got := writeTimeout(relaywire.MaxFrameBytes); got != 26*time.Second {
+		t.Fatalf("4 MiB frame timeout = %v", got)
 	}
 }

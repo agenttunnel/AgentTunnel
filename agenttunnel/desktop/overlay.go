@@ -274,6 +274,14 @@ func installOverlay(app *application.App, mode overlayMode) *overlay {
 		if mode != overlayAttached || bound.Load() {
 			return
 		}
+		// A paired computer shares its state directory with any daemon on this
+		// machine. A local daemon that answers holds the chord itself, so this
+		// shell must not bind it a second time.
+		if _, paired := savedRemote(stateDir()); paired {
+			if _, local := findDaemon(stateDir()); local {
+				return
+			}
+		}
 		bound.Store(true)
 		if err := app.GlobalShortcut.Register(overlayShortcut, func() {
 			app.Event.Emit("at:overlay", nil)
