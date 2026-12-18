@@ -315,7 +315,7 @@ export function WorkflowsPage({
           )}
         </header>
         <div className="wf-body">
-          <WorkflowSources rpc={rpc} threads={threads} onAdd={addSource} />
+          <WorkflowSources rpc={rpc} threads={threads} onAdd={addSource} onOpenThread={onOpenThread} />
           <WorkflowCanvas
             workflow={draft}
             selectedId={selected}
@@ -349,6 +349,7 @@ export function WorkflowsPage({
                   harnesses={harness.all}
                   models={harness.models ?? {}}
                   onChange={change}
+                  onOpenThread={onOpenThread}
                   onDelete={() => {
                     change({
                       ...draft,

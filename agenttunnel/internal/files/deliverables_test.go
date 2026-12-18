@@ -1,6 +1,8 @@
 package files
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,5 +122,67 @@ func TestReadDeliverableStaysInsideTheThreadFolder(t *testing.T) {
 	}
 	if _, err := ReadDeliverable(root, "../t1", ".deliverables/t1/report.html"); err == nil {
 		t.Fatal("an unsafe thread id was accepted")
+	}
+}
+
+func TestWriteDeliverableWritesWithoutOverwriting(t *testing.T) {
+	root := t.TempDir()
+	rel, err := WriteDeliverable(root, "t1", "turn-1.md", "# Report")
+	if err != nil || rel != ".deliverables/t1/turn-1.md" {
+		t.Fatalf("write = %q, %v", rel, err)
+	}
+	if _, err := WriteDeliverable(root, "t1", "turn-1.md", "second"); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("second write = %v; want fs.ErrExist", err)
+	}
+	body, err := os.ReadFile(filepath.Join(root, DeliverablesDir, "t1", "turn-1.md"))
+	if err != nil || string(body) != "# Report" {
+		t.Fatalf("body = %q, %v", body, err)
+	}
+	got, _ := ListDeliverables(root, "t1")
+	if len(got) != 1 || got[0].Path != rel {
+		t.Fatalf("listing = %+v", got)
+	}
+}
+
+// The folder ignores itself in git, and the ignore file is never listed or
+// replaced.
+func TestWriteDeliverableKeepsTheFolderOutOfGit(t *testing.T) {
+	root := t.TempDir()
+	if _, err := WriteDeliverable(root, "t1", "turn-1.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	ignore := filepath.Join(root, DeliverablesDir, ".gitignore")
+	body, err := os.ReadFile(ignore)
+	if err != nil || string(body) != "*\n" {
+		t.Fatalf(".gitignore = %q, %v", body, err)
+	}
+	if got, _ := ListDeliverables(root, "t1"); len(got) != 1 || got[0].Name != "turn-1.md" {
+		t.Fatalf("listing = %+v", got)
+	}
+	if err := os.WriteFile(ignore, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteDeliverable(root, "t2", "turn-1.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := os.ReadFile(ignore); string(body) != "mine\n" {
+		t.Fatalf("an existing .gitignore was replaced: %q", body)
+	}
+}
+
+func TestWriteDeliverableRejectsBadIDsAndNames(t *testing.T) {
+	root := t.TempDir()
+	for _, id := range []string{"", ".", "..", "a/b", `a\b`} {
+		if _, err := WriteDeliverable(root, id, "turn.md", "x"); err == nil {
+			t.Fatalf("threadID %q: want an error", id)
+		}
+	}
+	for _, name := range []string{"", "../x.md", "a/b.md", "notes.txt"} {
+		if _, err := WriteDeliverable(root, "t1", name, "x"); err == nil {
+			t.Fatalf("name %q: want an error", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, DeliverablesDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused write left a folder behind: %v", err)
 	}
 }

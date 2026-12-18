@@ -139,7 +139,7 @@ func (r *Runner) Btw(ctx context.Context, threadID contracts.ThreadID, question 
 		if ev.Usage != nil {
 			// Spend is billed to the orchestrator, like title generation, so the
 			// side agent does not appear as an agent in the usage views.
-			r.recordUsage(ctx, threadID, "agent-orchestrator", role.ID, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, "agent-orchestrator", role.ID, true, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" {
 			text = append(text, ev.Text)

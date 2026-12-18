@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
@@ -24,6 +25,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	// requestCuration — but the wait mirrors RunTurn's so every turn shape
 	// keeps the same "no event lands after the turn reports done" invariant.
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	state, err := o.runner.engine.State(ctx, threadID)
 	if err != nil {
@@ -46,26 +48,10 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		Harness: rt.Harness,
 		Model:   rt.Model,
 	}}
-	if err := o.runner.Dispatch(ctx, threadID, seed); err != nil {
+	if err := o.seedAnchors(ctx, threadID, seed); err != nil {
 		return err
 	}
-	o.runner.setStatus(ctx, threadID, id, contracts.AgentRunning, "")
-
-	// Whatever goes wrong mid-turn — failure, engine errors, or a stop landing
-	// between passes — the solo agent owes the thread a terminal status.
-	// setStatus detaches from the turn context so a cancelled turn can still
-	// record it.
-	defer func() {
-		if err == nil {
-			return
-		}
-		finishCtx := context.WithoutCancel(ctx)
-		if ctx.Err() != nil {
-			o.runner.setStatus(finishCtx, threadID, id, contracts.AgentCancelled, "turn stopped")
-		} else {
-			o.runner.setStatus(finishCtx, threadID, id, contracts.AgentFailed, err.Error())
-		}
-	}()
+	defer func() { o.failAnchors(ctx, threadID, err, id) }()
 
 	// A PR interview reads its branch once per turn. Only the ingestion turn
 	// fetches, so the base does not move under the questions that follow.
@@ -108,31 +94,25 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	ran := false
 	defer func() {
 		if ran && !state.Interview {
-			o.runner.coverSession(ctx, threadID, id)
+			o.runner.coverSession(ctx, threadID, id, soloName)
 		}
 	}()
 
 	var finalText, previous string
 	for pass := 0; ; pass++ {
-		// Steering is drained once per pass, the moment the pass takes it:
-		// recorded in the transcript so the client can retire its pending
-		// style. Images steering carries join the turn's on the pass that
-		// weighs them.
-		entries := o.runner.DrainSteering(threadID)
-		steering := make([]string, len(entries))
-		var steerImages []providers.ImageInput
-		for i, entry := range entries {
-			steering[i] = entry.Text
-			steerImages = append(steerImages, entry.Images...)
-		}
-		if err := o.runner.recordSteeringTaken(ctx, threadID, entries); err != nil {
+		steering, steerImages, err := o.drainSteering(ctx, threadID)
+		if err != nil {
 			return err
 		}
 		state, err := o.runner.engine.State(ctx, threadID)
 		if err != nil {
 			return err
 		}
-		instructions := soloInstructions(handoff, subthreadsOffered(state), stackedBase(state))
+		offerSubthreads, split := o.runner.subthreadChoice(threadID, state)
+		instructions := soloInstructions(handoff, offerSubthreads, stackedBase(state))
+		if split {
+			instructions += "\n\n" + subthreadSplit
+		}
 		var fluid string
 		if o.runner.fluidUI() {
 			fluid = "\n\n## Fluid UI\n" + fluidUIHelp
@@ -150,8 +130,9 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		start := rt
 		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, retry string) error {
 			// A run moved to another harness takes the turns with it, this
-			// turn's cut-off work included.
-			if retry != "" && !state.Interview && (session == nil || session.Harness != rt.Harness) {
+			// turn's cut-off work included — unless Autopilot compacted, in
+			// which case every attempt runs from the digest.
+			if retry != "" && !state.Interview && !o.runner.compacted(threadID) && (session == nil || session.Harness != rt.Harness) {
 				now, err := o.runner.engine.State(ctx, threadID)
 				if err != nil {
 					return err
@@ -247,30 +228,20 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		}
 	}
 
-	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
-	if strings.TrimSpace(finalText) != "" {
-		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-			ID:       o.runner.nextID(),
-			Type:     contracts.CmdMessageAppend,
-			ThreadID: threadID,
-			Message:  &contracts.MessageSent{MessageID: o.runner.nextID(), Author: soloName, Text: finalText},
-		}); err != nil {
-			return err
-		}
+	if err := o.finishTurn(ctx, threadID, soloName, userMessage, finalText, turnStart); err != nil {
+		return err
 	}
-
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	retitle(finalText)
 	return nil
 }
 
-// startTitle is the title preamble RunTurn shares with the solo and plan
-// turns: a thread that still carries its placeholder name is titled from the
+// startTitle is the title preamble every turn mode shares: a thread that still carries its placeholder name is titled from the
 // first prompt alone, off the turn, and the returned func refines the title
 // from the turn's summary once it lands. The two generations are ordered so
 // the summary-informed title is the one that stays. The role feeds only the
-// fallback in generateTitle's runtime resolution; solo and plan threads
-// resolve their own runtime.
+// fallback in generateTitle's runtime resolution; solo, plan and design
+// threads resolve their own runtime.
 func (o *Orchestrator) startTitle(threadID contracts.ThreadID, title, userMessage string) (retitle func(summary string)) {
 	if !isDefaultTitle(title) {
 		return func(string) {}

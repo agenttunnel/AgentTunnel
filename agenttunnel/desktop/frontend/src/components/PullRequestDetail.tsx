@@ -5,10 +5,15 @@ import {
   ago,
   checkoutCommand,
   checksSummary,
+  commentCounts,
+  countLabel,
+  groupThreads,
   type Check,
+  type PullComment,
   type PullDetail,
   type PullEvent,
   type PullRow,
+  type PullThread,
   type RequestState,
 } from "../lib/pullRequests";
 import type { DiffFileLike } from "./DiffView";
@@ -146,6 +151,10 @@ export function PullRequestDetail({
 
   const shown = detail ?? row;
   const checks = detail ? checksSummary(detail.checkRuns ?? []) : null;
+  const counts = detail ? commentCounts(detail) : null;
+  const comments = counts ? counts.general + counts.inline : 0;
+  const partial = !!(detail?.threadsClipped || detail?.threadsError);
+  const commentsLabel = countLabel(comments, partial);
 
   return (
     <article className="prs-pr">
@@ -205,6 +214,9 @@ export function PullRequestDetail({
         </div>
         {checks && (
           <span className="prs-checks-verdict">
+            <span className="prs-comment-count">
+              {commentsLabel ? `${commentsLabel} ${comments === 1 && !partial ? "comment" : "comments"}` : "Comments incomplete"}
+            </span>
             <Checks state={checks.state} /> {checks.text}
           </span>
         )}
@@ -221,7 +233,7 @@ export function PullRequestDetail({
       {!detail ? (
         !error && <p className="hint">Reading #{row.number}…</p>
       ) : tab === "summary" ? (
-        <Summary detail={detail} />
+        <Summary detail={detail} provider={row.provider} onRetry={() => void read()} />
       ) : tab === "timeline" ? (
         <Timeline detail={detail} />
       ) : patchError ? (
@@ -292,11 +304,14 @@ const VERDICT: Record<string, string> = {
   dismissed: "review dismissed",
 };
 
-function Summary({ detail }: { detail: PullDetail }) {
+function Summary({ detail, provider, onRetry }: { detail: PullDetail; provider: PullRow["provider"]; onRetry: () => void }) {
   const [newestFirst, setNewestFirst] = useState(true);
   const comments = (detail.events ?? []).filter((e) => e.kind !== "commit");
   const ordered = newestFirst ? [...comments].reverse() : comments;
   const checks = detail.checkRuns ?? [];
+  // GitLab reads general and inline comments together, so both can fall short.
+  const short = provider === "gitlab" && !!(detail.threadsClipped || detail.threadsError);
+  const said = countLabel(comments.length, short);
   return (
     <>
       <dl className="prs-facts">
@@ -345,23 +360,82 @@ function Summary({ detail }: { detail: PullDetail }) {
         </ul>
       </details>
       <details className="prs-section" open>
-        <summary>Comments ({comments.length})</summary>
+        <summary>Comments{said && ` (${said})`}</summary>
         {comments.length > 1 && (
-          <button type="button" className="prs-order" onClick={() => setNewestFirst((v) => !v)}>
+          <button type="button" className="ghost sm" onClick={() => setNewestFirst((v) => !v)}>
             {newestFirst ? "Newest first" : "Oldest first"}
           </button>
         )}
-        {comments.length === 0 && <p className="hint">No comments yet.</p>}
+        {comments.length === 0 && (
+          <p className="hint">{short ? "Comments may be missing; see Review comments below." : "No comments yet."}</p>
+        )}
         {ordered.map((e, i) => (
           <Said key={`${e.at}-${i}`} event={e} />
         ))}
       </details>
+      <ReviewComments detail={detail} provider={provider} onRetry={onRetry} />
     </>
   );
 }
 
+/** The inline discussions on the diff, file by file, saying so when some are
+ * missing. */
+function ReviewComments({ detail, provider, onRetry }: { detail: PullDetail; provider: PullRow["provider"]; onRetry: () => void }) {
+  const { threads = [], threadsClipped, threadsError } = detail;
+  const partial = !!(threadsClipped || threadsError);
+  const count = countLabel(threads.reduce((n, t) => n + t.comments.length, 0), partial);
+  return (
+    <details className="prs-section" open>
+      <summary>Review comments{count && ` (${count})`}</summary>
+      {threadsError && (
+        <p className="prs-problem" role="alert">
+          {threadsError.charAt(0).toUpperCase() + threadsError.slice(1)}{" "}
+          <button type="button" className="sm" onClick={onRetry}>
+            Retry
+          </button>
+        </p>
+      )}
+      {threadsClipped && (
+        <p className="prs-problem">
+          Some review comments are not shown.{" "}
+          <a href={detail.url}>Read them all on {provider === "gitlab" ? "GitLab" : "GitHub"} ↗</a>
+        </p>
+      )}
+      {threads.length === 0 && !partial && <p className="hint">No comments on the diff.</p>}
+      {groupThreads(threads).map((file) => (
+        <section key={file.path} className="prs-file-threads" aria-label={file.path}>
+          <h4>{file.path}</h4>
+          {file.threads.map((t, i) => (
+            <InlineThread key={t.url ?? i} thread={t} />
+          ))}
+        </section>
+      ))}
+    </details>
+  );
+}
+
+/** One discussion. A resolved one starts folded, and its Markdown is built only
+ * while it is open. */
+function InlineThread({ thread }: { thread: PullThread }) {
+  const [open, setOpen] = useState(!thread.resolved);
+  return (
+    <details className="prs-thread" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <code>
+          {thread.path}
+          {thread.line ? `:${thread.line}` : ""}
+        </code>
+        {thread.resolved && <span className="prs-tag resolved">Resolved</span>}
+        {thread.outdated && <span className="prs-tag">Outdated</span>}
+        {thread.url && <a href={thread.url}>↗</a>}
+      </summary>
+      {open && thread.comments.map((c, i) => <Said key={c.url ?? `${c.at}-${i}`} event={c} />)}
+    </details>
+  );
+}
+
 /** A comment or a review with its text. */
-function Said({ event }: { event: PullEvent }) {
+function Said({ event }: { event: PullComment & Partial<Pick<PullEvent, "kind" | "state">> }) {
   return (
     <section className="prs-comment">
       <header>

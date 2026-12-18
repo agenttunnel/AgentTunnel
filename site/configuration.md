@@ -24,6 +24,7 @@ The daemon keeps everything under one directory. The default is `~/.agenttunnel`
   update-notes.json          release notes from the last update
   relay.json                 relay state (when the relay is used)
   whatsapp.json, whatsapp.db WhatsApp link state (when WhatsApp is linked)
+  remote.json                pairing with a daemon on another computer (desktop app; holds a secret)
   daemon.json                how to reach the running daemon: address, token, pid
   daemon.lock                held briefly while a daemon starts
   desktop.json               handoff point for a running desktop window

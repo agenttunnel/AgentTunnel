@@ -286,8 +286,8 @@ func TestTUIViewSettingsDownArrowMovesToHarnessRows(t *testing.T) {
 	tuiViewOf(t, tuiViewSettings).Load(context.Background(), c, m)
 	tuiDrainJobs(t, m, c)
 
-	// auto, experimental, the executor role, then claude: three steps down.
-	tuiKeys(t, m, tuiViewSettings, tuiKey{Kind: keyDown}, tuiKey{Kind: keyDown}, tuiKey{Kind: keyDown})
+	// auto, experimental, workflows, the executor role, then claude: four steps down.
+	tuiKeys(t, m, tuiViewSettings, tuiKey{Kind: keyDown}, tuiKey{Kind: keyDown}, tuiKey{Kind: keyDown}, tuiKey{Kind: keyDown})
 	tuiKeys(t, m, tuiViewSettings, tuiEnter)
 	tuiWaitIdle(t, &tuiSettingsOf(m).tuiBase)
 	if !c.sent("settings.set", `"harness":{"enabled":false,"id":"claude"}`) {

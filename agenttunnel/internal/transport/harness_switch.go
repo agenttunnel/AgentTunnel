@@ -30,12 +30,9 @@ func (d *Dispatcher) switchHarness(ctx context.Context, p switchHarnessParams) (
 	if !p.Harness.Valid() {
 		return nil, fmt.Errorf("unknown harness %q", p.Harness)
 	}
-	src, err := d.engine.State(ctx, p.ThreadID)
+	src, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !src.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 	}
 	if src.Owner.Normalized() == contracts.ThreadOwnerMaster {
 		return nil, fmt.Errorf("thread %q is a master conversation", p.ThreadID)

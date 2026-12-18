@@ -1,8 +1,9 @@
 # AgentTunnel relay protocol (v1)
 
-How a phone reaches an `atd` daemon that has no inbound port. Shared contract
-for `atrelay` (server), the daemon's outbound client, the desktop pairing UI,
-and the mobile app.
+How a phone or another computer's desktop app reaches an `atd` daemon that has no
+inbound port. Shared contract for `atrelay` (server), the daemon's outbound
+client, the desktop pairing UI, the mobile app, and the desktop's remote link
+(`internal/remotelink`). "Phone" below means any paired client.
 
 ## Model
 
@@ -144,7 +145,8 @@ sliding on use; revoked immediately on unpair. Compared in constant time.
 the daemon is offline get a JSON-RPC error `-32001 daemon_offline`.
 
 ### Unpair / revoke
-Desktop `relay.unpair {clientId}` (or "unpair all") → daemon sends
+Desktop `relay.unpair {clientId}` (or "unpair all"), or `agenttunnel devices
+unpair <clientId>|--all` on the daemon's machine → daemon sends
 `{"t":"revoke","clientId":"..."}` on its socket. The relay deletes the token,
 sends `bye reason=revoked` and **closes that client's sockets**; any later
 `hello` with the token fails `bad_token` (4401). A phone-initiated unpair
@@ -154,7 +156,8 @@ in v1**, so it cannot revoke everything.
 Only the desktop app configures the relay. A relayed phone that sends any
 `relay.*` RPC (status, enable, disable, pair.start, devices.list, unpair) gets
 JSON-RPC error `-32003` and nothing runs. Pairing and unpairing a phone go
-through the desktop.
+through the desktop. On the daemon's own machine, `agenttunnel devices list` and
+`agenttunnel devices unpair` manage the paired devices.
 
 ## Daemon side behavior
 
@@ -170,9 +173,14 @@ through the desktop.
   resume = re-read, not replay of relay-buffered bytes).
 - **Bounded buffers**: the daemon's outbound queue is 256 frames / 4 MiB per
   daemon socket, shared by its phone sessions (not per client). Overflow drops
-  the oldest `thread.event` notifications and sends each affected client a
+  the oldest pushes (any frame with a `method`) and sends each affected client a
   `{"t":"status","resync":true}` hint so it re-reads. RPC replies are never
-  dropped. Never grows unbounded.
+  dropped: they wait for room. A reply over the 4 MiB frame limit goes to a
+  desktop window that asked for pushes (`client.hello {push: true}`) as parts:
+  `{"c", "part": {"id", "i", "n"}, "data"}`, base64 of up to 2 MiB of the reply's
+  JSON, in order, at most 32 parts. The link joins them and reads the reply
+  whole. Any other client, or a larger reply, gets the JSON-RPC error `-32004`.
+  Never grows unbounded.
 - **Not implemented in v1: relay reconnect buffer.** The relay does not hold
   frames for a daemon that drops. A phone whose daemon is offline gets
   `daemon_offline` (`-32001`) at once. After the daemon reconnects, the phone
@@ -196,7 +204,7 @@ events and error codes, never frame contents or secrets.
 `not_attached`, `rate_limited`, `too_many_instances`, `daemon_busy`,
 `daemon_offline`, `enc_unsupported`, `unsupported_version`. JSON-RPC errors:
 `-32001` daemon_offline, `-32002` daemon_busy, `-32003` relay RPC refused on a
-relayed session. WebSocket close 4401 = auth failure, 4429 = rate limited.
+relayed session, `-32004` reply too large for a frame. WebSocket close 4401 = auth failure, 4429 = rate limited.
 
 Oversized frames (over 4 MiB) are closed by the WebSocket layer. No
 `frame_too_large` ack is sent in v1.
@@ -254,12 +262,39 @@ the intent:
 - No 64-frame, 10 s relay buffer during a daemon reconnect. A phone whose
   daemon is offline gets `daemon_offline` at once and re-reads after it
   reconnects.
-- Keepalive pings run both ways every 30 s, but no liveness timeout is
-  enforced. TCP and the proxy decide when an idle socket dies.
+- Keepalive pings run both ways every 30 s, but neither the relay nor the
+  daemon enforces a liveness timeout. TCP and the proxy decide when an idle
+  socket dies. The desktop's remote link does: it redials after 90 s of silence.
 - Bounded outbound queues are per daemon socket, shared by its sessions, not
-  per client. Overflow drops the oldest `thread.event` and leaves one resync
+  per client. Overflow drops the oldest push and leaves one resync
   hint per affected client. RPC replies are never dropped. On the relay, a
   phone whose 256-frame queue overflows is disconnected.
 - `Authorization: Bearer` on the upgrade is not accepted. The first-frame
   `hello` is the only client auth path.
 - `hello.resume` is ignored. `daemonSecret` rotation is not implemented.
+
+## A desktop as the client
+
+A paired desktop app uses the phone's frames unchanged: `pair`, then `hello` and
+`attach`. What a desktop needs beyond them is JSON-RPC to the daemon, which the
+relay does not interpret.
+
+- **Pushes**: a relayed session gets replies and `thread.event` only. One that
+  sends `client.hello {"push":true}` also gets the notifications a local `/ws`
+  client gets (`thread.changed`, `settings.changed`, `prefs.changed`, …), with
+  pairing QR codes removed. The session's `shell` and `launcher` flags are
+  ignored, since the launcher is a panel on the daemon's own machine.
+- **Preferences**: `prefs.get` returns the saved map. `prefs.set {changes}` merges
+  one, where `null` deletes a key. They are `GET` and `POST /prefs`.
+- **Images**: `attachment.put {threadId, name, size, offset, data}` uploads
+  base64 chunks of up to 1 MiB, in order, each sent after the previous reply. The
+  last chunk's reply carries `ref`. `offset: 0` starts over, and a connection
+  holds one unfinished upload. `attachment.get {threadId, id, offset}` returns
+  `{ref, data}`; read until `ref.size` bytes are in. Refusals use the status code
+  `/attachments` answers as the JSON-RPC error code.
+- **Several windows, one client**: the link serves its windows on loopback and
+  prefixes their request ids, so the daemon sees one session. A
+  `status daemon=online` while already online means the daemon replaced its
+  socket and lost its subscriptions, so the link makes its windows reconnect.
+- **One link per token**: a second socket with the same token gets the first one
+  `bye replaced`. The link then waits 60 s before it dials again.

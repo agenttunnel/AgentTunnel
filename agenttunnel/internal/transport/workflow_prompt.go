@@ -189,14 +189,14 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 	return b.String()
 }
 
-// wfTakenStages lists the upstreams whose output reaches id. A human gate is
-// passed through to the stage behind it, and an approved review hands on the
+// wfTakenStages lists the upstreams whose output reaches id. A human gate or an
+// autopilot decision is passed through to the stage behind it, and an approved review hands on the
 // work it reviewed, so the next stage sees the artifact and not only the review.
 func wfTakenStages(r *workflow.Run, id string) []string {
 	var out []string
 	for _, up := range r.Taken(id) {
 		switch n := r.NodeDef(up); {
-		case n != nil && n.Kind == workflow.KindHuman:
+		case n != nil && (n.Kind == workflow.KindHuman || n.Kind == workflow.KindAutopilot):
 			out = append(out, wfTakenStages(r, up)...)
 		case n != nil && n.Kind == workflow.KindReview:
 			out = append(out, wfTakenStages(r, up)...)

@@ -43,10 +43,10 @@ func leftWorktrees(f *wtFixture) int {
 	return len(entries)
 }
 
-// branchesOf lists the agent's branches in the project repository.
+// branchesOf lists the branches in the project repository besides main.
 func branchesOf(t *testing.T, repo string) string {
 	t.Helper()
-	out, err := exec.Command("git", "-C", repo, "branch", "--list", "agenttunnel/*").CombinedOutput()
+	out, err := exec.Command("git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "--exclude=refs/heads/main", "refs/heads").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list branches: %v: %s", err, out)
 	}

@@ -10,17 +10,22 @@ package knowledge
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Kinds a node can take. The set is closed so agents file the same thing the
@@ -285,28 +290,79 @@ func (g *Graph) Snapshot(projectID string) ([]Node, []Edge) {
 	return nodes, edges
 }
 
-// Search returns up to limit nodes whose title or body holds every word of
-// query, newest first. Matching is case-insensitive.
+// Search returns up to limit nodes that hold at least half of query's words,
+// best match first. A word counts for more the fewer nodes hold it, and more in
+// a title than in a body; equal matches come newest first. Matching is
+// case-insensitive.
 func (g *Graph) Search(query string, limit int) []Node {
 	words := strings.Fields(strings.ToLower(query))
+	slices.Sort(words)
+	words = slices.Compact(words)
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	var out []Node
-	for i := len(g.order) - 1; i >= 0 && len(out) < limit; i-- {
-		n := g.nodes[g.order[i]]
-		hay := strings.ToLower(n.Title + "\n" + n.Body)
-		match := true
-		for _, w := range words {
-			if !strings.Contains(hay, w) {
-				match = false
-				break
+	type match struct {
+		id             string
+		titles, bodies []bool
+		score          float64
+	}
+	holders := make([]int, len(words))
+	var matches []match
+	for _, id := range slices.Backward(g.order) {
+		n := g.nodes[id]
+		title, body := strings.ToLower(n.Title), strings.ToLower(n.Body)
+		m := match{id: id, titles: make([]bool, len(words)), bodies: make([]bool, len(words))}
+		held := 0
+		for i, w := range words {
+			m.titles[i] = holdsWord(title, w)
+			m.bodies[i] = holdsWord(body, w)
+			if m.titles[i] || m.bodies[i] {
+				held++
+				holders[i]++
 			}
 		}
-		if match {
-			out = append(out, n)
+		if 2*held >= len(words) {
+			matches = append(matches, m)
 		}
 	}
+	for i := range matches {
+		m := &matches[i]
+		for w := range words {
+			rarity := math.Log(1 + float64(len(g.order))/float64(max(holders[w], 1)))
+			if m.titles[w] {
+				m.score += 2 * rarity
+			}
+			if m.bodies[w] {
+				m.score += rarity
+			}
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b match) int { return cmp.Compare(b.score, a.score) })
+	out := make([]Node, 0, min(limit, len(matches)))
+	for _, m := range matches[:min(limit, len(matches))] {
+		out = append(out, g.nodes[m.id])
+	}
 	return out
+}
+
+// holdsWord reports whether text holds word. A long word may sit inside another,
+// as "history" does in an identifier; one under four letters must start a word,
+// or "of" would match "handoff".
+func holdsWord(text, word string) bool {
+	if utf8.RuneCountInString(word) >= 4 {
+		return strings.Contains(text, word)
+	}
+	for at := 0; ; {
+		i := strings.Index(text[at:], word)
+		if i < 0 {
+			return false
+		}
+		at += i
+		before, _ := utf8.DecodeLastRuneInString(text[:at])
+		if at == 0 || !unicode.IsLetter(before) && !unicode.IsDigit(before) {
+			return true
+		}
+		at += len(word)
+	}
 }
 
 // Neighbors returns the links touching each of ids, sorted by time.

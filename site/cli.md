@@ -199,9 +199,21 @@ Pair WhatsApp by scanning a QR code shown in the terminal.
 
 ## Relay
 
+### `agenttunnel pair [--relay <url>]`
+
+Print the relay address and a one-time code that pair another computer or a phone with this daemon. `--relay` turns the relay on at that address first, and the setting is saved. The code lasts five minutes. With `--json`, prints `relay`, `code` and `expires`.
+
+### `agenttunnel devices list`
+
+List the laptops and phones paired with this daemon: client id, name, and the date paired. With `--json`, prints the list.
+
+### `agenttunnel devices unpair <clientId>|--all`
+
+Revoke one paired device, or every device. The device's saved token stops working at once.
+
 ### `atrelay`
 
-Run the self-hosted relay that lets a phone reach a daemon with no inbound port. Run it on a host you control.
+Run the self-hosted relay that lets a phone or another computer reach a daemon with no inbound port. Run it on a host you control.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

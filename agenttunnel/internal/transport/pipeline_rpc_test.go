@@ -20,9 +20,12 @@ import (
 
 // withTurns wires a real orchestrator into the fixture over a harness that
 // exits at once, so handoffs run real turns whose user message is recorded.
-func (f *wtFixture) withTurns() {
+func (f *wtFixture) withTurns() { f.withTurnsRunning("true") }
+
+// withTurnsRunning is withTurns with the shell script each agent run executes.
+func (f *wtFixture) withTurnsRunning(script string) {
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", "true"}, PromptVia: "stdin"}, nil
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
 	}, providers.JSONLineTranslator{})
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Engine: f.eng, Registry: providers.NewRegistry(driver),

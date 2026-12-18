@@ -14,7 +14,7 @@ const openCodeBashTool = `{"type":"tool_use","timestamp":1,"sessionID":"ses_x","
 const openCodeReadTool = `{"type":"tool_use","timestamp":2,"sessionID":"ses_x","part":{"type":"tool","tool":"read","callID":"c2","state":{"status":"completed","input":{"filePath":"apps/server"},"output":"package main\n","title":"apps/server"}}}`
 
 func TestTranslateOpenCodeBashToolShowsCommandAndOutput(t *testing.T) {
-	evs := visible(JSONLineTranslator{}.Translate(openCodeBashTool))
+	evs := visible(OpenCodeTranslator{}.Translate(openCodeBashTool))
 	if len(evs) != 2 {
 		t.Fatalf("want a summary plus output, got %+v", evs)
 	}
@@ -30,7 +30,7 @@ func TestTranslateOpenCodeBashToolShowsCommandAndOutput(t *testing.T) {
 }
 
 func TestTranslateOpenCodeReadToolNamesThePath(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(openCodeReadTool)
+	evs := OpenCodeTranslator{}.Translate(openCodeReadTool)
 	if len(evs) < 1 {
 		t.Fatal("expected an event")
 	}
@@ -40,7 +40,7 @@ func TestTranslateOpenCodeReadToolNamesThePath(t *testing.T) {
 }
 
 func TestTranslateToolWithoutStateStillNamesTheTool(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(`{"type":"tool","part":{"type":"tool","tool":"grep"}}`)
+	evs := OpenCodeTranslator{}.Translate(`{"type":"tool","part":{"type":"tool","tool":"grep"}}`)
 	if len(evs) != 1 || evs[0].Text != "→ Grep" {
 		t.Fatalf("got %+v", evs)
 	}

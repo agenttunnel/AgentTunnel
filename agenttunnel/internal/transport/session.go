@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 )
 
 // relayMethodPrefix names the RPCs that configure the daemon's relay. A phone
@@ -29,14 +30,19 @@ func isRelayedSession(ctx context.Context) bool {
 }
 
 // Session is a virtual JSON-RPC client with no socket of its own. The relay
-// client holds one per phone: frames the phone sends arrive through Handle,
-// and replies and thread.event pushes leave through the sink it was built
-// with. It gets the same dispatch and subscription behavior as a /ws client.
+// client holds one per paired client: frames it sends arrive through Handle,
+// and replies and pushes (such as thread.event) leave through the sink it was
+// built with. It gets the same dispatch and subscription behavior as a /ws client.
 type Session struct {
-	c      *conn
-	ctx    context.Context
-	cancel context.CancelFunc
+	c        *conn
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wantPush atomic.Bool // set by client.hello {push: true}
 }
+
+// WantsPush reports whether the client asked for pushes, the desktop shell's
+// opt-in. Only such a client can join the parts of a reply too large for a frame.
+func (s *Session) WantsPush() bool { return s.wantPush.Load() }
 
 // NewSession opens a session whose outbound frames go to sink. Sinks are called
 // from the dispatcher's goroutines and must not block for long.
@@ -52,7 +58,15 @@ func (s *Server) NewSession(sink func(Response)) *Session {
 // dispatch.
 func (s *Session) Handle(data []byte) {
 	var req Request
-	if err := json.Unmarshal(data, &req); err == nil &&
+	err := json.Unmarshal(data, &req)
+	if err == nil && req.Method == "client.hello" {
+		var p struct {
+			Push bool `json:"push"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		s.wantPush.Store(p.Push)
+	}
+	if err == nil &&
 		(strings.HasPrefix(req.Method, relayMethodPrefix) || strings.HasPrefix(req.Method, remoteMethodPrefix)) {
 		s.c.send(Response{ID: req.ID, Error: &RPCError{
 			Code:    codeRelayRestricted,
@@ -67,5 +81,8 @@ func (s *Session) Handle(data []byte) {
 // pushes. Replies to requests already running are dropped by the sink's owner.
 func (s *Session) Close() {
 	s.cancel()
+	s.c.srv.connMu.Lock()
+	delete(s.c.srv.conns, s.c)
+	s.c.srv.connMu.Unlock()
 	s.c.unsubscribeAll()
 }

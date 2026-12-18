@@ -107,6 +107,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.turnFor(s.Turn).At = at
 		}
 		s.Messages = append(s.Messages, msg)
+		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionCompact && d.Action == contracts.CompactDigest && d.Applied {
+			s.CompactedTurn = s.Turn
+		}
 
 	case contracts.CheckpointCaptured:
 		s.applyCheckpoint(p, e.At)
@@ -125,6 +128,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Turns = slices.DeleteFunc(s.Turns, func(t TurnUsage) bool { return t.Turn >= p.Turn })
 		s.Checkpoints = slices.DeleteFunc(s.Checkpoints, func(c contracts.Checkpoint) bool { return c.Turn >= p.Turn })
 		s.Turn = p.Turn - 1
+		if s.CompactedTurn >= p.Turn {
+			s.CompactedTurn = 0
+		}
 		s.UpdatedAt = e.At
 
 	case contracts.SteeringInjected:
@@ -150,6 +156,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.AutoApprovedModelsSet:
 		s.AutoApprovedModels = cloneHarnessModels(p.Models)
 
+	case contracts.AutopilotModelsSet:
+		s.AutopilotModels = cloneAutopilotModels(p.Models)
+
 	case contracts.ArchiveSet:
 		s.Archived = p.Archived
 
@@ -169,6 +178,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 
 	case contracts.PeerMailboxSet:
 		s.PeerMailbox = p.Enabled
+
+	case contracts.AutopilotSet:
+		s.AutopilotOff = !p.Enabled
 
 	case contracts.LeadsSet:
 		s.Leads = p.Count
@@ -486,6 +498,16 @@ func cloneHarnessModels(in map[string][]string) map[string][]string {
 		out[h] = append([]string(nil), list...)
 	}
 	return out
+}
+
+// cloneAutopilotModels copies a thread's own Autopilot candidate list so
+// projected state never aliases the event payload. An empty input projects to
+// nil ("inherit the environment's list").
+func cloneAutopilotModels(in []contracts.AutopilotModel) []contracts.AutopilotModel {
+	if len(in) == 0 {
+		return nil
+	}
+	return append([]contracts.AutopilotModel(nil), in...)
 }
 
 // reviewOff turns a review off. Its checkouts are worktrees the thread owns, like
