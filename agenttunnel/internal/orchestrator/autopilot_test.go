@@ -84,7 +84,7 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 		t.Fatalf("notes = %q", notes)
 	}
 
-	// The user changes the model: from here on it is theirs.
+	// The user changes the model: the change stands on later turns.
 	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode, Model: "mine"})
 	beginTurn(t, eng, ctx, "turn2", "and again")
 	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
@@ -112,6 +112,37 @@ func TestAutopilotKeepsTheFirstTurnsPick(t *testing.T) {
 	state, notes := autopilotNotes(t, eng, ctx)
 	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" || len(notes) != 1 {
 		t.Fatalf("second turn re-picked: solo = %+v notes = %q", state.SoloRuntime, notes)
+	}
+}
+
+func TestAutopilotKeepsASwitchOnLaterTurns(t *testing.T) {
+	r, eng, ctx := modelHarness(t)
+	// Turn 1 picks "big", which is rate limited, and recovery switches to "small".
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/big", "action": "switch"}))
+	beginTurn(t, eng, ctx, "turn", "do the work")
+	if err := New(r).RunTurn(ctx, "t1", "do the work"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	_, notes := autopilotNotes(t, eng, ctx)
+	if len(notes) != 2 {
+		t.Fatalf("turn 1 notes = %q", notes)
+	}
+
+	// Turn 2 runs on the thread's runtime, which the switch wrote as "small".
+	// Without that, it would start on "big", fail again, and add two more notes.
+	beginTurn(t, eng, ctx, "turn2", "and again")
+	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" {
+		t.Fatalf("solo runtime after switch = %+v", state.SoloRuntime)
+	}
+	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
+		t.Fatalf("turn 2 agent = %s on %q", a.Status, a.Model)
+	}
+	if len(notes) != 2 {
+		t.Fatalf("turn 2 recovered again: notes = %q", notes)
 	}
 }
 

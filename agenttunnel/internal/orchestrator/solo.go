@@ -147,6 +147,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 		// Autopilot may move the agent after a failure; rt keeps the move, so it
 		// lasts the turn.
 		var text string
+		start := rt
 		rt, err = o.runner.recovering(ctx, threadID, id, userMessage, rt, func(rt contracts.LeadRuntime, retry string) error {
 			// A run moved to another harness takes the turns with it, this
 			// turn's cut-off work included.
@@ -216,6 +217,9 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 			}
 			return err
 		})
+		if rt != start {
+			o.runner.keepSwitch(ctx, threadID, contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}})
+		}
 		if err != nil {
 			return err
 		}
