@@ -23,11 +23,15 @@ func TestAgentLogsGates(t *testing.T) {
 		t.Fatalf("dispatch hub: %v", err)
 	}
 
-	// A subagent's call is refused, as is an anonymous one.
-	for _, agentID := range []string{"agent-hub", ""} {
+	// A subagent of the thread may read a teammate's log; a stranger to the
+	// thread and an anonymous caller may not.
+	if rec := postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-hub","kind":"agent-logs","to":"hub"}`); rec.Code != http.StatusOK {
+		t.Fatalf("subagent call = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, agentID := range []string{"agent-elsewhere", ""} {
 		body := `{"threadId":"t1","agentId":"` + agentID + `","kind":"agent-logs","to":"hub"}`
 		if rec := postLocalToolCall(t, srv, body); rec.Code != http.StatusForbidden {
-			t.Fatalf("subagent call (%q) = %d, want 403", agentID, rec.Code)
+			t.Fatalf("outside call (%q) = %d, want 403", agentID, rec.Code)
 		}
 	}
 	// The agent id is self-declared, so the peer decides: a remote lead is
