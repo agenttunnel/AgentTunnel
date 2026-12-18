@@ -51,28 +51,33 @@ type tuiLeadWire struct {
 
 // tuiAutopilotWire mirrors contracts.AutopilotConfig, the fields the settings
 // view shows and patches. The daemon replaces the whole config on
-// settings.set, so every patch starts from the fetched one.
+// settings.set, so every patch starts from the fetched one — which is why
+// every field must survive this round-trip, not just the ones the TUI draws.
 type tuiAutopilotWire struct {
 	Mode          string             `json:"mode"`
 	Serve         bool               `json:"serve"`
+	Runtime       string             `json:"runtime,omitempty"`
 	Endpoint      string             `json:"endpoint"`
 	DecisionModel string             `json:"decisionModel"`
 	Rules         string             `json:"rules"`
 	Models        []tuiAutopilotPick `json:"models"`
 }
 
-// tuiAutopilotPick mirrors contracts.AutopilotModel.
+// tuiAutopilotPick mirrors contracts.AutopilotModel. Disabled keeps a model
+// in the list with its note while switched off.
 type tuiAutopilotPick struct {
-	Harness string `json:"harness"`
-	Model   string `json:"model,omitempty"`
-	Note    string `json:"note,omitempty"`
+	Harness  string `json:"harness"`
+	Model    string `json:"model,omitempty"`
+	Note     string `json:"note,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 // tuiAutopilotServe mirrors autopilot.Status, what the daemon reports about
 // the decision model it serves itself.
 type tuiAutopilotServe struct {
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
+	State   string `json:"state"`
+	Runtime string `json:"runtime,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // tuiSettingItem is one selectable row: a toggle, or a harness.
@@ -464,6 +469,13 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 	if ap.Serve {
 		state := usageDash(st.cfg.AutopilotServe.State)
 		serveRow = serveRow.join(tuiText("  daemon: "+state, tuiInk{fg: tuiColDim}))
+		runtime := st.cfg.AutopilotServe.Runtime
+		if runtime == "" {
+			runtime = ap.Runtime
+		}
+		if runtime != "" {
+			serveRow = serveRow.join(tuiText("  "+runtime, tuiInk{fg: tuiColDim}))
+		}
 		if st.cfg.AutopilotServe.Error != "" {
 			serveRow = serveRow.join(tuiText("  — "+st.cfg.AutopilotServe.Error, tuiInk{fg: tuiColErr}))
 		}
@@ -568,13 +580,16 @@ func (st *tuiSettingsState) harnessRow(h string, on bool) tuiRow {
 }
 
 // tuiAutopilotPickRow is one model Autopilot may pick, with the user's note
-// on what it is good for.
+// on what it is good for, and an off marker when it is switched off.
 func tuiAutopilotPickRow(p tuiAutopilotPick) tuiRow {
 	runtime := p.Harness
 	if p.Model != "" {
 		runtime += "/" + p.Model
 	}
 	row := tuiText("    "+runtime, tuiHarnessInk(p.Harness))
+	if p.Disabled {
+		row = row.join(tuiText("  off", tuiInk{fg: tuiColFaint}))
+	}
 	if strings.TrimSpace(p.Note) != "" {
 		row = row.join(tuiText("  "+firstLine(p.Note), tuiInk{fg: tuiColFaint}))
 	}
