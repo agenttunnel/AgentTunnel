@@ -107,9 +107,6 @@ func Project(s *ThreadState, e contracts.Event) error {
 			s.turnFor(s.Turn).At = at
 		}
 		s.Messages = append(s.Messages, msg)
-		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionRoute && d.Applied {
-			s.AutopilotPick = &contracts.LeadRuntime{Harness: d.Harness, Model: d.Model}
-		}
 		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionCompact && d.Action == contracts.CompactDigest && d.Applied {
 			s.CompactedTurn = s.Turn
 		}

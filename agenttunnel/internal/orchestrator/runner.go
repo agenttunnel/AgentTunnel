@@ -949,7 +949,8 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 	harness, model, variant := r.leadRuntime(ctx, threadID, lead, role)
 	var text string
 	var calls []ToolCall
-	_, err := r.recovering(ctx, threadID, agentID, r.userRequestFor(ctx, threadID), contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant},
+	start := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	rt, err := r.recovering(ctx, threadID, agentID, r.userRequestFor(ctx, threadID), start,
 		func(rt contracts.LeadRuntime, note string) (err error) {
 			attempt := prompt
 			if note != "" {
@@ -960,6 +961,9 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 			text, calls, err = r.orchestratorAttempt(ctx, threadID, lead, agentID, role, attempt, pass, images)
 			return err
 		})
+	if rt != start {
+		r.keepSwitch(ctx, threadID, contracts.Command{Type: contracts.CmdLeadRuntimeSet, LeadRuntime: &contracts.LeadRuntimeSet{Index: lead, Runtime: rt}})
+	}
 	return text, calls, err
 }
 

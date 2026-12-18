@@ -159,12 +159,13 @@ func sure(confidence float64) string {
 	return fmt.Sprintf("%.0f%% sure", confidence*100)
 }
 
-// routeTurn picks the flow and model of a user turn. A thread's first turn gets
-// both, a decision on splitting it into subthreads and the offer of a saved
-// workflow; a later turn gets a model only while the thread still runs on the
-// one Autopilot gave it, so a runtime the user chose afterwards stands. Threads
-// in a mode picked for a purpose (plan, design, review, a council) are left
-// alone. It reports whether a workflow took the request, which ends the turn.
+// routeTurn picks the flow and model of a thread's first turn. An applied pick
+// is then the thread's runtime, and later turns run on it without a new pick.
+// When that runtime fails, recovery (recoverRun) switches it and writes the
+// switch into the thread's runtime, so the next turn starts on the new model.
+// Shadow mode still records what it would pick on every turn. Threads in a
+// mode picked for a purpose (plan, design, review, a council) are left alone.
+// It reports whether a workflow took the request, which ends the turn.
 func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string, images bool) bool {
 	cfg, ok := r.autopilotConfig(ctx, threadID)
 	if !ok {
@@ -179,14 +180,10 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 	}
 	apply := cfg.Mode == contracts.AutopilotOn
 	first := st.Turn <= 1
+	// A later turn keeps the thread's runtime: the first pick, the user's
+	// overrule, and the switch recovery wrote into it all stand.
 	if apply && !first {
-		current := st.LeadRuntimeFor(0)
-		if st.SoloRuntime != nil {
-			current = *st.SoloRuntime
-		}
-		if st.AutopilotPick == nil || st.AutopilotPick.Harness != current.Harness || st.AutopilotPick.Model != current.Model {
-			return false
-		}
+		return false
 	}
 	// A subthread, pipeline stage or workflow stage already has the shape its
 	// creator chose.
@@ -617,6 +614,17 @@ func (r *Runner) recovering(ctx context.Context, threadID contracts.ThreadID, ag
 			rt = next
 			r.redispatch(ctx, threadID, agentID, rt)
 		}
+	}
+}
+
+// keepSwitch writes a recovery switch into the thread's runtime, so the next
+// turn starts on the model the run moved to instead of the one that failed. cmd
+// is the runtime-set command for the slot the run used: the solo runtime or a
+// lead's. A switch that cannot be written stays in effect for this turn only.
+func (r *Runner) keepSwitch(ctx context.Context, threadID contracts.ThreadID, cmd contracts.Command) {
+	cmd.ID, cmd.ThreadID = r.nextID(), threadID
+	if err := r.engine.Dispatch(context.WithoutCancel(ctx), cmd); err != nil {
+		r.auditLog("autopilot.error", map[string]any{"threadId": string(threadID), "error": err.Error()})
 	}
 }
 
