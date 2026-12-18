@@ -94,7 +94,7 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	ran := false
 	defer func() {
 		if ran && !state.Interview {
-			o.runner.coverSession(ctx, threadID, id)
+			o.runner.coverSession(ctx, threadID, id, soloName)
 		}
 	}()
 

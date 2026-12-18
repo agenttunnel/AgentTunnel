@@ -214,7 +214,7 @@ type CompactState struct {
 	Runtime string
 	// Turns and Messages count the conversation before this turn.
 	Turns, Messages int
-	// Full is the conversation's size in characters; Digest is the size of
+	// Full is the session's size in characters, tool output included; Digest is the size of
 	// the bounded digest the turn would run from instead of the session.
 	Full, Digest int
 }
@@ -236,7 +236,7 @@ var compactCriteria = map[string]string{
 // conversation or run from the bounded digest instead.
 func Compact(ctx context.Context, ask Ask, rules string, s CompactState) (CompactDecision, error) {
 	state := fmt.Sprintf(
-		"A turn is about to run on %s. The thread's conversation before it: %d turns, %d messages, %d characters, held by the harness session the turn would resume. A bounded digest — the newest messages, older ones dropped — would carry %d characters instead.",
+		"A turn is about to run on %s. The thread's conversation before it: %d turns, %d messages, %d characters with their tool output, held by the harness session the turn would resume. A bounded digest — the newest messages, older ones shortened, no tool output — would carry %d characters instead.",
 		s.Runtime, s.Turns, s.Messages, s.Full, s.Digest)
 	answers, err := ask(ctx, state, map[string]Question{"compact": {
 		Type:         "choice",

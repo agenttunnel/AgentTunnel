@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 )
@@ -190,25 +191,38 @@ func TestContextManagerOffWhenExperimentalDisabled(t *testing.T) {
 	}
 }
 
-func TestCuratorInputClipsToRecentEntries(t *testing.T) {
+// One run reads a bounded batch, oldest first, and says how far it got: what it
+// did not reach stays in prompts and is read by the next run.
+func TestCuratorReadsOldestUncoveredEntriesInBatches(t *testing.T) {
 	r, _, _ := newHarness(t, "true")
 	nb := r.notebookFor("t1")
-	nb.Set(ContextKey, "previous", "old")
+	start := time.Unix(1000, 0)
+	nb.SetAt(ContextKey, "previous", "old", start)
 	for i := 0; i < contextCuratorInputEntries+5; i++ {
-		nb.Append(fmt.Sprintf("result_%d", i), fmt.Sprintf("finding-%d", i), "agent")
+		nb.SetAt(fmt.Sprintf("result_%d", i), fmt.Sprintf("finding-%d.", i), "agent", start.Add(time.Duration(i+1)*time.Second))
 	}
 
-	input := curatorInput(nb)
-	if !strings.Contains(input, "previous") {
-		t.Fatalf("previous summary missing: %s", input)
-	}
-	if strings.Contains(input, "finding-4\n") || strings.Contains(input, "finding-4:") {
-		t.Fatalf("entry beyond the clip survived: %s", input)
-	}
-	if !strings.Contains(input, fmt.Sprintf("finding-%d", contextCuratorInputEntries+4)) {
-		t.Fatalf("newest entry missing: %s", input)
+	input, reach := curatorInput(nb)
+	if !strings.Contains(input, "previous") || !strings.Contains(input, "finding-0.") {
+		t.Fatalf("previous summary or oldest entry missing: %s", input)
 	}
 	if n := strings.Count(input, "- [agent]"); n != contextCuratorInputEntries {
-		t.Fatalf("clipped entries = %d, want %d", n, contextCuratorInputEntries)
+		t.Fatalf("entries read = %d, want %d", n, contextCuratorInputEntries)
+	}
+
+	nb.SetAt(ContextKey, "summary", "curator", reach)
+	shared := r.sharedFor("t1", []string{"3"})
+	last := fmt.Sprintf("finding-%d.", contextCuratorInputEntries-1)
+	next := fmt.Sprintf("finding-%d.", contextCuratorInputEntries)
+	if strings.Contains(shared, last) || !strings.Contains(shared, next) || !strings.Contains(shared, "summary") {
+		t.Fatalf("the summary must replace exactly what it covers:\n%s", shared)
+	}
+	if !strings.Contains(shared, "finding-3.") {
+		t.Fatalf("a covered result the task depends on was folded away:\n%s", shared)
+	}
+
+	input, _ = curatorInput(nb)
+	if n := strings.Count(input, "- [agent]"); n != 5 || !strings.Contains(input, next) {
+		t.Fatalf("second run read %d entries, want the 5 left:\n%s", n, input)
 	}
 }

@@ -149,14 +149,25 @@ func TestRenderHistoryKeepsNewestWithinBudget(t *testing.T) {
 		messages = append(messages, domain.Message{Author: "user", Text: fmt.Sprintf("m%02d %s", i, long)})
 	}
 	got := renderHistory(messages)
-	if len(got) > historyBudget+historyMessageClip {
-		t.Fatalf("history is %d chars, budget %d", len(got), historyBudget)
+	if limit := historyBudget + outlineBudget + 200; len(got) > limit {
+		t.Fatalf("history is %d chars, budget %d", len(got), limit)
 	}
 	if !strings.Contains(got, "m39 ") {
 		t.Fatalf("newest message dropped")
 	}
-	if strings.Contains(got, "m00 ") {
-		t.Fatalf("oldest message kept past the budget")
+	// What the budget leaves out is outlined, and past that counted.
+	if !strings.Contains(got, "- user: m20 ") || strings.Contains(got, strings.Repeat("x", 200)+"\n- user: m21") {
+		t.Fatalf("an older message is missing or not shortened")
+	}
+	if line := got[strings.Index(got, "- user: m20 "):]; strings.Index(line, "\n") > outlineMessageClip+20 {
+		t.Fatalf("outlined message is %d bytes", strings.Index(line, "\n"))
+	}
+	var many []domain.Message
+	for i := 0; i < 200; i++ {
+		many = append(many, domain.Message{Author: "user", Text: fmt.Sprintf("n%03d %s", i, long)})
+	}
+	if got := renderHistory(many); strings.Contains(got, "n000 ") || !strings.Contains(got, "older ones left out") {
+		t.Fatalf("the outline ignored its budget")
 	}
 	// The newest message is clipped to its head and tail, not cut off.
 	last := got[strings.LastIndex(got, "- user: m39 "):]

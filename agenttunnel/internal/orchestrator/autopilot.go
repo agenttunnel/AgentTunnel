@@ -374,32 +374,72 @@ func (r *Runner) routeTasks(ctx context.Context, threadID contracts.ThreadID, ta
 	}
 }
 
+// compactRuleBytes is the conversation size, tool output included, past which a
+// turn runs from the digest when Autopilot does not decide: about 100k tokens.
+const compactRuleBytes = 400_000
+
 // compactTurn decides, before a turn runs, whether that turn resumes the
 // session holding the whole conversation or runs from the bounded history
-// digest instead. The ask is worth making only when there is something to
-// drop: an earlier conversation that outgrows the digest. A thread in a mode
-// picked for a purpose (plan, design, review, an interview) is left alone, as
-// routeTurn leaves it.
+// digest instead. Autopilot decides when it is on and answers; otherwise a size
+// rule does. Neither is worth it until what the session holds beyond the last
+// compaction outgrows a digest. A thread in a mode picked for a purpose (plan,
+// design, review, an interview) is left alone, as routeTurn leaves it.
 func (r *Runner) compactTurn(ctx context.Context, threadID contracts.ThreadID, state *domain.ThreadState, current string) {
-	cfg, ok := r.autopilotConfig(ctx, threadID)
-	if !ok || state.Designing() || state.Planning() || state.Interview || state.ReviewURL != "" {
+	if state.Designing() || state.Planning() || state.Interview || state.ReviewURL != "" {
 		return
 	}
 	prior := conversation(priorMessages(state, current))
-	if len(prior) == 0 {
+	// A compacted turn's session began from the digest, so only the turns
+	// since then count as the session's own.
+	since := slices.DeleteFunc(slices.Clone(prior), func(m domain.Message) bool { return m.Turn < state.CompactedTurn })
+	if len(since) == 0 {
+		return
+	}
+	full := r.conversationBytes(threadID, since)
+	if full <= historyBudget+outlineBudget {
 		return
 	}
 	digest := len(renderHistory(prior))
-	full, turns := 0, 0
+	if state.CompactedTurn > 0 {
+		full += digest
+	}
+	if r.autopilotCompacts(ctx, threadID, state, prior, full, digest) || full < compactRuleBytes || ctx.Err() != nil {
+		return
+	}
+	r.markCompacted(threadID)
+	r.autopilotNote(ctx, threadID, contracts.AutopilotDecision{Kind: contracts.DecisionCompact, Action: contracts.CompactDigest, Applied: true}, fmt.Sprintf(
+		"Compacted this turn: the conversation reached about %dk tokens, so it runs from a digest of it (recent messages, older ones shortened) instead of the whole session.", full/4000))
+}
+
+// conversationBytes is how much of a session the messages' turns take: what was
+// said, and the tool calls and output that went with it.
+func (r *Runner) conversationBytes(threadID contracts.ThreadID, messages []domain.Message) int {
+	noImage := func(contracts.ImageRef) providers.ImageInput { return providers.ImageInput{} }
+	total := 0
+	for _, t := range recordTurns(messages, r.logs.AllAgentEntries(threadID, leadAgentID(0)), noImage) {
+		total += len(t.Prompt)
+		for _, s := range t.Steps {
+			total += len(s.Text)
+			for _, c := range s.Calls {
+				total += len(c.Command) + len(c.Path) + len(c.Detail) + len(c.Output)
+			}
+		}
+	}
+	return total
+}
+
+// autopilotCompacts puts the compaction to Autopilot. It reports whether that
+// settled it: Autopilot is on and gave an answer, which is applied.
+func (r *Runner) autopilotCompacts(ctx context.Context, threadID contracts.ThreadID, state *domain.ThreadState, prior []domain.Message, full, digest int) bool {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok {
+		return false
+	}
+	turns := 0
 	for i, m := range prior {
-		full += len(strings.TrimSpace(m.Text))
 		if i == 0 || m.Turn != prior[i-1].Turn {
 			turns++
 		}
-	}
-	if full <= digest {
-		// The digest carries the whole conversation; there is nothing to drop.
-		return
 	}
 	rt := state.LeadRuntimeFor(0)
 	if state.SoloRuntime != nil {
@@ -412,25 +452,27 @@ func (r *Runner) compactTurn(ctx context.Context, threadID contracts.ThreadID, s
 	if err != nil {
 		if ctx.Err() == nil {
 			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
-				"Autopilot could not decide whether to compact this turn, so the thread resumes its session: %v", err))
+				"Autopilot could not decide whether to compact this turn, so its size decides: %v", err))
 		}
-		return
+		return false
 	}
+	on := cfg.Mode == contracts.AutopilotOn
 	if !d.Digest {
 		decision.Action = contracts.CompactKeep
-		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot kept this turn on the thread's session (%s sure).", sure(d.Confidence)))
-		return
+		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot kept this turn on the thread's session (%s).", sure(d.Confidence)))
+		return on
 	}
 	decision.Action = contracts.CompactDigest
-	if cfg.Mode != contracts.AutopilotOn {
+	if !on {
 		r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
-			"Autopilot (shadow) would compact this turn and run it from the conversation's digest (%s sure). Nothing changed.", sure(d.Confidence)))
-		return
+			"Autopilot (shadow) would compact this turn and run it from the conversation's digest (%s). Nothing changed.", sure(d.Confidence)))
+		return false
 	}
 	decision.Applied = true
 	r.markCompacted(threadID)
 	r.autopilotNote(ctx, threadID, decision, fmt.Sprintf(
-		"Autopilot compacted this turn (%s sure): it runs from the conversation's digest rather than the session holding all of it.", sure(d.Confidence)))
+		"Autopilot compacted this turn (%s): it runs from the conversation's digest rather than the session holding all of it.", sure(d.Confidence)))
+	return true
 }
 
 // compacted reports whether this thread's current turn runs from the digest.

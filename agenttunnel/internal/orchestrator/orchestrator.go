@@ -447,6 +447,9 @@ func (o *Orchestrator) drainPeerMessages(state *domain.ThreadState, lead contrac
 	return b.String()
 }
 
+// leadAuthor is the author of a team's report in the transcript.
+const leadAuthor = "orchestrator"
+
 // turn is one user turn as its lead team sees it.
 type turn struct {
 	threadID contracts.ThreadID
@@ -558,6 +561,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// Subagents judge their slice against this turn's request, not whatever
 	// message the user sent last.
 	o.runner.setTurnRequest(threadID, userMessage)
+	o.runner.addTurnImages(threadID, images)
 	defer o.runner.clearTurnRequest(threadID)
 
 	// Each lead keeps the last non-empty thing it said, so a later quiet pass
@@ -584,6 +588,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 		if err != nil {
 			return err
 		}
+		o.runner.addTurnImages(threadID, steerImages)
 		passes, err := o.runLeadRound(ctx, t, pass, steering, steerImages)
 		if err != nil {
 			return err
@@ -692,8 +697,12 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	if o.runner.fluidUI() && strings.TrimSpace(finalText) != "" && !hasFluidBlock(finalText) {
 		finalText = o.addFluidBlock(ctx, t, finalText)
 	}
-	if err := o.finishTurn(ctx, threadID, "orchestrator", userMessage, finalText, turnStart); err != nil {
+	if err := o.finishTurn(ctx, threadID, leadAuthor, userMessage, finalText, turnStart); err != nil {
 		return err
+	}
+	// A council's report joins every lead's, so no one lead's session holds it.
+	if len(t.leads) == 1 {
+		o.runner.coverSession(ctx, threadID, t.leads[0], leadAuthor)
 	}
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
@@ -705,9 +714,15 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 // addFluidBlock asks the first lead for the ```fluid block a report owes when
 // fluid UI is on and the report has none, and appends its reply. A failed ask
 // keeps the report and says so, rather than failing a turn whose work is done.
+// The ask runs in a session of its own; the lead's stays the one to resume.
 func (o *Orchestrator) addFluidBlock(ctx context.Context, t turn, report string) string {
 	harness, model, variant := o.runner.leadRuntime(ctx, t.threadID, 0, t.role)
 	rt := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	if state, err := o.runner.engine.State(ctx, t.threadID); err == nil {
+		if own := sessionOf(state.Agents[t.leads[0]]); own != nil {
+			defer o.runner.observeSession(context.WithoutCancel(ctx), t.threadID, t.leads[0], *own)
+		}
+	}
 	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0, new(sessionRun))
 	if err == nil && hasFluidBlock(text) {
 		return report + "\n\n" + strings.TrimSpace(text)
@@ -919,18 +934,22 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	harness, model, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
 	if i == 0 && pass == 0 {
 		o.runner.seedLeadSession(ctx, state, orchID, harness, model, t.message)
+		if state, err = o.runner.engine.State(ctx, t.threadID); err != nil {
+			return "", nil, err
+		}
 	}
+	prior := priorMessages(state, t.message)
 	offerSubthreads, split := o.runner.subthreadChoice(t.threadID, state)
-	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
+	in := OrchestratorPrompt{
 		RoleChoices:       roleChoices,
 		DisabledRoles:     disabledRoles,
 		Wildcard:          o.runner.experimentalRoles(),
 		FluidUI:           o.runner.fluidUI(),
 		Role:              t.role,
 		UserMessage:       t.message,
-		History:           renderHistory(priorMessages(state, t.message)),
+		History:           renderHistory(prior),
 		Inherited:         inherited,
-		Shared:            o.runner.notebookFor(t.threadID).Render(),
+		Shared:            o.runner.sharedFor(t.threadID, nil),
 		Roster:            o.runner.Roster(state),
 		Final:             t.final,
 		Tasks:             renderTasks(state),
@@ -950,7 +969,14 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		Revive:            hasSubagents(state),
 		RuntimeChoices:    runtimeChoices,
 		DependencyThreads: o.runner.RenderDependencyThreads(ctx, state),
-	})
+	}
+	prompt := SplitOrchestratorPrompt(in)
+	// A later pass resumes the session an earlier one was given the
+	// conversation in; a first pass may resume one that already holds it.
+	if in.History != "" && (pass > 0 || leadHoldsHistory(state.Agents[orchID], prior)) {
+		in.History = ""
+		prompt.Resumed = orchestratorDynamic(in)
+	}
 
 	// The turn's attachments, plus any steering images, reach the lead every
 	// pass: each pass is a fresh one-shot process. A harness that cannot take
@@ -958,7 +984,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	// what to do — it may still be able to read the file.
 	images := append(append([]providers.ImageInput(nil), t.images...), steeringImages...)
 	if o.runner.registry != nil && o.runner.registry.ImageSupport(harness) != providers.ImagesSupported {
-		prompt.Dynamic += imagesNote(images)
+		prompt.add(imagesNote(images))
 	}
 
 	text, calls, err := o.runner.runOrchestratorPass(ctx, t.threadID, i, orchID, t.role, prompt, pass, images)
