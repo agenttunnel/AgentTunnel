@@ -133,32 +133,22 @@ func sure(confidence float64) string {
 	return fmt.Sprintf("%.0f%% sure", confidence*100)
 }
 
-// routeTurn picks the flow and model of a user turn. A thread's first turn gets
-// both; a later turn gets a model only while the thread still runs on the one
-// Autopilot gave it, so a runtime the user chose afterwards stands. Threads in
-// a mode picked for a purpose (plan, design, review, a council) are left alone.
+// routeTurn picks the flow and model of a thread's first turn. Later turns keep
+// the runtime that pick gave the thread: a failing model is switched by recovery
+// (recoverRun), never re-picked. Threads in a mode picked for a purpose (plan,
+// design, review, a council) are left alone.
 func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string) {
 	cfg, ok := r.autopilotConfig()
 	if !ok {
 		return
 	}
 	st, err := r.engine.State(ctx, threadID)
-	if err != nil || st.Designing() || st.Planning() || st.Interview || st.ReviewURL != "" || st.LeadCount() > 1 {
+	if err != nil || st.Turn > 1 || st.Designing() || st.Planning() || st.Interview || st.ReviewURL != "" || st.LeadCount() > 1 {
 		return
 	}
 	apply := cfg.Mode == contracts.AutopilotOn
-	first := st.Turn <= 1
-	if apply && !first {
-		current := st.LeadRuntimeFor(0)
-		if st.SoloRuntime != nil {
-			current = *st.SoloRuntime
-		}
-		if st.AutopilotPick == nil || st.AutopilotPick.Harness != current.Harness || st.AutopilotPick.Model != current.Model {
-			return
-		}
-	}
 	// A subthread or pipeline stage already has the shape its creator chose.
-	withFlow := first && st.ParentThreadID == "" && st.PipelineFrom == ""
+	withFlow := st.ParentThreadID == "" && st.PipelineFrom == ""
 
 	decision := contracts.AutopilotDecision{Kind: contracts.DecisionRoute}
 	candidates := r.candidates(ctx, cfg, false)

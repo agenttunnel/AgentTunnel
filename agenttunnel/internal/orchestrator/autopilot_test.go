@@ -96,6 +96,25 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	}
 }
 
+func TestAutopilotKeepsTheFirstTurnsPick(t *testing.T) {
+	r, eng, ctx := modelHarness(t)
+	// The decision model would pick "big" for every turn, but only the first
+	// turn asks it: later turns keep "small", and no new decision is recorded.
+	useAutopilot(r, contracts.AutopilotOn, decisionServer(t, map[string]string{"flow": "solo", "model": "opencode/small"}))
+	beginTurn(t, eng, ctx, "turn", "fix the typo")
+	if err := New(r).RunTurn(ctx, "t1", "fix the typo"); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	beginTurn(t, eng, ctx, "turn2", "and again")
+	if err := New(r).RunTurn(ctx, "t1", "and again"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" || len(notes) != 1 {
+		t.Fatalf("second turn re-picked: solo = %+v notes = %q", state.SoloRuntime, notes)
+	}
+}
+
 func TestAutopilotShadowChangesNothing(t *testing.T) {
 	r, eng, ctx := modelHarness(t)
 	useAutopilot(r, contracts.AutopilotShadow, decisionServer(t, map[string]string{"flow": "plan", "model": "opencode/small"}))
