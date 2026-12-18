@@ -110,6 +110,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionRoute && d.Applied {
 			s.AutopilotPick = &contracts.LeadRuntime{Harness: d.Harness, Model: d.Model}
 		}
+		if d := p.Autopilot; d != nil && d.Kind == contracts.DecisionCompact && d.Action == contracts.CompactDigest && d.Applied {
+			s.CompactedTurn = s.Turn
+		}
 
 	case contracts.CheckpointCaptured:
 		s.applyCheckpoint(p, e.At)
@@ -128,6 +131,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 		s.Turns = slices.DeleteFunc(s.Turns, func(t TurnUsage) bool { return t.Turn >= p.Turn })
 		s.Checkpoints = slices.DeleteFunc(s.Checkpoints, func(c contracts.Checkpoint) bool { return c.Turn >= p.Turn })
 		s.Turn = p.Turn - 1
+		if s.CompactedTurn >= p.Turn {
+			s.CompactedTurn = 0
+		}
 		s.UpdatedAt = e.At
 
 	case contracts.SteeringInjected:

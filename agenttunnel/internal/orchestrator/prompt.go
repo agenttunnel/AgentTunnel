@@ -19,8 +19,13 @@ import (
 const (
 	historyMessageClip = 2000
 	historyBudget      = 24000
+	// Messages the budget leaves out are outlined, one short line each, within
+	// a budget of their own; only what is older still is dropped.
+	outlineMessageClip = 240
+	outlineBudget      = 8000
 	// userRequestClip bounds the user's request carried into a subagent prompt.
-	userRequestClip = 2000
+	// Requests fit whole; the bound is for a pasted log or document.
+	userRequestClip = 16000
 )
 
 // askHelp documents the ask tool for every agent. Asking is not gated on the peer
@@ -135,6 +140,18 @@ func hasFluidBlock(text string) bool { return fluidBlockRe.MatchString(text) }
 type SplitPrompt struct {
 	Static  string
 	Dynamic string
+	// Resumed replaces Dynamic in a run that resumes a session which already
+	// holds the conversation, so the conversation is not sent twice. Empty
+	// means every run needs Dynamic.
+	Resumed string
+}
+
+// add appends to the dynamic half, whichever form of it the run takes.
+func (p *SplitPrompt) add(s string) {
+	p.Dynamic += s
+	if p.Resumed != "" {
+		p.Resumed += s
+	}
 }
 
 // String is the whole prompt: the static half, then the dynamic half.
@@ -168,7 +185,8 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
 	st.WriteString("\n")
 	st.WriteString(contextCardHelp)
-	st.WriteString("\n")
+	st.WriteString("\nA teammate's result in the shared context may be clipped. Read its full output log, which can be long, with:\n\n")
+	st.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name>\n\n")
 	st.WriteString(askHelp)
 	st.WriteString("\n")
 	st.WriteString(knowledgeHelp)
@@ -213,10 +231,7 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	dy.WriteString(task)
 	if req := strings.TrimSpace(userRequest); req != "" {
 		section(&dy, "User request")
-		dy.WriteString(clipHead(req, userRequestClip))
-		if len(req) > userRequestClip {
-			fmt.Fprintf(&dy, "[clipped, %d bytes total]", len(req))
-		}
+		dy.WriteString(contextstore.ClipMiddle(req, userRequestClip))
 	}
 	return SplitPrompt{
 		Static:  st.String(),
@@ -359,7 +374,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString(" Report findings with:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool note --text \"<finding>\"\n\n")
 		b.WriteString("and progress with `tool progress --text \"<update>\"`.")
-		b.WriteString("\n\nPut a concrete acceptance check in each --task (what must be true, or which command must pass), and dispatch a tester against code changes before you finish.")
+		b.WriteString("\n\nPut a concrete acceptance check in each --task (what must be true, or which command must pass), and dispatch a tester against code changes before you finish. ")
+		b.WriteString("An executor or tester that ends with STATUS: blocked, partial or failed counts as a failed task, and tasks that depend on it are cancelled; dispatch the fix, then the check again.")
 		if in.Wildcard {
 			b.WriteString("\n\nYou can also define a custom agent when no builtin role fits. Pass --role wildcard with --brief; the brief becomes that agent's instructions:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool dispatch --role wildcard --name <short-name> --brief \"<agent definition>\" --task \"<what to do>\"")
@@ -562,10 +578,10 @@ func BuildTitlePrompt(userMessage, summary string) string {
 }
 
 // renderHistory writes messages as "- author: text" lines, oldest first. It keeps
-// the newest messages that fit historyBudget and drops the rest.
+// the newest messages that fit historyBudget and outlines the ones before them.
 func renderHistory(messages []domain.Message) string {
 	var lines []string
-	total := 0
+	total, older := 0, 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
 		// Autopilot's notes are about the run, not part of the conversation.
@@ -582,6 +598,7 @@ func renderHistory(messages []domain.Message) string {
 		}
 		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), keep)
 		if total+len(line)+1 > historyBudget {
+			older = i + 1
 			break
 		}
 		total += len(line) + 1
@@ -591,12 +608,48 @@ func renderHistory(messages []domain.Message) string {
 		return ""
 	}
 	var b strings.Builder
+	b.WriteString(outlineHistory(messages[:older]))
 	for i := len(lines) - 1; i >= 0; i-- {
 		b.WriteString(lines[i])
 		if i > 0 {
 			b.WriteString("\n")
 		}
 	}
+	return b.String()
+}
+
+// outlineHistory is the part of a conversation too old for renderHistory to
+// carry: each message's opening and, as a reply ends with its conclusion, its
+// end. The oldest are counted rather than shown once outlineBudget is spent.
+func outlineHistory(messages []domain.Message) string {
+	messages = conversation(messages)
+	if len(messages) == 0 {
+		return ""
+	}
+	var lines []string
+	total := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		text := strings.Join(strings.Fields(messages[i].Text), " ")
+		if len(text) > outlineMessageClip {
+			text = clipHead(text, outlineMessageClip/2) + " " + clipTail(text, outlineMessageClip/2)
+		}
+		line := "- " + messages[i].Author + ": " + text + "\n"
+		if total+len(line) > outlineBudget {
+			break
+		}
+		total += len(line)
+		lines = append(lines, line)
+	}
+	var b strings.Builder
+	b.WriteString("Earlier messages, shortened")
+	if dropped := len(messages) - len(lines); dropped > 0 {
+		fmt.Fprintf(&b, " (%d older ones left out)", dropped)
+	}
+	b.WriteString(":\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		b.WriteString(lines[i])
+	}
+	b.WriteString("\nRecent messages:\n")
 	return b.String()
 }
 

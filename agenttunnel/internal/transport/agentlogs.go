@@ -8,11 +8,10 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 )
 
-// handleAgentLogsCall serves agent-logs on behalf of a team lead: the full
-// output log of one dispatched subagent, oldest first. A lead asks for it when
-// a result summary is missing detail. Only a lead on this machine may call it;
-// a remote peer's or a subagent's call is refused here, not queued, so the
-// refusal reaches the caller.
+// handleAgentLogsCall serves agent-logs: the full output log of one of the
+// thread's agents, oldest first, for when a clipped result is missing detail.
+// The thread's leads and its subagents may call it, from this machine only; any
+// other call is refused here, not queued, so the refusal reaches the caller.
 //
 // Name resolution and log rendering are shared with the revive tool
 // (orchestrator.ResolveLogTarget, orchestrator.RenderAgentLog), so the same
@@ -21,10 +20,6 @@ import (
 func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req toolCallRequest) {
 	if !isLoopbackPeer(r) {
 		http.Error(w, "tool calls are accepted only from this machine", http.StatusForbidden)
-		return
-	}
-	if !orchestrator.IsLead(req.AgentID) {
-		http.Error(w, "only the orchestrator can read a subagent's logs", http.StatusForbidden)
 		return
 	}
 	if s.runner == nil {
@@ -43,6 +38,10 @@ func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req
 	}
 	if !st.Exists {
 		http.Error(w, "unknown thread "+string(req.ThreadID), http.StatusBadRequest)
+		return
+	}
+	if _, member := st.Agents[req.AgentID]; !member && !orchestrator.IsLead(req.AgentID) {
+		http.Error(w, "only this thread's agents can read its logs", http.StatusForbidden)
 		return
 	}
 	id, ok := orchestrator.ResolveLogTarget(st, to)

@@ -132,6 +132,9 @@ type ThreadState struct {
 	// replacing Settings' list on this thread only. Nil means inherit; the
 	// per-model Disabled flag is honored here as anywhere else.
 	AutopilotModels []contracts.AutopilotModel `json:"autopilotModels,omitempty"`
+	// CompactedTurn is the last turn that ran from the history digest instead
+	// of the session holding the whole conversation. Zero means none did.
+	CompactedTurn int `json:"compactedTurn,omitempty"`
 	// StatusPeriodSeconds is how often a running turn posts a workflow status
 	// report into the thread. Zero means off.
 	StatusPeriodSeconds int  `json:"statusPeriodSeconds"`

@@ -81,8 +81,8 @@ const (
 	// lands between two tool calls. See Runner.TakeSoloSteering.
 	KindSteering Kind = "steering"
 	// KindAgentLogs reads a dispatched subagent's full output log, for when a
-	// result summary is missing detail. Answered at once, and only leads may
-	// call it; see transport's handleAgentLogsCall.
+	// result summary is missing detail. Answered at once, for the thread's own
+	// agents; see transport's handleAgentLogsCall.
 	KindAgentLogs Kind = "agent-logs"
 	// KindPRAttach attaches a pull or merge request the agent opened to its
 	// thread, so it shows in the thread's Pull Requests panel. Answered at once;

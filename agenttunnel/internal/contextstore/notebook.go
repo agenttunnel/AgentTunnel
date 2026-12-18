@@ -59,6 +59,17 @@ func (n *Notebook) Set(key, value, author string) {
 	n.persist(opSet, key, e)
 }
 
+// SetAt is Set for a value that describes the notebook as it was at a given
+// time: the curated summary is stored under the time of the last entry it read.
+func (n *Notebook) SetAt(key, value, author string, at time.Time) {
+	key, value, author = clean(key), clean(value), clean(author)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e := Entry{Author: author, Value: value, At: at}
+	n.place(key, e, true)
+	n.persist(opSet, key, e)
+}
+
 // Append adds a value to a key without replacing existing entries (subagents).
 func (n *Notebook) Append(key, value, author string) {
 	key, value, author = clean(key), clean(value), clean(author)
@@ -75,7 +86,8 @@ const UserAuthor = "user"
 // ErrNoEntry reports a key with no entry at that index.
 var ErrNoEntry = errors.New("notebook entry not found")
 
-// Edit replaces one entry's value and restamps it as written by author now. The
+// Edit replaces one entry's value and restamps it as written by author now,
+// except the curated summary, whose time says which entries it covers. The
 // thread file is rewritten from memory, so the superseded value is not kept.
 func (n *Notebook) Edit(key string, index int, value, author string) error {
 	value, author = clean(value), clean(author)
@@ -86,7 +98,11 @@ func (n *Notebook) Edit(key string, index int, value, author string) error {
 		return ErrNoEntry
 	}
 	prev := entries[index]
-	entries[index] = Entry{Author: author, Value: value, At: n.clock()}
+	at := n.clock()
+	if key == ContextKey {
+		at = prev.At
+	}
+	entries[index] = Entry{Author: author, Value: value, At: at}
 	if err := n.rewrite(); err != nil {
 		entries[index] = prev
 		return err
@@ -261,9 +277,25 @@ func ClipMiddle(s string, max int) string {
 // Render produces a markdown block for prompt injection. With no keys, every key
 // is rendered in insertion order. The block is bounded by renderBudgetBytes.
 func (n *Notebook) Render(keys ...string) string {
+	return n.RenderWith(RenderOptions{Keys: keys})
+}
+
+// RenderOptions says what a rendering holds. The zero value is every key.
+type RenderOptions struct {
+	Keys []string
+	// Always names keys the budget never drops. They share it evenly, so many
+	// of them are clipped shorter rather than left out.
+	Always []string
+	// Fold reports the keys whose entries the curated summary replaces: those
+	// no newer than the summary are left out, unless they are in Always.
+	Fold func(key string) bool
+}
+
+// RenderWith is Render under options.
+func (n *Notebook) RenderWith(opts RenderOptions) string {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	selected := keys
+	selected := opts.Keys
 	if len(selected) == 0 {
 		selected = n.order
 	}
@@ -273,11 +305,25 @@ func (n *Notebook) Render(keys ...string) string {
 		text string
 		keep bool
 	}
+	var curated time.Time
+	if entries := n.entries[ContextKey]; len(entries) > 0 && opts.Fold != nil {
+		curated = entries[len(entries)-1].At
+	}
+	folded := 0
 	perKey := make(map[string][]*line, len(selected))
 	var newest []*line
 	for _, k := range selected {
+		always := slices.Contains(opts.Always, k)
+		limit := renderEntryBytes
+		if always {
+			limit = min(limit, renderBudgetBytes/len(opts.Always))
+		}
 		for _, e := range n.entries[k] {
-			l := &line{key: k, at: e.At, text: fmt.Sprintf("- [%s] %s\n", e.Author, ClipMiddle(e.Value, renderEntryBytes))}
+			if !always && !curated.IsZero() && k != ContextKey && opts.Fold(k) && !e.At.After(curated) {
+				folded++
+				continue
+			}
+			l := &line{key: k, at: e.At, keep: always || k == ContextKey, text: fmt.Sprintf("- [%s] %s\n", e.Author, ClipMiddle(e.Value, limit))}
 			perKey[k] = append(perKey[k], l)
 			newest = append(newest, l)
 		}
@@ -286,7 +332,15 @@ func (n *Notebook) Render(keys ...string) string {
 	sort.SliceStable(newest, func(i, j int) bool { return newest[i].at.After(newest[j].at) })
 	total, omitted := 0, 0
 	for _, l := range newest {
-		if l.key != ContextKey && total+len(l.text) > renderBudgetBytes {
+		if l.keep {
+			total += len(l.text)
+		}
+	}
+	for _, l := range newest {
+		if l.keep {
+			continue
+		}
+		if total+len(l.text) > renderBudgetBytes {
 			omitted++
 			continue
 		}
@@ -297,6 +351,9 @@ func (n *Notebook) Render(keys ...string) string {
 	b.WriteString("## Shared context\n")
 	if omitted > 0 {
 		fmt.Fprintf(&b, "(%d older entries omitted to keep this section short)\n", omitted)
+	}
+	if folded > 0 {
+		fmt.Fprintf(&b, "(%d entries are covered by the %s summary below)\n", folded, ContextKey)
 	}
 	for _, k := range selected {
 		wrote := false

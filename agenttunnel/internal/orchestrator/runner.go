@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,6 +128,8 @@ type Runner struct {
 	// this turn was asked even after the user steers or another message lands.
 	turnMu       sync.Mutex
 	turnRequests map[contracts.ThreadID]string
+	// turnImages holds the images that request, and the steering since, came with.
+	turnImages map[contracts.ThreadID][]providers.ImageInput
 
 	// steers holds the team lead's steers to subagents, read when each
 	// subagent's next run prompt is built.
@@ -413,8 +417,14 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 			status[t.Name] = contracts.AgentFailed
 			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, d.err.Error())
 		default:
-			status[t.Name] = contracts.AgentSucceeded
-			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
+			// A clean exit is not a finished task: the agent's own report decides.
+			if reason := unfinishedReport(t.Role, d.findings); reason != "" {
+				status[t.Name] = contracts.AgentFailed
+				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, reason)
+			} else {
+				status[t.Name] = contracts.AgentSucceeded
+				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
+			}
 			if d.findings != "" {
 				results[t.Name] = d.findings
 			}
@@ -715,9 +725,14 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	inherited, _ := r.inherited.Render()
 	peerMailbox := r.peerMailboxFor(ctx, threadID)
 	reviews := r.openReviewsFor(ctx, threadID, t.Role)
-	shared := r.notebookFor(threadID).Render()
+	var shared string
+	var curatedTo time.Time
+	var images []providers.ImageInput
 	if curate {
-		shared = curatorInput(r.notebookFor(threadID))
+		shared, curatedTo = curatorInput(r.notebookFor(threadID))
+	} else {
+		shared = r.sharedFor(threadID, t.DependsOn)
+		images = r.turnImagesFor(threadID)
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
@@ -748,12 +763,12 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	var err error
 	run := func(rt contracts.LeadRuntime, note string) error {
 		if note == "" {
-			out, err = r.runSubagent(ctx, threadID, t, spec, fresh)
+			out, err = r.runSubagent(ctx, threadID, t, r.withImages(spec, images), r.withImages(fresh, images))
 		} else {
 			again := fresh
 			again.Harness, again.Model, again.Variant = rt.Harness, rt.Model, rt.Variant
 			again.Prompt += note
-			out, err = r.runAgent(ctx, threadID, t, again)
+			out, err = r.runAgent(ctx, threadID, t, r.withImages(again, images))
 		}
 		return cmp.Or(err, out.werr)
 	}
@@ -775,7 +790,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 
 	if curate {
 		if summary != "" {
-			r.notebookFor(threadID).Set(ContextKey, summary, string(t.AgentID))
+			r.notebookFor(threadID).SetAt(ContextKey, summary, string(t.AgentID), curatedTo)
 			r.setSharedContext(ctx, threadID, ContextKey, summary, t.AgentID)
 		}
 	} else if summary != "" || werr != nil {
@@ -787,6 +802,53 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 		r.storeResult(ctx, threadID, t, stored)
 	}
 	return summary, werr
+}
+
+// sharedFor renders the thread's notebook for an agent's prompt. The results of
+// the tasks it depends on are always in it, and the notes and results the
+// curated summary already covers are left to the summary.
+func (r *Runner) sharedFor(threadID contracts.ThreadID, dependsOn []string) string {
+	always := make([]string, len(dependsOn))
+	for i, name := range dependsOn {
+		always[i] = resultKeyPrefix + name
+	}
+	return r.notebookFor(threadID).RenderWith(contextstore.RenderOptions{
+		Always: always,
+		Fold:   func(key string) bool { return key == notesKey || strings.HasPrefix(key, resultKeyPrefix) },
+	})
+}
+
+// withImages gives a run the turn's images: natively, and as a path note too
+// when its harness may not take them.
+func (r *Runner) withImages(spec providers.SessionSpec, images []providers.ImageInput) providers.SessionSpec {
+	spec.Images = images
+	if r.registry.ImageSupport(spec.Harness) != providers.ImagesSupported {
+		spec.Prompt += imagesNote(images)
+	}
+	return spec
+}
+
+// reportStatus matches the STATUS field of the report executors and testers end
+// with, whether it has its own line or follows the other fields.
+var reportStatus = regexp.MustCompile("\\bSTATUS[\\s*_`]*:[\\s*_`]*([A-Za-z]+)([^\\n]*)")
+
+// unfinishedReport is why an agent that exited cleanly did not finish its task,
+// by its own report: the last STATUS it gave says blocked, partial or failed.
+// "" when it finished, gave no status, or has a role that reports none.
+func unfinishedReport(role contracts.RoleID, findings string) string {
+	if role != contracts.RoleExecutor && role != contracts.RoleTester {
+		return ""
+	}
+	all := reportStatus.FindAllStringSubmatch(findings, -1)
+	if len(all) == 0 {
+		return ""
+	}
+	last := all[len(all)-1]
+	switch strings.ToLower(last[1]) {
+	case "blocked", "partial", "partially", "incomplete", "fail", "failed":
+		return clip("reported "+last[1]+last[2], rosterReasonBytes)
+	}
+	return ""
 }
 
 // storeResult records a task's result_<name>. A rerun under the same name
@@ -893,7 +955,7 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 			if note != "" {
 				// The move lasts the turn, so later passes stay off the failed model.
 				r.moveLead(threadID, agentID, rt)
-				attempt.Dynamic += note + " Anything you already dispatched is queued; do not dispatch it again."
+				attempt.add(note + " Anything you already dispatched is queued; do not dispatch it again.")
 			}
 			text, calls, err = r.orchestratorAttempt(ctx, threadID, lead, agentID, role, attempt, pass, images)
 			return err
@@ -909,7 +971,7 @@ func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.Thr
 	}
 	if rules, listing := r.generalPrompt(ctx, threadID, true); rules != "" {
 		prompt.Static += "\n" + rules
-		prompt.Dynamic += "\n" + listing
+		prompt.add("\n" + listing)
 	}
 	env := r.toolEnv(threadID, agentID)
 	env = append(env, "AT_ROLE=orchestrator", "AT_PASS="+strconv.Itoa(pass))
@@ -1514,10 +1576,31 @@ func (r *Runner) setTurnRequest(threadID contracts.ThreadID, text string) {
 	r.turnRequests[threadID] = text
 }
 
+// addTurnImages adds images the user attached to the running turn, its steering
+// included, to what its subagents are shown.
+func (r *Runner) addTurnImages(threadID contracts.ThreadID, images []providers.ImageInput) {
+	if len(images) == 0 {
+		return
+	}
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turnImages == nil {
+		r.turnImages = map[contracts.ThreadID][]providers.ImageInput{}
+	}
+	r.turnImages[threadID] = append(r.turnImages[threadID], images...)
+}
+
+func (r *Runner) turnImagesFor(threadID contracts.ThreadID) []providers.ImageInput {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	return slices.Clone(r.turnImages[threadID])
+}
+
 func (r *Runner) clearTurnRequest(threadID contracts.ThreadID) {
 	r.turnMu.Lock()
 	defer r.turnMu.Unlock()
 	delete(r.turnRequests, threadID)
+	delete(r.turnImages, threadID)
 }
 
 // userRequestFor is the request a subagent's task is judged against: the

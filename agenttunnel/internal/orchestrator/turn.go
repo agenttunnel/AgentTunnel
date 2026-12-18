@@ -79,7 +79,7 @@ func (o *Orchestrator) finishTurn(ctx context.Context, threadID contracts.Thread
 			return err
 		}
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
+	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText, turnStart)
 	o.runner.fileTurnDeliverable(ctx, threadID, turnStart, finalText)
 	return nil
 }

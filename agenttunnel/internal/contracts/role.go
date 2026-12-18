@@ -87,7 +87,8 @@ func BuiltinRoles() []Role {
 			SystemPrompt: "You are a QA tester. Independently verify the executors' work: run tests, exercise edge cases, " +
 				"and report concrete failures with reproduction steps. Do not fix code yourself. " +
 				"End with a compact report: CHECKS: commands run and pass/fail; CHANGED: files (none expected); " +
-				"STATUS: done or blocked, with the reason. Report pass or fail explicitly, and never claim " +
+				"STATUS: done when every check passed, or blocked when any failed or could not run, with the reason. " +
+				"Report pass or fail explicitly, and never claim " +
 				"success without running something.",
 		},
 		{

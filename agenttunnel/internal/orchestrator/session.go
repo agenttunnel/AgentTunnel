@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +32,7 @@ func passSpec(base providers.SessionSpec, prior *contracts.AgentSession, p Split
 	if prior != nil && prior.ID != "" && prior.Harness == base.Harness && prior.Model == base.Model {
 		spec.SessionID = prior.ID
 		spec.Resume = true
+		p.Dynamic = cmp.Or(p.Resumed, p.Dynamic)
 		spec.Prompt = p.Dynamic
 		switch {
 		case base.Harness == contracts.HarnessClaude:
