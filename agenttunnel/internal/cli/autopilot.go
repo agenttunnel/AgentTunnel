@@ -38,6 +38,7 @@ const autopilotSetUsage = "agenttunnel autopilot set [--mode off|shadow|on] [--s
 type autopilotView struct {
 	Mode          string                     `json:"mode"`
 	Serve         bool                       `json:"serve"`
+	Runtime       string                     `json:"runtime,omitempty"`
 	Endpoint      string                     `json:"endpoint"`
 	DecisionModel string                     `json:"decisionModel"`
 	Rules         string                     `json:"rules"`
@@ -91,13 +92,13 @@ func runAutopilotStatus(ctx context.Context, env *Env, args []string) error {
 
 func autopilotStatusView(cfg tuiAutopilotWire, serve tuiAutopilotServe) autopilotView {
 	view := autopilotView{
-		Mode: cfg.Mode, Serve: cfg.Serve, Endpoint: cfg.Endpoint,
+		Mode: cfg.Mode, Serve: cfg.Serve, Runtime: cfg.Runtime, Endpoint: cfg.Endpoint,
 		DecisionModel: cfg.DecisionModel, Rules: cfg.Rules,
 		Models: make([]contracts.AutopilotModel, 0, len(cfg.Models)),
 	}
 	for _, p := range cfg.Models {
 		view.Models = append(view.Models, contracts.AutopilotModel{
-			Harness: contracts.Harness(p.Harness), Model: p.Model, Note: p.Note,
+			Harness: contracts.Harness(p.Harness), Model: p.Model, Note: p.Note, Disabled: p.Disabled,
 		})
 	}
 	if cfg.Serve {
@@ -111,7 +112,14 @@ func printAutopilotStatus(w io.Writer, cfg tuiAutopilotWire, serve tuiAutopilotS
 	fmt.Fprintf(w, "mode             %s\n", usageDash(cfg.Mode))
 	serveWord := "off"
 	if cfg.Serve {
-		serveWord = "on (" + usageDash(serve.State) + ")"
+		runtime := serve.Runtime
+		if runtime == "" {
+			runtime = usageDash(cfg.Runtime)
+		}
+		if runtime != "" {
+			runtime = ", " + runtime
+		}
+		serveWord = "on (" + usageDash(serve.State) + runtime + ")"
 		if serve.Error != "" {
 			serveWord += " — " + serve.Error
 		}
@@ -125,6 +133,9 @@ func printAutopilotStatus(w io.Writer, cfg tuiAutopilotWire, serve tuiAutopilotS
 		line := "  " + p.Harness
 		if p.Model != "" {
 			line += "/" + p.Model
+		}
+		if p.Disabled {
+			line += "  (off)"
 		}
 		if strings.TrimSpace(p.Note) != "" {
 			line += "  " + firstLine(p.Note)
@@ -314,9 +325,13 @@ func runAutopilotModels(ctx context.Context, env *Env, args []string) error {
 	}
 	rows := make([][]string, 0, len(cfg.Models))
 	for _, p := range cfg.Models {
-		rows = append(rows, []string{p.Harness, usageDash(p.Model), firstLine(p.Note)})
+		state := "yes"
+		if p.Disabled {
+			state = "no"
+		}
+		rows = append(rows, []string{p.Harness, usageDash(p.Model), state, firstLine(p.Note)})
 	}
-	renderDockerTable(env.Out, []string{"HARNESS", "MODEL", "GOOD FOR"}, rows)
+	renderDockerTable(env.Out, []string{"HARNESS", "MODEL", "ON", "GOOD FOR"}, rows)
 	return nil
 }
 

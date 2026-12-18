@@ -14,12 +14,12 @@ import (
 func fakeAutopilotSettings() *tuiSettingsWire {
 	return &tuiSettingsWire{
 		Autopilot: tuiAutopilotWire{
-			Mode: "off", Serve: false, Endpoint: "http://127.0.0.1:8080",
+			Mode: "off", Serve: false, Runtime: "docker", Endpoint: "http://127.0.0.1:8080",
 			DecisionModel: "LiquidAI/d1-2B",
 			Rules:         "- Typos go to haiku\n- Use opus for architecture",
 			Models: []tuiAutopilotPick{
 				{Harness: "claude", Model: "haiku", Note: "small and fast"},
-				{Harness: "claude", Model: "opus", Note: "largest"},
+				{Harness: "claude", Model: "opus", Note: "largest", Disabled: true},
 			},
 		},
 		AutopilotServe: tuiAutopilotServe{State: "stopped"},
@@ -70,7 +70,7 @@ func TestAutopilotSet(t *testing.T) {
 	if fake.settings.Autopilot.Endpoint != "http://127.0.0.1:8080" || len(fake.settings.Autopilot.Models) != 2 {
 		t.Fatalf("untouched fields were lost: %+v", fake.settings.Autopilot)
 	}
-	if !strings.Contains(out.String(), "mode             shadow") || !strings.Contains(out.String(), "on (stopped)") {
+	if !strings.Contains(out.String(), "mode             shadow") || !strings.Contains(out.String(), "on (stopped, docker)") {
 		t.Fatalf("set output:\n%s", out.String())
 	}
 	if len(fake.settingsSaved) != 1 {
@@ -193,6 +193,78 @@ func TestAutopilotModelsAddRemove(t *testing.T) {
 	}
 	if len(fake.settingsSaved) != saves {
 		t.Fatal("a refused model edit reached settings.set")
+	}
+}
+
+// The CLI reads the daemon's settings and writes the whole AutoPilot config
+// back, so its wire must carry every field the desktop's Settings can save —
+// not just the ones it draws. This locks the round trip: a model's off-switch
+// and the decision server's runtime survive a fetch (settings.get's JSON)
+// and a save (settings.set's payload), where both sides are contracts shapes
+// the CLI never sees directly.
+func TestAutopilotWireRoundTripsWholeSetup(t *testing.T) {
+	daemon := contracts.AutopilotConfig{
+		Mode: "on", Serve: true, Runtime: "docker", Endpoint: "http://127.0.0.1:8080",
+		DecisionModel: "LiquidAI/d1-2B", Rules: "- plan first",
+		Models: []contracts.AutopilotModel{
+			{Harness: contracts.HarnessClaude, Model: "haiku", Note: "fast"},
+			{Harness: contracts.HarnessClaude, Model: "opus", Note: "hard", Disabled: true},
+		},
+	}
+	// settings.get, as the daemon sends it.
+	fetched, err := json.Marshal(map[string]any{"autopilot": daemon})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var view tuiSettingsWire
+	if err := json.Unmarshal(fetched, &view); err != nil {
+		t.Fatalf("decode fetched: %v", err)
+	}
+	// settings.set, as saveAutopilot sends it.
+	sent, err := json.Marshal(view.Autopilot)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var back contracts.AutopilotConfig
+	if err := json.Unmarshal(sent, &back); err != nil {
+		t.Fatalf("decode sent: %v", err)
+	}
+	if back.Runtime != daemon.Runtime {
+		t.Fatalf("runtime = %q, want %q", back.Runtime, daemon.Runtime)
+	}
+	if len(back.Models) != len(daemon.Models) || back.Models[1] != daemon.Models[1] {
+		t.Fatalf("models = %+v, want %+v", back.Models, daemon.Models)
+	}
+}
+
+// A `set` sends the config it fetched with only the named fields changed, so
+// the off-switches and runtime survive it.
+func TestAutopilotSetKeepsDisabledAndRuntime(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeWorkflows{settings: fakeAutopilotSettings()}
+	env, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runAutopilotSet(ctx, env, []string{"--mode", "shadow"}); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if len(fake.settingsSaved) != 1 {
+		t.Fatalf("settings.set calls = %d", len(fake.settingsSaved))
+	}
+	raw, err := json.Marshal(fake.settingsSaved[0]["autopilot"])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var sent contracts.AutopilotConfig
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if sent.Mode != "shadow" {
+		t.Fatalf("mode = %q", sent.Mode)
+	}
+	if sent.Runtime != fake.settings.Autopilot.Runtime {
+		t.Fatalf("runtime = %q, want %q", sent.Runtime, fake.settings.Autopilot.Runtime)
+	}
+	if len(sent.Models) != 2 || !sent.Models[1].Disabled {
+		t.Fatalf("models = %+v, want the disabled pick kept", sent.Models)
 	}
 }
 
