@@ -226,6 +226,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindAgentLogs:
 		s.handleAgentLogsCall(w, r, req)
 		return
+	case toolbox.KindInbox:
+		s.handleInboxCall(w, r, req)
+		return
 	case toolbox.KindKnowledgeAdd, toolbox.KindKnowledgeLink, toolbox.KindKnowledgeSearch:
 		s.handleKnowledgeCall(w, r, req)
 		return
@@ -292,6 +295,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 		Harness:   req.Harness,
 		Model:     req.Model,
 		DependsOn: req.DependsOn,
+		Babysit:   req.Babysit,
 		Text:      req.Text,
 		// The queued call keeps its target thread: thread-relaunch and
 		// thread-results ride it, and a call that lost it is refused by the
@@ -393,7 +397,11 @@ type toolCallRequest struct {
 	Harness   string             `json:"harness"`
 	Model     string             `json:"model"`
 	DependsOn []string           `json:"dependsOn"`
-	Status    string             `json:"status"`
+	// Babysit names the executor a babysitter dispatch pairs with.
+	Babysit string `json:"babysit"`
+	// Since, for agent-logs, is the entry offset a poll resumes from.
+	Since  int    `json:"since"`
+	Status string `json:"status"`
 	// Text is the question for an ask; To names the agent that also hears the
 	// answer.
 	Text string `json:"text"`

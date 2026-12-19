@@ -92,6 +92,12 @@ type DispatchTask struct {
 	Model         string     `json:"model,omitempty"`
 	Pipeline      PipelineID `json:"pipelineId,omitempty"`
 	DependsOn     []string   `json:"dependsOn,omitempty"`
+	// Babysit names the paired executor this babysitter watches live, by its
+	// final roster name: dispatch accepts a name-or-id ref and canonicalizes
+	// it to that name before the task is recorded. Pairing is coordination,
+	// not scheduling: it never becomes a dependency, so the two run
+	// concurrently. Empty outside babysitter mode.
+	Babysit string `json:"babysit,omitempty"`
 	// Brief is the agent definition for a wildcard dispatch; it becomes the
 	// agent's system prompt. It is consumed when the task runs, so it stays off
 	// the TaskDispatched event.

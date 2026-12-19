@@ -26,11 +26,14 @@ type ToolCall struct {
 	Model     string   `json:"model,omitempty"`
 	Lane      string   `json:"lane,omitempty"`
 	DependsOn []string `json:"dependsOn,omitempty"`
-	Key       string   `json:"key,omitempty"`
-	Value     string   `json:"value,omitempty"`
-	To        string   `json:"to,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	Verdict   string   `json:"verdict,omitempty"`
+	// Babysit names the executor a babysitter dispatch pairs with, the frame
+	// equivalent of `tool dispatch --babysit`.
+	Babysit string `json:"babysit,omitempty"`
+	Key     string `json:"key,omitempty"`
+	Value   string `json:"value,omitempty"`
+	To      string `json:"to,omitempty"`
+	Body    string `json:"body,omitempty"`
+	Verdict string `json:"verdict,omitempty"`
 }
 
 // ParseToolLine extracts a tool call from a log line, tolerating surrounding
@@ -96,6 +99,7 @@ func ToDispatchTasks(parentID contracts.AgentID, calls []ToolCall, taken func(st
 			Model:         c.Model,
 			Pipeline:      contracts.PipelineID(c.Lane),
 			DependsOn:     c.DependsOn,
+			Babysit:       c.Babysit,
 		})
 	}
 	return out

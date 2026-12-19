@@ -31,7 +31,7 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-read|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|inbox|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-read|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
@@ -45,6 +45,7 @@ func Run(args []string) int {
 	harness := fs.String("harness", "", "harness override (for dispatch and spawn)")
 	model := fs.String("model", "", "model override (for dispatch and spawn)")
 	dependsOn := fs.String("depends-on", "", "comma separated task names this depends on")
+	babysit := fs.String("babysit", "", "executor a babysitter dispatch pairs with (for dispatch)")
 	text := fs.String("text", "", "text for a note or progress update; the card text (for context); a learning (for learn) or a harness suggestion (for improve)")
 	summary := fs.String("summary", "", "summary for done")
 	to := fs.String("to", "", "recipient agent name, or 'orchestrator' (for message); the subagent to steer (for steer) or to revive (for revive)")
@@ -55,6 +56,7 @@ func Run(args []string) int {
 	fs.Var(&options, "option", "an answer option; repeat for each (for ask)")
 	notify := fs.String("notify", "", "agent or 'orchestrator' that also hears the answer (for ask)")
 	timeout := fs.Int("timeout", 0, "seconds to wait for the answer, default 600, max 3600 (for ask); seconds a shell may run, default 120, max 600 (for shell)")
+	since := fs.Int("since", 0, "entry offset to resume agent-logs polling from (for agent-logs)")
 	file := fs.String("file", "", "file a review comment is anchored to (for review-comment)")
 	line := fs.Int("line", 0, "line a review comment is anchored to (for review-comment)")
 	endLine := fs.Int("end-line", 0, "last line of a review comment's range (for review-comment)")
@@ -88,6 +90,8 @@ func Run(args []string) int {
 		"brief":          *brief,
 		"harness":        *harness,
 		"model":          *model,
+		"babysit":        *babysit,
+		"since":          *since,
 		"text":           *text,
 		"to":             *to,
 		"status":         *status,
@@ -229,6 +233,9 @@ func Run(args []string) int {
 	if kind == "agent-logs" {
 		return printAgentLogs(resp.Body)
 	}
+	if kind == "inbox" {
+		return printInbox(resp.Body)
+	}
 	if kind == "shell" {
 		return printShell(resp.Body)
 	}
@@ -296,14 +303,19 @@ func printFile(body io.Reader) int {
 type agentLogsReply struct {
 	Agent     string `json:"agent"`
 	Name      string `json:"name"`
+	Status    string `json:"status"`
 	Lines     int    `json:"lines"`
 	Truncated bool   `json:"truncated"`
 	Text      string `json:"text"`
+	Since     int    `json:"since"`
+	NextSince int    `json:"nextSince"`
 }
 
 // printAgentLogs writes a subagent's log as it is, so the lead reads the full
-// history. A log cut at the read cap kept only its newest bytes; that is noted
-// on stderr.
+// history. Status and the resume offset go on stdout with the log: a harness
+// that captures only stdout still sees whether the target is terminal and
+// where its next poll resumes. A log cut at the read cap kept only its newest
+// bytes; that is noted on stdout too.
 func printAgentLogs(body io.Reader) int {
 	var reply agentLogsReply
 	if err := json.NewDecoder(body).Decode(&reply); err != nil {
@@ -314,12 +326,43 @@ func printAgentLogs(body io.Reader) int {
 	if reply.Text != "" && !strings.HasSuffix(reply.Text, "\n") {
 		fmt.Println()
 	}
+	if reply.Status != "" {
+		fmt.Printf("tool agent-logs: %s status: %s\n", reply.Name, reply.Status)
+	}
+	fmt.Printf("tool agent-logs: next --since %d\n", reply.NextSince)
 	if reply.Truncated {
 		agent := reply.Name
 		if agent == "" {
 			agent = reply.Agent
 		}
-		fmt.Fprintf(os.Stderr, "tool agent-logs: %s log shows only the newest %d bytes\n", agent, files.MaxReadBytes)
+		fmt.Printf("tool agent-logs: %s log shows only the newest %d bytes\n", agent, files.MaxReadBytes)
+	}
+	return 0
+}
+
+// inboxMessage is one pending peer message in the daemon's `tool inbox` answer.
+type inboxMessage struct {
+	From string `json:"from"`
+	Body string `json:"body"`
+}
+
+// printInbox writes the caller's pending messages, oldest first, so a running
+// agent reads its babysitter's answers mid-run. Nothing pending prints one
+// quiet line, so the caller can tell an empty inbox from a failed call.
+func printInbox(body io.Reader) int {
+	var reply struct {
+		Messages []inboxMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(body).Decode(&reply); err != nil {
+		fmt.Fprintf(os.Stderr, "tool inbox: %v\n", err)
+		return 1
+	}
+	if len(reply.Messages) == 0 {
+		fmt.Println("(no pending messages)")
+		return 0
+	}
+	for _, m := range reply.Messages {
+		fmt.Printf("- from %s: %s\n", m.From, m.Body)
 	}
 	return 0
 }

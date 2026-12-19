@@ -76,3 +76,26 @@ func TestDesignerIsAReadOnlyBuiltin(t *testing.T) {
 		t.Fatalf("designer prompt must ask for mermaid and forbid edits: %s", designer.SystemPrompt)
 	}
 }
+
+func TestBabysitterIsABuiltinRole(t *testing.T) {
+	var babysitter Role
+	for _, role := range BuiltinRoles() {
+		if role.ID == RoleBabysitter {
+			babysitter = role
+		}
+	}
+	if babysitter.ID == "" {
+		t.Fatal("babysitter builtin missing")
+	}
+	if babysitter.Name != "Babysitter" || !babysitter.Builtin {
+		t.Fatalf("babysitter must be the builtin named Babysitter: %+v", babysitter)
+	}
+	if babysitter.Required || babysitter.Experimental {
+		t.Fatalf("babysitter must be neither required nor experimental: %+v", babysitter)
+	}
+	for _, want := range []string{"watch", "coach", "answer"} {
+		if !strings.Contains(babysitter.SystemPrompt, want) {
+			t.Fatalf("babysitter prompt must mention %q: %s", want, babysitter.SystemPrompt)
+		}
+	}
+}

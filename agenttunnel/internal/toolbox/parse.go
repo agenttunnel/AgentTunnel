@@ -93,6 +93,8 @@ func ParseCommandLine(line string) (Call, bool) {
 					call.DependsOn = append(call.DependsOn, dep)
 				}
 			}
+		case "--babysit":
+			call.Babysit = value
 		}
 	}
 	// Only task-carrying kinds get a role default; approve and reject name no
@@ -117,6 +119,8 @@ func ParseCommandLine(line string) (Call, bool) {
 		return call, strings.TrimSpace(call.Thread) != "" && strings.TrimSpace(call.Text) != ""
 	case KindReviewResolve:
 		return call, strings.TrimSpace(call.Thread) != ""
+	case KindInbox:
+		return call, true
 	default:
 		return Call{}, false
 	}
@@ -126,7 +130,7 @@ func knownKind(s string) bool {
 	switch Kind(s) {
 	case KindDispatch, KindNote, KindProgress, KindDone, KindLearn, KindImprove, KindMessage,
 		KindSpawn, KindApprove, KindReject, KindReviewComment, KindReviewReply, KindReviewResolve,
-		KindRevive:
+		KindRevive, KindInbox:
 		return true
 	default:
 		return false

@@ -81,8 +81,9 @@ const (
 	// lands between two tool calls. See Runner.TakeSoloSteering.
 	KindSteering Kind = "steering"
 	// KindAgentLogs reads a dispatched subagent's full output log, for when a
-	// result summary is missing detail. Answered at once, for the thread's own
-	// agents; see transport's handleAgentLogsCall.
+	// result summary is missing detail. Answered at once; the thread's leads
+	// and its own agents may call it — a babysitter reads its paired
+	// executor's log live — see transport's handleAgentLogsCall.
 	KindAgentLogs Kind = "agent-logs"
 	// KindPRAttach attaches a pull or merge request the agent opened to its
 	// thread, so it shows in the thread's Pull Requests panel. Answered at once;
@@ -107,6 +108,11 @@ const (
 	// KindThreadRead reads one thread's recent transcript for an agent on a
 	// General thread. Answered at once with the text; see handleThreadRead.
 	KindThreadRead Kind = "thread-read"
+	// KindInbox reads the caller's pending peer messages without draining
+	// them, so a running agent can read a babysitter's answers mid-run —
+	// the one moment a mailbox drain cannot reach it. Answered at once;
+	// see handleInboxCall.
+	KindInbox Kind = "inbox"
 )
 
 // IsReview reports whether a kind is a review-thread call.
@@ -130,6 +136,8 @@ type Call struct {
 	Harness   string            `json:"harness,omitempty"`
 	Model     string            `json:"model,omitempty"`
 	DependsOn []string          `json:"dependsOn,omitempty"`
+	// Babysit names the executor a babysitter dispatch pairs with.
+	Babysit string `json:"babysit,omitempty"`
 	// Brief is the agent definition a wildcard dispatch runs under.
 	Brief string `json:"brief,omitempty"`
 	Text  string `json:"text,omitempty"`

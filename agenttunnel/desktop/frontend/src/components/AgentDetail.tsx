@@ -7,7 +7,7 @@ import { agentStopped, foldToolLines } from "../lib/toolCalls";
 import { groupToolSteps } from "../lib/toolSteps";
 import { agentLogStore } from "../lib/liveLog";
 import { actionText } from "../lib/agentLive";
-import { agentName, agentPhase, askingAgents, blockers, resolveDeps, workStart, type TreeAgent } from "../lib/agentTree";
+import { agentByRef, agentName, agentPhase, askingAgents, blockers, pairLabel, resolveDeps, workStart, type TreeAgent } from "../lib/agentTree";
 import type { AgentQuestion } from "../lib/questions";
 import { useStoreField } from "../lib/store";
 import { copyText } from "../lib/clipboard";
@@ -138,7 +138,9 @@ export function AgentDetail({
   const deps = useMemo(() => resolveDeps(agent, agents), [agent, agents]);
   const blocking = useMemo(() => new Set(blockers(agent, agents).map((a) => a.id)), [agent, agents]);
   const children = useMemo(() => agents.filter((a) => a.parentAgentId === agent.id), [agent.id, agents]);
-  const parent = agent.parentAgentId ? agents.find((a) => a.id === agent.parentAgentId) : undefined;
+  const byRef = useMemo(() => agentByRef(agents), [agents]);
+  const parent = agent.parentAgentId ? byRef.get(agent.parentAgentId) : undefined;
+  const pair = pairLabel(agent, byRef, roleNames);
   const lastLine = lines.length > 0 ? lines[lines.length - 1] : null;
   const now = lastLine ? actionText(lastLine) : "";
   const stopped = agentStopped(agent.status);
@@ -214,6 +216,7 @@ export function AgentDetail({
               {roleName} · {agent.harness}
               {agent.model ? ` · ${agent.model}` : ""}
               {parent ? ` · from ${agentName(parent, roleNames)}` : ""}
+              {pair ? ` · ${pair}` : ""}
             </span>
             {agent.harnessSession && onResume && (
               <span className="ad-resume">

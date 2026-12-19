@@ -142,6 +142,14 @@ type Runner struct {
 	notebooks     map[contracts.ThreadID]*notebookSlot
 	notebookStore *contextstore.NotebookStore
 
+	// babysitMu guards pairs, the babysitter pairings of the batch currently
+	// running per thread, keyed by thread then by the babysittered agent's
+	// roster name. A pairing is coordination, not scheduling: it never
+	// becomes a dependency, so the pair runs concurrently and neither waits
+	// on the other.
+	babysitMu sync.Mutex
+	pairs     map[contracts.ThreadID]map[string]contracts.DispatchTask
+
 	// btwSessions holds each thread's /btw side-conversation memory. The
 	// runner is shared daemon-wide, so a session is keyed by thread ID, never
 	// by agent: agent ids are thread-agnostic and would collide across
@@ -206,6 +214,7 @@ func NewRunner(d Deps) *Runner {
 		steers:        newSteerQueue(),
 		notebooks:     map[contracts.ThreadID]*notebookSlot{},
 		notebookStore: d.Notebooks,
+		pairs:         map[contracts.ThreadID]map[string]contracts.DispatchTask{},
 		btwSessions:   map[contracts.ThreadID]*btwSession{},
 		wfAskSessions: map[string][]btwExchange{},
 		launchTurn:    d.LaunchThreadTurn,
@@ -330,9 +339,142 @@ func (r *Runner) Mailbox() *contextstore.Mailbox { return r.mailbox }
 // Logs exposes the per-agent log store.
 func (r *Runner) Logs() *logstore.Store { return r.logs }
 
+// ensureBabysitterMailbox turns the thread's peer mailbox on before a paired
+// babysitter runs, so its tips and the executor's questions can flow. The
+// durable CmdPeerMailboxSet is recorded only when the thread has it off, so a
+// restart does not replay a redundant enable and a thread that opted out
+// explicitly is the only one whose flag flips.
+func (r *Runner) ensureBabysitterMailbox(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) {
+	for _, t := range tasks {
+		if t.Role != contracts.RoleBabysitter || strings.TrimSpace(t.Babysit) == "" {
+			continue
+		}
+		if r.peerMailboxFor(ctx, threadID) {
+			return
+		}
+		on := true
+		if err := r.engine.Dispatch(context.WithoutCancel(ctx), contracts.Command{
+			ID: r.nextID(), Type: contracts.CmdPeerMailboxSet, ThreadID: threadID, PeerMailbox: &on,
+		}); err != nil {
+			r.auditLog("babysitter.mailbox-enable-failed", map[string]any{
+				"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit, "error": err.Error(),
+			})
+			continue
+		}
+		r.auditLog("babysitter.mailbox-enabled", map[string]any{
+			"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit,
+		})
+		return
+	}
+}
+
+// registerPairs merges a batch's babysitter pairings into the thread's live
+// roster for the prompts of the runs it starts, and returns the cleanup that
+// forgets this batch's entries when the batch ends. Merging (rather than
+// replacing the roster) keeps two overlapping batches on one thread from
+// stealing each other's pairings: each cleanup removes only its own keys, so
+// completion order between batches does not matter. A key both batches claim
+// (the same babysit ref) belongs to the later registration until its cleanup
+// removes it; the earlier batch's pairing for that ref is gone with it, which
+// only matters if one thread runs two babysitters over one executor at once.
+// The batch's tasks are the roster a pairing resolves against, so both sides
+// of a pair read the same batch.
+func (r *Runner) registerPairs(threadID contracts.ThreadID, tasks []contracts.DispatchTask) func() {
+	roster := make(map[string]contracts.DispatchTask, len(tasks))
+	for _, t := range tasks {
+		if t.Role == contracts.RoleBabysitter && strings.TrimSpace(t.Babysit) != "" {
+			roster[t.Babysit] = t
+		}
+	}
+	if len(roster) == 0 {
+		return func() {}
+	}
+	r.babysitMu.Lock()
+	if r.pairs == nil {
+		r.pairs = map[contracts.ThreadID]map[string]contracts.DispatchTask{}
+	}
+	live, ok := r.pairs[threadID]
+	if !ok {
+		live = map[string]contracts.DispatchTask{}
+		r.pairs[threadID] = live
+	}
+	for key, t := range roster {
+		live[key] = t
+	}
+	r.babysitMu.Unlock()
+	keys := make([]string, 0, len(roster))
+	for key := range roster {
+		keys = append(keys, key)
+	}
+	return func() {
+		r.babysitMu.Lock()
+		defer r.babysitMu.Unlock()
+		current, ok := r.pairs[threadID]
+		if !ok {
+			return
+		}
+		for _, key := range keys {
+			delete(current, key)
+		}
+		if len(current) == 0 {
+			delete(r.pairs, threadID)
+		}
+	}
+}
+
+// babysitterRoster snapshots the pairings of the batch running on a thread.
+func (r *Runner) babysitterRoster(threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	r.babysitMu.Lock()
+	defer r.babysitMu.Unlock()
+	out := make(map[string]contracts.DispatchTask, len(r.pairs[threadID]))
+	for name, t := range r.pairs[threadID] {
+		out[name] = t
+	}
+	return out
+}
+
+// promptBabysitterRoster is the appendix roster for one run: the live batch
+// roster merged with the pairings recorded on the thread's projected agent
+// rows, batch-wins-over-projected, both halves keyed by the paired
+// executor's canonical ref (the babysitter's Babysit); projected rows only
+// fill keys the batch does not already claim. That is what lets an executor
+// re-run or a revived agent in a later pass — with its pair absent from the
+// batch — still get its appendix. Because the shared key is the executor,
+// not the babysitter, two babysitters on one executor do collide here:
+// dispatch refuses that within a batch, but a second pairing made in a
+// later pass collapses onto whichever projected row AgentOrder visits
+// first, while the projector's executor row records the newest babysitter
+// — so this roster and projected state can disagree on which babysitter a
+// pair names.
+func (r *Runner) promptBabysitterRoster(ctx context.Context, threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	out := r.babysitterRoster(threadID)
+	if r.engine == nil {
+		return out
+	}
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || st == nil || !st.Exists {
+		return out
+	}
+	for _, id := range st.AgentOrder {
+		a := st.Agents[id]
+		if a.Role != contracts.RoleBabysitter || strings.TrimSpace(a.Babysit) == "" {
+			continue
+		}
+		ref := strings.TrimSpace(a.Babysit)
+		// The batch roster key for this babysitter is its ref; only fill keys
+		// the batch does not already claim, so the live run wins.
+		if _, claimed := out[ref]; claimed {
+			continue
+		}
+		out[ref] = contracts.DispatchTask{AgentID: a.ID, Name: a.Name, Role: a.Role, Babysit: a.Babysit}
+	}
+	return out
+}
+
 // Dispatch registers each task as an agent in the engine (creating the agent
 // records) before execution.
 func (r *Runner) Dispatch(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) error {
+	r.ensureBabysitterMailbox(ctx, threadID, tasks)
 	for _, t := range tasks {
 		task := t
 		if task.Harness == "" {
@@ -393,6 +535,7 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 	if len(tasks) == 0 {
 		return results, nil
 	}
+	defer r.registerPairs(threadID, tasks)()
 	status := r.threadStatuses(ctx, threadID, tasks)
 	for _, t := range tasks {
 		status[t.Name] = contracts.AgentPending
@@ -736,6 +879,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
+	prompt += babysitterAppendix(t, r.promptBabysitterRoster(ctx, threadID))
 	prompt += r.generalAppendix(ctx, threadID, false)
 	if r.fluidUI() {
 		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent
@@ -897,12 +1041,13 @@ func (r *Runner) postAgentCall(threadID contracts.ThreadID, from contracts.Agent
 // routedPrintedKind reports whether a printed tool command from a subagent is
 // an action to route rather than findings. Dispatch and spawn become gated
 // spawn requests in the drain, and approve/reject from a non-lead are ignored
-// with an audit; message forwards through the mailbox. Review calls apply at
-// once rather than queueing. Every other kind a subagent prints stays its
-// findings.
+// with an audit; message forwards through the mailbox. Inbox rides the queue
+// so the drain can refuse it where the caller reads it — a printed line can
+// never read mid-run. Review calls apply at once rather than queueing. Every
+// other kind a subagent prints stays its findings.
 func routedPrintedKind(k toolbox.Kind) bool {
 	switch k {
-	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject,
+	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject, toolbox.KindInbox,
 		toolbox.KindReviewComment, toolbox.KindReviewReply, toolbox.KindReviewResolve:
 		return true
 	default:

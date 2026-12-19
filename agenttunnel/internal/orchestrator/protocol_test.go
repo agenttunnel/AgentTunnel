@@ -8,12 +8,12 @@ import (
 )
 
 func TestParseToolLine(t *testing.T) {
-	line := `__AGENTTUNNEL_TOOL__ {"name":"dispatch_task","taskId":"impl","task":"do it","role":"executor","dependsOn":["x"]}`
+	line := `__AGENTTUNNEL_TOOL__ {"name":"dispatch_task","taskId":"impl","task":"do it","role":"executor","dependsOn":["x"],"babysit":"watcher"}`
 	call, ok := ParseToolLine(line)
 	if !ok {
 		t.Fatal("expected a tool call")
 	}
-	if call.Name != "dispatch_task" || call.TaskID != "impl" || call.Role != "executor" || len(call.DependsOn) != 1 {
+	if call.Name != "dispatch_task" || call.TaskID != "impl" || call.Role != "executor" || len(call.DependsOn) != 1 || call.Babysit != "watcher" {
 		t.Fatalf("parsed = %+v", call)
 	}
 }
