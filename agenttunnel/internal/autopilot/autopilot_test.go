@@ -42,23 +42,95 @@ func TestUsableDropsDisabledAndSpentModels(t *testing.T) {
 		windows []contracts.LimitWindow
 		enabled func(contracts.Harness) bool
 		want    []string
+		codex   []contracts.LimitWindow // nil: codex reports no quota
 	}{
-		"no quota reported": {nil, on, []string{"claude/opus", "codex/gpt"}},
-		"disabled harness": {nil, func(h contracts.Harness) bool { return h != contracts.HarnessCodex },
-			[]string{"claude/opus"}},
-		"spent window": {[]contracts.LimitWindow{window("five_hour", 100, later)}, on, []string{"codex/gpt"}},
-		"window already reset": {[]contracts.LimitWindow{window("five_hour", 100, earlier)}, on,
-			[]string{"claude/opus", "codex/gpt"}},
-		"opus window spares other models": {[]contracts.LimitWindow{window("weekly_opus", 100, later)}, on,
-			[]string{"codex/gpt"}},
-		"credits carry past the plan": {[]contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 10, later)}, on,
-			[]string{"claude/opus", "codex/gpt"}},
-		"credits spent too": {[]contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 100, later)}, on,
-			[]string{"codex/gpt"}},
+		"no quota reported":                         {windows: nil, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"disabled harness":                          {windows: nil, enabled: func(h contracts.Harness) bool { return h != contracts.HarnessCodex }, want: []string{"claude/opus"}},
+		"spent window":                              {windows: []contracts.LimitWindow{window("five_hour", 100, later)}, enabled: on, want: []string{"codex/gpt"}},
+		"window already reset":                      {windows: []contracts.LimitWindow{window("five_hour", 100, earlier)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"opus window spares other models":           {windows: []contracts.LimitWindow{window("weekly_opus", 100, later)}, enabled: on, want: []string{"codex/gpt"}},
+		"credits carry past the plan":               {windows: []contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 10, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"credits spent too":                         {windows: []contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 100, later)}, enabled: on, want: []string{"codex/gpt"}},
+		"nearly out with a comfortable alternative": {windows: []contracts.LimitWindow{window("five_hour", 96, later)}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 10, later)}},
+		// A nearly-out model gives way only to a reported comfortable
+		// alternative. Unknown quota is not comfortable, and even every
+		// candidate nearly out keeps them all.
+		"nearly out kept when the alternative is unknown":    {windows: []contracts.LimitWindow{window("five_hour", 96, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"nearly out kept when every candidate is nearly out": {windows: []contracts.LimitWindow{window("five_hour", 96, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 97, later)}},
+		"running low is kept":                                {windows: []contracts.LimitWindow{window("five_hour", 85, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"credits carry past a nearly out plan":               {windows: []contracts.LimitWindow{window("five_hour", 96, later), window("extra_usage", 10, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"opus window nearly out spares other models":         {windows: []contracts.LimitWindow{window("weekly_opus", 96, later)}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 10, later)}},
+		// Threshold boundaries: exactly at a line counts as that tier.
+		"at the low line is not comfortable": {windows: []contracts.LimitWindow{window("five_hour", 96, later)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 80, later)}},
+		"under the low line is comfortable":  {windows: []contracts.LimitWindow{window("five_hour", 96, later)}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		"at the critical line is nearly out": {windows: []contracts.LimitWindow{window("five_hour", 95, later)}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 10, later)}},
+		"at the spent line is spent":         {windows: []contracts.LimitWindow{window("five_hour", 99, later)}, enabled: on, want: []string{"codex/gpt"}},
+		// A window past its reset has refilled whatever the snapshot said,
+		// even below the spent line.
+		"past reset at 96% counts as refilled": {windows: []contracts.LimitWindow{window("five_hour", 96, earlier)}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		// A nearly-out model whose window resets within the grace is spared:
+		// about to refill beats comfortable headroom on a later window.
+		"nearly out resetting soon is spared":                {windows: []contracts.LimitWindow{window("five_hour", 96, now.Add(5*time.Minute))}, enabled: on, want: []string{"claude/opus", "codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		"nearly out resetting at the grace line is spared":   {windows: []contracts.LimitWindow{window("five_hour", 96, now.Add(resetGrace))}, enabled: on, want: []string{"claude/opus", "codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		"nearly out resetting just past the grace gives way": {windows: []contracts.LimitWindow{window("five_hour", 96, now.Add(resetGrace+time.Minute))}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		// The grace also spares a credits-binding nearly-out model, and
+		// demotes a spent one to nearly-out: kept with no comfortable
+		// alternative, giving way when there is one.
+		"credits nearly out resetting soon is spared":                  {windows: []contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 96, now.Add(5*time.Minute))}, enabled: on, want: []string{"claude/opus", "codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		"credits nearly out resetting past the grace gives way":        {windows: []contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 96, now.Add(resetGrace+time.Minute))}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 79, later)}},
+		"spent resetting soon is kept when the alternative is unknown": {windows: []contracts.LimitWindow{window("five_hour", 100, now.Add(5*time.Minute))}, enabled: on, want: []string{"claude/opus", "codex/gpt"}},
+		"spent resetting soon gives way to a comfortable alternative":  {windows: []contracts.LimitWindow{window("five_hour", 100, now.Add(5*time.Minute))}, enabled: on, want: []string{"codex/gpt"}, codex: []contracts.LimitWindow{window("weekly", 10, later)}},
+		// Credits carrying at the low tier make the model comfortable, so
+		// it evicts a nearly-out alternative even though its plan window
+		// alone reads running low.
+		"credits carry past a running low plan": {windows: []contracts.LimitWindow{window("five_hour", 85, later), window("extra_usage", 10, later)}, enabled: on, want: []string{"claude/opus"}, codex: []contracts.LimitWindow{window("weekly", 97, later)}},
+		// Duplicate credit windows take the max share, like plan windows.
+		"duplicate credit windows take the max": {windows: []contracts.LimitWindow{window("five_hour", 100, later), window("extra_usage", 10, later), window("extra_usage", 100, later)}, enabled: on, want: []string{"codex/gpt"}},
 	} {
 		limits := []contracts.HarnessLimits{{Harness: contracts.HarnessClaude, Available: true, Windows: tc.windows}}
+		if tc.codex != nil {
+			limits = append(limits, contracts.HarnessLimits{Harness: contracts.HarnessCodex, Available: true, Windows: tc.codex})
+		}
 		if got := labels(Usable(models, tc.enabled, limits, now)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: usable = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestUsableReportsQuotaLeft(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	models := []contracts.AutopilotModel{{Harness: contracts.HarnessClaude, Model: "opus"}}
+	at := func(used float64, resets time.Time) []contracts.HarnessLimits {
+		return []contracts.HarnessLimits{{Harness: contracts.HarnessClaude, Available: true,
+			Windows: []contracts.LimitWindow{{ID: "five_hour", Label: "5-hour", UsedPercent: used, ResetsAt: resets}}}}
+	}
+	for name, tc := range map[string]struct {
+		limits []contracts.HarnessLimits
+		want   string
+	}{
+		"comfortable":                      {at(42, now.Add(2*time.Hour)), "5-hour quota 58% left, resets Tue 14:00"},
+		"running low":                      {at(85, now.Add(2*time.Hour)), "5-hour quota 15% left, running low, resets Tue 14:00"},
+		"nearly out":                       {at(97, now.Add(2*time.Hour)), "5-hour quota 3% left, nearly out, resets Tue 14:00"},
+		"no reset":                         {at(10, time.Time{}), "5-hour quota 90% left"},
+		"already reset":                    {at(100, now.Add(-time.Hour)), "5-hour quota 100% left"},
+		"past reset at 96% reads refilled": {at(96, now.Add(-time.Hour)), "5-hour quota 100% left"},
+		"credits carry the cue, not the plan window": {[]contracts.HarnessLimits{{Harness: contracts.HarnessClaude, Available: true, Windows: []contracts.LimitWindow{
+			{ID: "five_hour", Label: "5-hour", UsedPercent: 96, ResetsAt: now.Add(2 * time.Hour)},
+			{ID: "extra_usage", Label: "extra usage", UsedPercent: 10, ResetsAt: now.Add(2 * time.Hour)},
+		}}}, "5-hour quota 4% left, resets Tue 14:00, extra usage quota 90% left, resets Tue 14:00"},
+		"credits carry at the low tier too": {[]contracts.HarnessLimits{{Harness: contracts.HarnessClaude, Available: true, Windows: []contracts.LimitWindow{
+			{ID: "five_hour", Label: "5-hour", UsedPercent: 85, ResetsAt: now.Add(2 * time.Hour)},
+			{ID: "extra_usage", Label: "extra usage", UsedPercent: 10, ResetsAt: now.Add(2 * time.Hour)},
+		}}}, "5-hour quota 15% left, resets Tue 14:00, extra usage quota 90% left, resets Tue 14:00"},
+		"cue rides the binding window only": {[]contracts.HarnessLimits{{Harness: contracts.HarnessClaude, Available: true, Windows: []contracts.LimitWindow{
+			{ID: "five_hour", Label: "5-hour", UsedPercent: 10, ResetsAt: now.Add(2 * time.Hour)},
+			{ID: "weekly", Label: "weekly", UsedPercent: 96, ResetsAt: now.Add(2 * time.Hour)},
+		}}}, "5-hour quota 90% left, resets Tue 14:00, weekly quota 4% left, nearly out, resets Tue 14:00"},
+		"grace spared reads without the cue": {at(96, now.Add(5*time.Minute)), "5-hour quota 4% left, resets Tue 12:05"},
+	} {
+		got := Usable(models, func(contracts.Harness) bool { return true }, tc.limits, now)
+		if len(got) != 1 || got[0].Status != tc.want {
+			t.Errorf("%s: candidates = %+v, want status %q", name, got, tc.want)
 		}
 	}
 }
@@ -119,6 +191,9 @@ func TestPickSendsTheUsersRules(t *testing.T) {
 			t.Errorf("question %q is missing the rules: %q", name, q.Instructions)
 		}
 	}
+	if !strings.Contains(asked["model"].Instructions, "Quota left breaks a tie") {
+		t.Errorf("model question is missing the quota tie-breaker: %q", asked["model"].Instructions)
+	}
 }
 
 func TestCompactCarriesTheConversationNumbers(t *testing.T) {
@@ -167,6 +242,12 @@ func TestRecoverNeverRetriesARateLimitedModel(t *testing.T) {
 	// The limit is the subscription's, so the switch leaves the harness.
 	if rec.Action != contracts.RecoverSwitch || rec.Model.Harness != contracts.HarnessCodex {
 		t.Fatalf("recovery = %+v", rec)
+	}
+	// A non-rate-limit failure leaves every other model in play, so the
+	// recovery model question carries the same quota tie-breaker as Pick.
+	Recover(context.Background(), answering(map[string]string{"action": "switch"}, &asked), "", Failure{Task: "t", Output: "segfault", Harness: contracts.HarnessCodex, Model: "gpt"}, cs)
+	if !strings.Contains(asked["model"].Instructions, "Quota left breaks a tie") {
+		t.Errorf("recovery model question is missing the quota tie-breaker: %q", asked["model"].Instructions)
 	}
 
 	down := func(context.Context, string, map[string]Question) (map[string]Answer, error) {

@@ -20,6 +20,22 @@ const (
 	maxOptions = 26
 	// full is the used share at which a quota window counts as spent.
 	full = 99.0
+	// critical is the used share at which a model is nearly out: it gives way
+	// to a model with comfortable headroom, when one exists.
+	critical = 95.0
+	// low is the used share at which a window is running low. It changes no
+	// pick by itself; it is what the decision model is told, and the line a
+	// model must be under to count as the comfortable alternative.
+	low = 80.0
+	// resetGrace spares a model whose binding window resets this soon: it is
+	// about to refill, so it is not meaningfully worse than one with headroom
+	// on a window that resets tomorrow. A nearly-out model is spared the
+	// drop outright; a spent one is demoted to nearly-out, so it still gives
+	// way to a comfortable alternative but is kept when there is none.
+	resetGrace = 15 * time.Minute
+	// quotaTieBreak is told to the decision model wherever it chooses between
+	// models, so picking and recovery weigh remaining quota the same way.
+	quotaTieBreak = "Quota left breaks a tie between models that fit the task equally well; it never outweighs fit."
 )
 
 // Candidate is a model that can take work right now. Status says what the
@@ -40,31 +56,66 @@ func Label(h contracts.Harness, model string) string {
 func (c Candidate) label() string { return Label(c.Harness, c.Model) }
 
 // Usable drops the models the user switched off, the ones whose harness is off
-// or whose quota is spent, and notes how much quota the rest have used. A
-// harness that reports no quota is assumed to have some.
+// or whose quota is spent, and notes how much quota the rest have used. A model
+// that is nearly out gives way to one with comfortable headroom, when there is
+// one: quota breaks the tie between models that fit the task, it does not
+// decide alone, so the nearly-out model stays when every alternative is nearly
+// out too, reports no quota to compare against, or its window resets within
+// the grace. A harness that reports no quota is assumed to have some, but
+// unknown is not comfortable: it never evicts a nearly-out model.
 func Usable(models []contracts.AutopilotModel, enabled func(contracts.Harness) bool, limits []contracts.HarnessLimits, now time.Time) []Candidate {
-	var out []Candidate
+	type scored struct {
+		candidate Candidate
+		nearlyOut bool
+	}
+	var kept []scored
+	comfortable := false
 	for _, m := range models {
 		if m.Disabled || !enabled(m.Harness) {
 			continue
 		}
-		status, spent := quota(m, limits, now)
-		if spent || len(out) == maxOptions {
+		status, spent, nearlyOut, fresh := quota(m, limits, now)
+		if spent {
 			continue
 		}
-		c := Candidate{AutopilotModel: m, Status: status}
-		if !slices.ContainsFunc(out, func(o Candidate) bool { return o.label() == c.label() }) {
-			out = append(out, c)
+		if fresh {
+			comfortable = true
+		}
+		kept = append(kept, scored{Candidate{AutopilotModel: m, Status: status}, nearlyOut})
+	}
+	var out []Candidate
+	for _, s := range kept {
+		if comfortable && s.nearlyOut {
+			continue
+		}
+		if len(out) == maxOptions {
+			continue
+		}
+		if !slices.ContainsFunc(out, func(o Candidate) bool { return o.label() == s.candidate.label() }) {
+			out = append(out, s.candidate)
 		}
 	}
 	return out
 }
 
-// quota reads the windows that apply to one model. Usage credits, where an
-// account has them, carry it past a spent plan window.
-func quota(m contracts.AutopilotModel, limits []contracts.HarnessLimits, now time.Time) (status string, spent bool) {
-	var used []string
-	planSpent, credits, creditsSpent := false, false, false
+// quota reads the windows that apply to one model: its status text, whether
+// it is spent (>= full) or nearly out (>= critical), and whether it has
+// reported comfortable headroom. Usage credits, where an account has them,
+// carry a model past a plan window at every threshold, so credits bind only
+// once the plan window is spent or nearly out; before that the plan's share
+// decides. A snapshot older than a reset may still show the old share:
+// a window whose reset time is at or before now has already refilled, so its
+// share is zero whatever the snapshot says.
+func quota(m contracts.AutopilotModel, limits []contracts.HarnessLimits, now time.Time) (status string, spent, nearlyOut, fresh bool) {
+	type seen struct {
+		w     contracts.LimitWindow
+		share float64 // after post-reset zeroing
+	}
+	var windows []seen
+	var plan, credits float64
+	hasPlan, hasCredits := false, false
+	var planResetsAt, res time.Time
+	planAt, creditsAt := -1, -1 // index of the window carrying the binding share
 	for _, l := range limits {
 		if l.Harness != m.Harness {
 			continue
@@ -73,21 +124,97 @@ func quota(m contracts.AutopilotModel, limits []contracts.HarnessLimits, now tim
 			if w.ID == "weekly_opus" && !strings.Contains(strings.ToLower(m.Model), "opus") {
 				continue
 			}
-			over := w.UsedPercent >= full && (w.ResetsAt.IsZero() || w.ResetsAt.After(now))
-			if w.ID == "extra_usage" {
-				credits, creditsSpent = true, over
-			} else if over {
-				planSpent = true
+			share := w.UsedPercent
+			if !w.ResetsAt.IsZero() && !w.ResetsAt.After(now) {
+				share = 0
 			}
-			used = append(used, fmt.Sprintf("%s quota %.0f%% used", w.Label, w.UsedPercent))
+			windows = append(windows, seen{w, share})
+			if w.ID == "extra_usage" {
+				hasCredits = true
+				if share > credits {
+					credits, res, creditsAt = share, w.ResetsAt, len(windows)-1
+				}
+			} else {
+				hasPlan = true
+				if share > plan {
+					plan, planResetsAt, planAt = share, w.ResetsAt, len(windows)-1
+				}
+			}
 		}
 	}
-	if credits {
-		spent = creditsSpent && (planSpent || len(used) == 1)
-	} else {
-		spent = planSpent
+	// bindAt reads the used share that binds at a threshold: credits carry
+	// the model past a plan window once the plan is at or over it, so below
+	// that the plan's share binds and at or over it the credits' does.
+	bindAt := func(threshold float64) (share float64, ok bool) {
+		switch {
+		case hasCredits && (!hasPlan || plan >= threshold):
+			return credits, true
+		case hasPlan:
+			return plan, true
+		default:
+			return 0, false
+		}
 	}
-	return strings.Join(used, ", "), spent
+	bind := func(threshold float64) bool {
+		share, ok := bindAt(threshold)
+		return ok && share >= threshold
+	}
+	// The binding window for the low tier: its share words the cue, its
+	// reset drives the grace. (At the spent/nearly-out tiers the binding
+	// window is the same one only when the plan is over those lines too;
+	// where it is not, the credits are simply not the binding share yet.)
+	lowShare, _ := bindAt(low)
+	lowBindCredits := hasCredits && (!hasPlan || plan >= low)
+	resetsAt := planResetsAt
+	if lowBindCredits {
+		resetsAt = res
+	}
+	inGrace := !resetsAt.IsZero() && !resetsAt.After(now.Add(resetGrace))
+	spent = bind(full)
+	nearlyOut = !spent && bind(critical)
+	if inGrace {
+		if spent {
+			// About to refill: demote spent to nearly-out, so it still
+			// gives way to a comfortable alternative but survives when
+			// there is none instead of leaving nothing to offer.
+			spent, nearlyOut = false, true
+		} else if nearlyOut {
+			nearlyOut = false
+		}
+	}
+	// Unknown is not comfortable: a harness that reports no window may be
+	// spent for all anyone knows, so it never evicts a nearly-out model.
+	// Comfortable requires a reported binding share under low.
+	fresh = (hasPlan || hasCredits) && !bind(low)
+	bindingAt := planAt
+	if lowBindCredits {
+		bindingAt = creditsAt
+	}
+	var used []string
+	for i, s := range windows {
+		cue := ""
+		if i == bindingAt && !inGrace {
+			// The cue rides the binding window only, once per model, and
+			// is worded from the low tier's binding share — the same
+			// share fresh judges — so a credits-carried plan window
+			// does not read running low while the model counts as
+			// comfortable, and a healthy window never reads nearly out
+			// because a sibling window binds. The grace drops the cue
+			// too: the model is being kept, so it must not read nearly
+			// out, but its window's reset time stays.
+			switch {
+			case lowShare >= critical:
+				cue = ", nearly out"
+			case lowShare >= low:
+				cue = ", running low"
+			}
+		}
+		used = append(used, fmt.Sprintf("%s quota %.0f%% left%s", s.w.Label, 100-s.share, cue))
+		if !s.w.ResetsAt.IsZero() && s.w.ResetsAt.After(now) {
+			used[len(used)-1] += ", resets " + s.w.ResetsAt.Format("Mon 15:04")
+		}
+	}
+	return strings.Join(used, ", "), spent, nearlyOut, fresh
 }
 
 // Workflow is a saved workflow a request may be handed to. About says what it
@@ -148,7 +275,7 @@ func Pick(ctx context.Context, ask Ask, rules, task string, candidates []Candida
 	if len(candidates) > 1 {
 		questions["model"] = Question{
 			Type:         "choice",
-			Instructions: withRules("Which model should do this task? Match the size of the model to how hard the task is.", rules),
+			Instructions: withRules("Which model should do this task? Match the size of the model to how hard the task is. "+quotaTieBreak, rules),
 			Criteria:     criteria(candidates),
 		}
 	}
@@ -316,7 +443,7 @@ func Recover(ctx context.Context, ask Ask, rules string, f Failure, candidates [
 	if len(others) > 1 {
 		questions["model"] = Question{
 			Type:         "choice",
-			Instructions: withRules("If another model takes over, which one should it be?", rules),
+			Instructions: withRules("If another model takes over, which one should it be? "+quotaTieBreak, rules),
 			Criteria:     criteria(others),
 		}
 	}
