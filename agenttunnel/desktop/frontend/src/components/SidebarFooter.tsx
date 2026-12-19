@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { RemoteLink } from "../lib/remoteLink";
 import type { Rpc } from "../lib/rpc";
 import { LimitsMeter } from "./LimitsMeter";
+import { MonthlySummary } from "./MonthlySummary";
 import { Popover } from "./Popover";
 import { RemoteDaemon } from "./RemoteDaemon";
 import { RemoteSection } from "./RemoteSection";
@@ -38,6 +39,7 @@ export const SidebarFooter = memo(function SidebarFooter({
       >
         <div className="limits-pop">
           <LimitsMeter rpc={rpc} />
+          <MonthlySummary rpc={rpc} />
           <p className="hint">No harness reports subscription limits.</p>
         </div>
       </Popover>

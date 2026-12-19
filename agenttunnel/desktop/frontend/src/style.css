@@ -4174,6 +4174,41 @@ table.grid tr.rowlink:active td {
   border-radius: 2px;
   background: var(--accent-line);
 }
+/* Monthly usage: one group per month on the Stats page, one line per harness
+   in the sidebar popover. */
+.monthly-group {
+  margin-bottom: 18px;
+}
+.monthly-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.monthly-total {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.monthly-summary {
+  margin-top: 10px;
+}
+.monthly-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.monthly-summary-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 0;
+}
 .panel-bar {
   display: flex;
   align-items: center;
