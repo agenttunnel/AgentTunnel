@@ -437,3 +437,72 @@ func TestDeliverRejectsEmptyThreadBeforeTouchingDisk(t *testing.T) {
 		t.Fatalf("ledger file created by a refused delivery: %v", err)
 	}
 }
+
+// Repeated decisions with the same action and text are distinct records: their
+// inputs change across a revision cycle, so they must not dedupe onto the old one.
+func TestRepeatedDecisionsAreDistinctRecords(t *testing.T) {
+	s, dir := openStore(t)
+	first := Artifact{Kind: KindDecision, Node: "gate", Title: "Decision: Gate", Author: "user", Body: "approve", Inputs: []string{"art-old"}}
+	a1 := mustAppend(t, s, "run", first)
+	before := len(fileLines(t, dir, "run"))
+
+	again := first
+	again.Inputs = []string{"art-new"}
+	a2 := mustAppend(t, s, "run", again)
+	if a2.ID == a1.ID || a2.Revision != 2 || len(a2.Inputs) != 1 || a2.Inputs[0] != "art-new" {
+		t.Fatalf("second decision = %+v, want a new revision naming art-new (first %+v)", a2, a1)
+	}
+	if after := len(fileLines(t, dir, "run")); after != before+1 {
+		t.Fatalf("second decision wrote %d lines, was %d", after, before)
+	}
+	mustVerifyOK(t, s, "run", nil)
+}
+
+// Node names are part of deliverable file names, so the store rejects names
+// that could traverse out of the folder; an empty node stays allowed.
+func TestNodeNamesMustBeSafe(t *testing.T) {
+	s, _ := openStore(t)
+	for _, node := range []string{"../escape", "a/b", "Upper", "-lead", "stage_1", ".."} {
+		if _, err := s.Append("run", sample(node, "t", 1, "x")); err == nil {
+			t.Errorf("Append accepted node %q", node)
+		}
+	}
+	if _, err := s.Append("run", sample("", "t", 1, "x")); err != nil {
+		t.Fatalf("empty node refused: %v", err)
+	}
+}
+
+// Another store instance appending to the same ledger is picked up from the
+// tail without reloading the whole chain.
+func TestExternalAppendIsReadFromTheTail(t *testing.T) {
+	s1, dir := openStore(t)
+	a1 := mustAppend(t, s1, "run", sample("a", "t1", 1, "one"))
+
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := mustAppend(t, s2, "run", sample("b", "t1", 1, "two"))
+
+	list, err := s1.List("run")
+	if err != nil || len(list.Artifacts) != 2 || list.Artifacts[1].ID != a2.ID {
+		t.Fatalf("List after an external append = %+v, %v; want both artifacts", list, err)
+	}
+	if r := s1.Verify("run", map[string]string{a1.ID: a1.Hash, a2.ID: a2.Hash}); !r.OK {
+		t.Fatalf("Verify after an external append = %+v", r)
+	}
+}
+
+// Audit returns the ledger and its verification from one parsed snapshot.
+func TestAuditReturnsLedgerAndVerification(t *testing.T) {
+	s, _ := openStore(t)
+	a := mustAppend(t, s, "run", sample("a", "t1", 1, "one"))
+	led, rep, err := s.Audit("run", map[string]string{a.ID: a.Hash})
+	if err != nil || !rep.OK || len(led.Artifacts) != 1 || led.Artifacts[0].ID != a.ID {
+		t.Fatalf("Audit = %+v, %+v, %v", led, rep, err)
+	}
+	_, missing, err := s.Audit("run", map[string]string{"art-missing": "hash"})
+	if err != nil || missing.OK || !strings.Contains(missing.Problem, "anchor art-missing is missing") {
+		t.Fatalf("Audit with a missing anchor = %+v, %v", missing, err)
+	}
+}

@@ -46,7 +46,7 @@ func (d *Dispatcher) SetWorkflowNotifier(fn func(runID string)) {
 // and drives it forward. It returns a function that stops the runner and waits
 // for it to finish. Nothing runs when the daemon has no workflow store.
 func (d *Dispatcher) StartWorkflows(ctx context.Context) func() {
-	if d.workflows == nil || d.engine == nil {
+	if d.workflows == nil || d.engine == nil || d.artifacts == nil {
 		return func() {}
 	}
 	events, unsub := d.engine.SubscribeAll()
@@ -166,6 +166,10 @@ func (d *Dispatcher) wfScan(ctx context.Context) {
 // looked at, so a node the machine just restarted is never read as finished.
 // The pass repeats while it changes anything.
 func (d *Dispatcher) wfSettle(ctx context.Context, r *workflow.Run) {
+	if err := d.wfBackfill(ctx, r); err != nil {
+		d.auditLog("workflow.backfill.failed", map[string]any{"runId": r.ID, "error": err.Error()})
+		return
+	}
 	changed := true
 	for changed && r.Status == workflow.RunActive {
 		changed = false
@@ -233,6 +237,9 @@ func (d *Dispatcher) wfPersist(r *workflow.Run) {
 // visits send a turn to it. Feedback is the findings a later stage sent back.
 // After the turn is sent, its delivery is recorded: the artifacts it carried.
 func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedback string) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
 	n := r.NodeDef(nodeID)
 	nr := r.Nodes[nodeID]
 	if n == nil || nr == nil {
@@ -586,6 +593,9 @@ func nodeOutcome(st *domain.ThreadState) workflow.Outcome {
 // always has one. A stage that left nothing behind (an empty reply and no file
 // changes) fails with a note, and nothing downstream receives it.
 func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow.Node, st *domain.ThreadState) workflow.Outcome {
+	if d.artifacts == nil {
+		return workflow.Outcome{Failed: true, Note: "artifacts are unavailable"}
+	}
 	out := nodeOutcome(st)
 	kind, ok := wfArtifactKind(n.Kind)
 	if !ok {
@@ -672,6 +682,9 @@ func wfEmptyNote(n *workflow.Node) string {
 // the first stages receive as their upstream. It needs the run's id, so it runs
 // after the run is saved.
 func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
 	var p *workflow.Node
 	for i := range r.Def.Nodes {
 		if r.Def.Nodes[i].Kind == workflow.KindPrompt {
@@ -681,6 +694,18 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
 	}
 	if p == nil {
 		return nil
+	}
+	// A crash between recording the task and saving the run leaves the run
+	// without the prompt's artifact; reuse the task already in the ledger.
+	led, err := d.artifacts.List(r.ID)
+	if err != nil {
+		return err
+	}
+	for _, existing := range led.Artifacts {
+		if existing.Kind == artifact.KindTask && existing.Node == p.Key {
+			r.Nodes[p.ID].Artifact, r.Nodes[p.ID].ArtifactHash = existing.ID, existing.Hash
+			return nil
+		}
 	}
 	a, err := d.recordArtifact(ctx, r.ID, artifact.Artifact{
 		Kind: artifact.KindTask, Node: p.Key, Title: wfLabel(p), Author: "user", Body: wfPrompt(r),
@@ -692,9 +717,92 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
 	return nil
 }
 
+// wfBackfill gives an active run saved before artifacts were recorded the
+// artifacts its completed stages already produced, so downstream turns keep
+// their context. It is idempotent: nodes whose artifact is set are skipped.
+func (d *Dispatcher) wfBackfill(ctx context.Context, r *workflow.Run) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
+	for i := range r.Def.Nodes {
+		p := &r.Def.Nodes[i]
+		if p.Kind != workflow.KindPrompt {
+			continue
+		}
+		if nr := r.Nodes[p.ID]; nr != nil && nr.Artifact == "" {
+			if err := d.wfRecordTask(ctx, r); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range r.Def.Nodes {
+		n := &r.Def.Nodes[i]
+		nr := r.Nodes[n.ID]
+		if n.Kind == workflow.KindPrompt || n.Kind == workflow.KindHuman || nr == nil || nr.Artifact != "" {
+			continue
+		}
+		if nr.ThreadID == "" || (nr.Status != workflow.StatusDone && nr.Status != workflow.StatusWaiting) {
+			continue
+		}
+		kind, ok := wfArtifactKind(n.Kind)
+		if !ok {
+			continue
+		}
+		var st *domain.ThreadState
+		if s, err := d.engine.State(ctx, contracts.ThreadID(nr.ThreadID)); err == nil && s.Exists {
+			st = s
+		}
+		body := nr.Report
+		if st != nil {
+			body = wfBody(n.Kind, st, body)
+		}
+		a := artifact.Artifact{
+			Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent",
+			ThreadID: nr.ThreadID, Turn: nr.Turn, Runtimes: n.Runtimes,
+			Body: body, Verdict: nr.Verdict, Winner: nr.Winner, Vars: nr.Vars,
+		}
+		if wfChangesNode(n) && st != nil && st.Worktree != nil {
+			if snap, err := worktree.Capture(ctx, d.stateWorkdir(st)); err == nil {
+				a.Changes = artifactChanges(snap)
+			}
+		}
+		if inputs, err := d.artifacts.Delivered(r.ID, nr.ThreadID); err == nil {
+			a.Inputs = inputs
+		}
+		rec, err := d.recordArtifact(ctx, r.ID, a)
+		if err != nil {
+			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
+		}
+		nr.Artifact, nr.ArtifactHash = rec.ID, rec.Hash
+	}
+	for i := range r.Def.Nodes {
+		n := &r.Def.Nodes[i]
+		nr := r.Nodes[n.ID]
+		if n.Kind != workflow.KindHuman || nr == nil || nr.Artifact != "" || nr.Status != workflow.StatusDone {
+			continue
+		}
+		body := strings.TrimSpace(nr.Note)
+		if body == "" {
+			body = "approved by a human"
+		}
+		rec, err := d.recordArtifact(ctx, r.ID, artifact.Artifact{
+			Kind: artifact.KindDecision, Node: n.Key, Title: "Decision: " + wfLabel(n),
+			Author: "user", Body: body, Inputs: wfLookingAt(r, n.ID),
+		})
+		if err != nil {
+			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
+		}
+		nr.Artifact, nr.ArtifactHash = rec.ID, rec.Hash
+	}
+	return nil
+}
+
 // wfRecordDecision records a human's decision at node id: what was done, its
 // text, and the artifacts the person was looking at.
 func (d *Dispatcher) wfRecordDecision(r *workflow.Run, id string, dec workflow.Decision) (artifact.Artifact, error) {
+	if d.artifacts == nil {
+		return artifact.Artifact{}, errors.New("artifacts are unavailable")
+	}
 	n := r.NodeDef(id)
 	return d.artifacts.Append(r.ID, artifact.Artifact{
 		Kind: artifact.KindDecision, Node: n.Key, Title: "Decision: " + wfLabel(n), Author: "user",
@@ -835,10 +943,16 @@ func (d *Dispatcher) wfActiveRuns() []*workflow.Run {
 
 // WorkflowDecide applies a human's answer to a paused node and drives the run on.
 func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, dec workflow.Decision) (*workflow.Run, error) {
+	if d.artifacts == nil {
+		return nil, errors.New("artifacts are unavailable")
+	}
 	d.wf.mu.Lock()
 	defer d.wf.mu.Unlock()
 	r, err := d.wfRunOf(runID)
 	if err != nil {
+		return nil, err
+	}
+	if err := d.wfBackfill(ctx, r); err != nil {
 		return nil, err
 	}
 	if wfRecorded(dec.Action) {

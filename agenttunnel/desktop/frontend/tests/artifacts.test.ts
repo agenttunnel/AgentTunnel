@@ -11,6 +11,7 @@ import {
   scopeKey,
   shortHash,
   sortNewestFirst,
+  sortScopeNewestFirst,
   verifyState,
   type Artifact,
   type Delivery,
@@ -51,6 +52,35 @@ test("newest revision first, then the latest record within a revision; input is 
   ];
   expect(sortNewestFirst(input).map((a) => a.id)).toEqual(["r2-late", "r2-early", "old"]);
   expect(input[0].id).toBe("old");
+});
+
+test("a whole-scope list reads newest first by chain sequence, not per-node revision", () => {
+  const input = [
+    art({ id: "a-r2", node: "a", revision: 2, seq: 3 }),
+    art({ id: "b-r1", node: "b", revision: 1, seq: 5 }),
+  ];
+  expect(sortScopeNewestFirst(input).map((a) => a.id)).toEqual(["b-r1", "a-r2"]);
+  expect(sortNewestFirst(input).map((a) => a.id)).toEqual(["a-r2", "b-r1"]);
+});
+
+test("wire artifacts may omit node and changed files", () => {
+  const bare: Artifact = {
+    id: "b",
+    ledger: "l1",
+    seq: 2,
+    kind: "plan",
+    title: "Plan",
+    revision: 1,
+    threadId: "t1",
+    turn: 1,
+    author: "agent",
+    bodyBytes: 1,
+    createdAt: "2026-12-12T00:00:00Z",
+    prevHash: "",
+    hash: "h",
+  };
+  expect(artifactsForNode([bare], "plan")).toEqual([]);
+  expect(changeTotals({ patchSha256: "x" })).toEqual({ files: 0, added: 0, removed: 0 });
 });
 
 test("a node's artifacts are its own, newest first", () => {

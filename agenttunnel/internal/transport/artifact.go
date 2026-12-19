@@ -60,10 +60,11 @@ func (d *Dispatcher) writeArtifactCopies(ctx context.Context, a artifact.Artifac
 }
 
 // artifactFileBase names an artifact's copies: the node, the revision it is,
-// and its id, so every revision keeps its own file.
+// and its id, so every revision keeps its own file. A node name the store would
+// refuse is never interpolated into a path.
 func artifactFileBase(a artifact.Artifact) string {
 	node := a.Node
-	if node == "" {
+	if node == "" || !artifact.ValidNode(node) {
 		node = "stage"
 	}
 	return fmt.Sprintf("artifact-%s-r%d-%s", node, a.Revision, a.ID)
@@ -137,6 +138,9 @@ func writeFileIn(dir, name string, data []byte) error {
 // whose text is text. An artifact no thread produced (a task, a decision) gets
 // its readable copies in the first thread that receives it.
 func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
 	led, err := d.artifacts.List(ledger)
 	if err != nil {
 		return err
@@ -171,7 +175,10 @@ func artifactChanges(s *worktree.Snapshot) *artifact.Changes {
 	if s == nil {
 		return nil
 	}
-	c := &artifact.Changes{Branch: s.Branch, Head: s.Head, Base: s.Base, Patch: string(s.Patch)}
+	c := &artifact.Changes{
+		Branch: s.Branch, Head: s.Head, Base: s.Base, Patch: string(s.Patch),
+		PatchSHA256: s.PatchSHA256, PatchTruncated: s.PatchTruncated,
+	}
 	for _, f := range s.Files {
 		c.Files = append(c.Files, artifact.FileChange{Path: f.Path, Added: f.Added, Removed: f.Removed})
 	}

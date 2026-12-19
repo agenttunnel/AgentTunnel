@@ -451,6 +451,10 @@ func TestArtifactFileBaseNamesEachRevision(t *testing.T) {
 	if artifactFileBase(a) == artifactFileBase(b) {
 		t.Fatal("two revisions share a file name")
 	}
+	unsafe := artifact.Artifact{Node: "../escape", Revision: 1, ID: "art-x"}
+	if got := artifactFileBase(unsafe); got != "artifact-stage-r1-art-x" {
+		t.Fatalf("unsafe node file base = %q", got)
+	}
 }
 
 // A symlink the agent left in the checkout is never followed: the deliverables
@@ -572,5 +576,209 @@ func TestWfOutcomeFailsABlankStageAndRecordsAFinishedOne(t *testing.T) {
 	}
 	if a.Body != "a cache" || a.Kind != artifact.KindDesign || a.Node != "design" || a.Turn != 1 || a.Hash != done.ArtifactHash {
 		t.Fatalf("recorded artifact = %+v", a)
+	}
+}
+
+// A human approving a review hands both the review's findings and the decision
+// to the next stage; approving does not replace the review's artifact.
+func TestHumanApprovalDeliversReviewAndDecision(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	f.withWorkflowScript(`case "$0" in
+*ROLE:REVIEW*) printf '%s\n' '{"type":"text","text":"Found a cache bug. <verdict>REVISE</verdict>"}' ;;
+*ROLE:BUILD*) printf '%s\n' '{"type":"text","text":"fixed the cache"}' ;;
+*) printf '%s\n' '{"type":"text","text":"The design: add a cache."}' ;;
+esac
+`)
+	store := openWorkflowStore(t)
+	f.disp.workflows = store
+	arts := openArtifactStore(t)
+	f.disp.artifacts = arts
+	ctx := context.Background()
+	stop := f.disp.StartWorkflows(ctx)
+	defer stop()
+
+	opencode := []contracts.LeadRuntime{{Harness: contracts.HarnessOpenCode}}
+	def := workflow.Workflow{
+		Name: "approval",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task: {{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design", Runtimes: opencode},
+			{ID: "r", Key: "review", Kind: workflow.KindReview, Label: "Review", MaxLoops: 1, Runtimes: opencode, Instructions: "ROLE:REVIEW"},
+			{ID: "b", Key: "build", Kind: workflow.KindImplement, Label: "Build", Runtimes: opencode, Instructions: "ROLE:BUILD"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}, {From: "d", To: "r"}, {From: "r", To: "b"}},
+	}
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "cache"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool {
+		return r.Nodes["r"].Status == workflow.StatusWaiting
+	})
+	reviewArtID := paused.Nodes["r"].Artifact
+	if reviewArtID == "" {
+		t.Fatal("the paused review left no artifact")
+	}
+	if _, err := f.disp.WorkflowDecide(ctx, run.ID, "r", workflow.Decision{Action: workflow.DecideApprove}); err != nil {
+		t.Fatalf("approve review: %v", err)
+	}
+	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
+	revArt, err := arts.Get(run.ID, reviewArtID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decID := done.Nodes["r"].Artifact
+	if done.Nodes["r"].StageArtifact != reviewArtID {
+		t.Fatalf("review stage artifact = %q, want the review's own %q", done.Nodes["r"].StageArtifact, reviewArtID)
+	}
+	if decID == "" || decID == reviewArtID {
+		t.Fatalf("review artifact after approval = %q, want the decision", decID)
+	}
+	decArt, err := arts.Get(run.ID, decID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := userTexts(f.state(contracts.ThreadID(done.Nodes["b"].ThreadID)))[0]
+	for _, want := range []string{revArt.ID, revArt.Hash, "Found a cache bug.", decArt.ID, decArt.Hash, "approve"} {
+		if !strings.Contains(turn, want) {
+			t.Fatalf("the build's turn does not carry %q:\n%s", want, turn)
+		}
+	}
+}
+
+// A first stage receives the prompt once, not a second copy through the task
+// artifact that is also carried and delivered.
+func TestWorkflowFirstStageDoesNotRepeatThePrompt(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	f.withWorkflowScript(`printf '%s\n' '{"type":"text","text":"The design."}'`)
+	store := openWorkflowStore(t)
+	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
+	ctx := context.Background()
+	stop := f.disp.StartWorkflows(ctx)
+	defer stop()
+
+	opencode := []contracts.LeadRuntime{{Harness: contracts.HarnessOpenCode}}
+	def := workflow.Workflow{
+		Name: "prompt-once",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Solve: {{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design", Runtimes: opencode},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}},
+	}
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "cache"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
+	turns := userTexts(f.state(contracts.ThreadID(done.Nodes["d"].ThreadID)))
+	if len(turns) != 1 {
+		t.Fatalf("design turns = %d, want 1", len(turns))
+	}
+	if got := strings.Count(turns[0], "Solve: cache"); got != 1 {
+		t.Fatalf("the prompt appears %d times in the design's turn, want once:\n%s", got, turns[0])
+	}
+}
+
+// An active run saved before artifacts existed still hands its completed
+// stages' output downstream when a waiting gate is approved.
+func TestWorkflowResumedWithoutArtifactsBackfillsUpstreamContext(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	store := openWorkflowStore(t)
+	arts := openArtifactStore(t)
+	f.disp.workflows = store
+	f.disp.artifacts = arts
+	ctx := context.Background()
+
+	def := workflow.Workflow{
+		Name: "resumed",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task: {{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+			{ID: "h", Key: "gate", Kind: workflow.KindHuman, Label: "Gate"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}, {From: "d", To: "h"}},
+	}
+	old, err := workflow.NewRun(def, "run-old", f.projectID, false, "cache", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Nodes["p"].Status = workflow.StatusDone
+	old.Nodes["d"].Status = workflow.StatusDone
+	old.Nodes["d"].ThreadID = "th_old_design"
+	old.Nodes["d"].Turn = 1
+	old.Nodes["d"].Report = "The old design: cache the index."
+	old.Nodes["h"].Status = workflow.StatusWaiting
+	if err := store.SaveRun(old); err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := f.disp.WorkflowDecide(ctx, old.ID, "h", workflow.Decision{Action: workflow.DecideApprove})
+	if err != nil {
+		t.Fatalf("approve an older run: %v", err)
+	}
+	if done.Status != workflow.RunDone {
+		t.Fatalf("the resumed run = %s, want done", done.Status)
+	}
+	for _, id := range []string{"p", "d", "h"} {
+		if done.Nodes[id].Artifact == "" {
+			t.Fatalf("node %s has no artifact after backfill", id)
+		}
+	}
+	prompt, err := arts.Get(old.ID, done.Nodes["p"].Artifact)
+	if err != nil || prompt.Kind != artifact.KindTask || prompt.Body != "Task: cache" {
+		t.Fatalf("backfilled prompt artifact = %+v, %v", prompt, err)
+	}
+	design, err := arts.Get(old.ID, done.Nodes["d"].Artifact)
+	if err != nil || design.Kind != artifact.KindDesign || design.Body != "The old design: cache the index." {
+		t.Fatalf("backfilled design artifact = %+v, %v", design, err)
+	}
+	decision, err := arts.Get(old.ID, done.Nodes["h"].Artifact)
+	if err != nil || decision.Kind != artifact.KindDecision {
+		t.Fatalf("backfilled decision artifact = %+v, %v", decision, err)
+	}
+	if !slices.Contains(decision.Inputs, design.ID) {
+		t.Fatalf("the gate decision's inputs = %v, want the backfilled design %s", decision.Inputs, design.ID)
+	}
+	if rep := arts.Verify(old.ID, anchorsOf(done)); !rep.OK {
+		t.Fatalf("Verify after backfill = %+v", rep)
+	}
+}
+
+// Without an artifact store the runner refuses to start and decisions fail with
+// a clear error instead of dereferencing nil.
+func TestWorkflowWithoutArtifactsDoesNotPanic(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	store := openWorkflowStore(t)
+	def := workflow.Workflow{
+		Name:  "guarded",
+		Nodes: []workflow.Node{{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task"}, {ID: "h", Key: "gate", Kind: workflow.KindHuman, Label: "Gate"}},
+		Edges: []workflow.Edge{{From: "p", To: "h"}},
+	}
+	run, err := workflow.NewRun(def, "run-guard", f.projectID, false, "task", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Nodes["h"].Status = workflow.StatusWaiting
+	if err := store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	f.disp.workflows = store
+	f.disp.artifacts = nil
+
+	stop := f.disp.StartWorkflows(context.Background())
+	stop()
+	if _, err := f.disp.WorkflowDecide(context.Background(), run.ID, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
+		t.Fatalf("WorkflowDecide without artifacts: err = %v", err)
+	}
+	if out := f.disp.wfOutcome(context.Background(), run, &run.Def.Nodes[1], &domain.ThreadState{}); !out.Failed || out.Note != "artifacts are unavailable" {
+		t.Fatalf("wfOutcome without artifacts = %+v", out)
+	}
+	if _, err := f.disp.wfRecordDecision(run, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
+		t.Fatalf("wfRecordDecision without artifacts: err = %v", err)
+	}
+	if err := f.disp.recordDelivery(context.Background(), run.ID, "th-x", "text", nil); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
+		t.Fatalf("recordDelivery without artifacts: err = %v", err)
 	}
 }

@@ -11,7 +11,7 @@ export type ArtifactChanges = {
   branch?: string;
   head?: string;
   base?: string;
-  files: ChangedFile[];
+  files?: ChangedFile[];
   patchSha256: string;
   patchTruncated?: boolean;
 };
@@ -21,8 +21,8 @@ export type Artifact = {
   ledger: string;
   seq: number;
   kind: ArtifactKind;
-  /** The workflow node's key that produced it. */
-  node: string;
+  /** The workflow node's key that produced it; empty for pipeline artifacts. */
+  node?: string;
   title: string;
   revision: number;
   threadId: string;
@@ -94,9 +94,14 @@ export const KIND_LABEL: Record<ArtifactKind, string> = {
   decision: "Decision",
 };
 
-/** sortNewestFirst orders by revision, newest first; within a revision, the latest record first. Returns a new array. */
+/** sortNewestFirst orders one node's artifacts by revision, newest first; within a revision, the latest record first. Returns a new array. */
 export function sortNewestFirst(artifacts: Artifact[]): Artifact[] {
   return [...artifacts].sort((a, b) => b.revision - a.revision || b.seq - a.seq);
+}
+
+/** sortScopeNewestFirst orders a whole-scope list newest first by chain sequence, since revision is per node and thread. */
+export function sortScopeNewestFirst(artifacts: Artifact[]): Artifact[] {
+  return [...artifacts].sort((a, b) => b.seq - a.seq);
 }
 
 /** artifactsForNode is the newest-first artifacts one workflow node produced. */

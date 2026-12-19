@@ -72,7 +72,12 @@ type NodeRun struct {
 	// in the run's ledger.
 	Artifact     string `json:"artifact,omitempty"`
 	ArtifactHash string `json:"artifactHash,omitempty"`
-	Feedback     string `json:"feedback,omitempty"`
+	// StageArtifact and StageArtifactHash keep the artifact the stage itself
+	// produced when a human approval or pick becomes Artifact, so downstream
+	// stages still receive the findings or rationale beside the decision.
+	StageArtifact     string `json:"stageArtifact,omitempty"`
+	StageArtifactHash string `json:"stageArtifactHash,omitempty"`
+	Feedback          string `json:"feedback,omitempty"`
 	// FeedbackFrom is the artifact that sent Feedback back: a review's, or a
 	// human decision's.
 	FeedbackFrom string `json:"feedbackFrom,omitempty"`
@@ -219,6 +224,7 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 		return nil
 	}
 	nr.Artifact, nr.ArtifactHash = out.Artifact, out.ArtifactHash
+	nr.StageArtifact, nr.StageArtifactHash = "", ""
 	if out.Failed {
 		nr.Status = StatusFailed
 		nr.Note = "an agent failed"
@@ -300,6 +306,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		}
 		nr.Note = "approved by a human"
 		nr.Status = StatusDone
+		keepStageArtifact(nr, d.Artifact)
 		nr.Artifact, nr.ArtifactHash = d.Artifact, d.ArtifactHash
 		return run.advance(), nil
 
@@ -331,6 +338,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		nr.Winner = winner
 		nr.Note = "picked by a human"
 		nr.Status = StatusDone
+		keepStageArtifact(nr, d.Artifact)
 		nr.Artifact, nr.ArtifactHash = d.Artifact, d.ArtifactHash
 		return run.advance(), nil
 
@@ -341,6 +349,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		nr.Status = StatusRunning
 		nr.Note = ""
 		nr.Artifact, nr.ArtifactHash = "", ""
+		nr.StageArtifact, nr.StageArtifactHash = "", ""
 		return []Action{{Kind: ActStart, Node: id, Feedback: nr.Feedback}}, nil
 
 	case DecideStop:
@@ -441,13 +450,23 @@ func (r *Run) revise(target, feedback, cause string) []Action {
 		nr.Status = StatusPending
 		nr.Verdict, nr.Winner, nr.Vars, nr.Report, nr.Feedback, nr.Note = "", "", nil, "", "", ""
 		nr.Artifact, nr.ArtifactHash, nr.FeedbackFrom = "", "", ""
+		nr.StageArtifact, nr.StageArtifactHash = "", ""
 	}
 	tn := r.Nodes[target]
 	tn.Status = StatusRunning
 	tn.Verdict, tn.Winner, tn.Vars, tn.Report, tn.Note = "", "", nil, "", ""
 	tn.Artifact, tn.ArtifactHash = "", ""
+	tn.StageArtifact, tn.StageArtifactHash = "", ""
 	tn.Feedback, tn.FeedbackFrom = feedback, cause
 	return []Action{{Kind: ActRevise, Node: target, Feedback: feedback}}
+}
+
+// keepStageArtifact preserves the stage's own artifact when a human decision
+// becomes the node's Artifact, so the stage's output stays deliverable beside it.
+func keepStageArtifact(nr *NodeRun, decision string) {
+	if nr.Artifact != "" && nr.Artifact != decision {
+		nr.StageArtifact, nr.StageArtifactHash = nr.Artifact, nr.ArtifactHash
+	}
 }
 
 // complete reports whether nothing is in flight and every node reachable from

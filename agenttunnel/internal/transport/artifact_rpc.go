@@ -146,11 +146,11 @@ func (d *Dispatcher) auditOf(ledger string) (artifact.Ledger, artifact.Report, e
 			}
 		}
 	}
-	l, err := d.artifacts.List(ledger)
+	l, r, err := d.artifacts.Audit(ledger, anchors)
 	if err != nil {
 		return artifact.Ledger{}, artifact.Report{}, err
 	}
-	return l, d.artifacts.Verify(ledger, anchors), nil
+	return l, r, nil
 }
 
 // artifactExport renders one artifact, or the whole ledger as an audit document,

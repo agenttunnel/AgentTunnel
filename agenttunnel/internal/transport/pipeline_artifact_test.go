@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
 // setStageText keeps text under key in a thread's shared context, as a stage's
@@ -313,5 +315,84 @@ func TestArtifactRPCReadsLedger(t *testing.T) {
 	empty := f.mustCall("artifact.list", map[string]any{"threadId": "th_unknown"}).(artifactListing)
 	if empty.Ledger != "" || len(empty.Artifacts) != 0 || len(empty.Deliveries) != 0 || !empty.Verify.OK {
 		t.Fatalf("list for an unknown thread = %+v", empty)
+	}
+}
+
+// A workflow run's ledger is verified against the hashes its nodes recorded,
+// so editing or truncating the ledger is reported over artifact.list and export.
+func TestArtifactRPCVerifiesRunAnchorsAndReportsTampering(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, path string)
+		want   string
+	}{
+		{"edited record", func(t *testing.T, path string) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(data), `"body":"task text"`, `"body":"TASK TEXT"`, 1)
+			if edited == string(data) {
+				t.Fatal("the mutation did not match the ledger line")
+			}
+			if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "edited"},
+		{"truncated tail", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "is missing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPlainWorkflowFixture(t)
+			dir := t.TempDir()
+			arts, err := artifact.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.disp.artifacts = arts
+			store := openWorkflowStore(t)
+			f.disp.workflows = store
+
+			def := workflow.Workflow{
+				Name: "anchored",
+				Nodes: []workflow.Node{
+					{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task: {{task}}"},
+					{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+				},
+				Edges: []workflow.Edge{{From: "p", To: "d"}},
+			}
+			run, err := workflow.NewRun(def, "run-anchor", f.projectID, false, "cache", nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := arts.Append(run.ID, artifact.Artifact{Kind: artifact.KindTask, Node: "p", Title: "Task", Author: "user", Body: "task text"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.Nodes["p"].Artifact, run.Nodes["p"].ArtifactHash = a.ID, a.Hash
+			if err := store.SaveRun(run); err != nil {
+				t.Fatal(err)
+			}
+
+			listing := f.mustCall("artifact.list", map[string]any{"runId": run.ID}).(artifactListing)
+			if !listing.Verify.OK || listing.Ledger != run.ID || len(listing.Artifacts) != 1 {
+				t.Fatalf("anchored listing before tampering = %+v", listing)
+			}
+
+			tc.mutate(t, filepath.Join(dir, run.ID+".jsonl"))
+			listing = f.mustCall("artifact.list", map[string]any{"runId": run.ID}).(artifactListing)
+			if listing.Verify.OK || !strings.Contains(listing.Verify.Problem, tc.want) {
+				t.Fatalf("listing verify after %s = %+v, want a problem containing %q", tc.name, listing.Verify, tc.want)
+			}
+			audit := f.mustCall("artifact.export", map[string]any{"ledger": run.ID, "format": "md"}).(map[string]any)
+			content, _ := audit["content"].(string)
+			if !strings.Contains(content, "Verification failed") || !strings.Contains(content, tc.want) {
+				t.Fatalf("audit export after %s does not report the failure:\n%s", tc.name, content)
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ const wfClipBytes = 16 << 10
 // node writes to. It also returns the artifacts the text carries, which the
 // delivery records.
 func (d *Dispatcher) workflowTurn(ctx context.Context, r *workflow.Run, n *workflow.Node, feedback string) (string, []artifact.Artifact, error) {
+	if d.artifacts == nil {
+		return "", nil, errors.New("artifacts are unavailable")
+	}
 	var b strings.Builder
 	var carried []artifact.Artifact
 	b.WriteString(wfPrompt(r))
@@ -202,55 +206,86 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 	for _, up := range wfInputs(r, id) {
 		n := r.NodeDef(up)
 		nr := r.Nodes[up]
-		a, err := d.artifacts.Get(r.ID, nr.Artifact)
-		if err != nil {
-			return "", nil, fmt.Errorf("the output of %s: %w", wfLabel(n), err)
-		}
-		arts = append(arts, a)
-		switch {
-		case n.Kind == workflow.KindCompare:
-			fmt.Fprintf(&b, "\n\n## Decision from %s\nWinner: %s\n", wfLabel(n), nr.Winner)
-			if winner := r.NodeByKey(nr.Winner); winner != nil {
-				if tid := d.wfThreadOf(r, winner.ID); tid != "" {
-					b.WriteString(d.wfThreadNote(ctx, tid))
-				}
-			}
-		case a.Kind == artifact.KindDecision:
-			fmt.Fprintf(&b, "\n\n## Decision from %s\n", wfLabel(n))
-		default:
-			fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)
-			if a.ThreadID != "" {
-				b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
-			}
-		}
-		fmt.Fprintf(&b, "Artifact %s · %s · revision %d · sha256 %s\n", a.ID, a.Kind, a.Revision, a.Hash)
-		if c := a.Changes; c != nil {
-			fmt.Fprintf(&b, "Branch %s, base %s, head %s\n", c.Branch, c.Base, c.Head)
-			if len(c.Files) == 0 {
-				b.WriteString("Changed files: none\n")
-			} else {
-				var files strings.Builder
-				for _, f := range c.Files {
-					fmt.Fprintf(&files, "- %s (+%d -%d)\n", f.Path, f.Added, f.Removed)
-				}
-				b.WriteString("Changed files:\n")
-				b.WriteString(clipText(files.String(), wfClipBytes))
-			}
-		}
-		b.WriteString("\n")
-		b.WriteString(clipText(a.Body, wfClipBytes))
-		b.WriteString("\n")
-		if len(a.Body) > wfClipBytes && recv != "" {
-			full, err := d.writeArtifactCopies(ctx, a, recv)
+		for _, aid := range wfNodeArtifacts(nr) {
+			a, err := d.artifacts.Get(r.ID, aid)
 			if err != nil {
-				d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": recv, "error": err.Error()})
-				fmt.Fprintf(&b, "(the full text could not be written: %v)\n", err)
-			} else {
-				fmt.Fprintf(&b, "Full text: %s\n", full)
+				return "", nil, fmt.Errorf("the output of %s: %w", wfLabel(n), err)
+			}
+			arts = append(arts, a)
+			if n.Kind == workflow.KindPrompt {
+				// The prompt is already at the top of the turn; its artifact is
+				// still carried and delivered, just not repeated.
+				continue
+			}
+			switch {
+			case a.Kind == artifact.KindDecision:
+				fmt.Fprintf(&b, "\n\n## Decision from %s\n", wfLabel(n))
+				if n.Kind == workflow.KindCompare && nr.Winner != "" {
+					fmt.Fprintf(&b, "Winner: %s\n", nr.Winner)
+					if winner := r.NodeByKey(nr.Winner); winner != nil {
+						if tid := d.wfThreadOf(r, winner.ID); tid != "" {
+							b.WriteString(d.wfThreadNote(ctx, tid))
+						}
+					}
+				}
+			case n.Kind == workflow.KindCompare:
+				fmt.Fprintf(&b, "\n\n## Decision from %s\nWinner: %s\n", wfLabel(n), nr.Winner)
+				if winner := r.NodeByKey(nr.Winner); winner != nil {
+					if tid := d.wfThreadOf(r, winner.ID); tid != "" {
+						b.WriteString(d.wfThreadNote(ctx, tid))
+					}
+				}
+			default:
+				fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)
+				if a.ThreadID != "" {
+					b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
+				}
+			}
+			fmt.Fprintf(&b, "Artifact %s · %s · revision %d · sha256 %s\n", a.ID, a.Kind, a.Revision, a.Hash)
+			if c := a.Changes; c != nil {
+				fmt.Fprintf(&b, "Branch %s, base %s, head %s\n", c.Branch, c.Base, c.Head)
+				if len(c.Files) == 0 {
+					b.WriteString("Changed files: none\n")
+				} else {
+					var files strings.Builder
+					for _, f := range c.Files {
+						fmt.Fprintf(&files, "- %s (+%d -%d)\n", f.Path, f.Added, f.Removed)
+					}
+					b.WriteString("Changed files:\n")
+					b.WriteString(clipText(files.String(), wfClipBytes))
+				}
+			}
+			b.WriteString("\n")
+			b.WriteString(clipText(a.Body, wfClipBytes))
+			b.WriteString("\n")
+			if len(a.Body) > wfClipBytes && recv != "" {
+				full, err := d.writeArtifactCopies(ctx, a, recv)
+				if err != nil {
+					d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": recv, "error": err.Error()})
+					fmt.Fprintf(&b, "(the full text could not be written: %v)\n", err)
+				} else {
+					fmt.Fprintf(&b, "Full text: %s\n", full)
+				}
 			}
 		}
 	}
 	return b.String(), arts, nil
+}
+
+// wfNodeArtifacts lists the artifact ids a node hands on: the stage's own
+// artifact kept beside a human decision first, then the node's current artifact.
+func wfNodeArtifacts(nr *workflow.NodeRun) []string {
+	if nr == nil {
+		return nil
+	}
+	var out []string
+	if nr.StageArtifact != "" && nr.StageArtifact != nr.Artifact {
+		out = append(out, nr.StageArtifact)
+	}
+	if nr.Artifact != "" {
+		out = append(out, nr.Artifact)
+	}
+	return out
 }
 
 // wfInputs lists the nodes whose artifacts reach id, in the order id reads them.
@@ -280,7 +315,7 @@ func wfDeliverables(r *workflow.Run, id string) []string {
 	var out []string
 	switch n.Kind {
 	case workflow.KindCompare:
-		if nr.Artifact == "" {
+		if len(wfNodeArtifacts(nr)) == 0 {
 			if w := r.NodeByKey(nr.Winner); w != nil && w.ID != id {
 				return wfDeliverables(r, w.ID)
 			}
@@ -289,7 +324,7 @@ func wfDeliverables(r *workflow.Run, id string) []string {
 	case workflow.KindHuman, workflow.KindReview:
 		out = wfInputs(r, id)
 	}
-	if nr.Artifact != "" {
+	if len(wfNodeArtifacts(nr)) > 0 {
 		out = append(out, id)
 	}
 	return out
@@ -300,10 +335,14 @@ func wfDeliverables(r *workflow.Run, id string) []string {
 func wfLookingAt(r *workflow.Run, id string) []string {
 	var ids []string
 	for _, n := range wfInputs(r, id) {
-		ids = wfAppendID(ids, r.Nodes[n].Artifact)
+		for _, aid := range wfNodeArtifacts(r.Nodes[n]) {
+			ids = wfAppendID(ids, aid)
+		}
 	}
 	if nr := r.Nodes[id]; nr != nil {
-		ids = wfAppendID(ids, nr.Artifact)
+		for _, aid := range wfNodeArtifacts(nr) {
+			ids = wfAppendID(ids, aid)
+		}
 	}
 	return ids
 }

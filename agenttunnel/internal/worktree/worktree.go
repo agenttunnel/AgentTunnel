@@ -14,8 +14,11 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,25 +170,61 @@ func CreateFork(ctx context.Context, repo, text, threadID string, src contracts.
 }
 
 // workingDiff is everything in dir that head does not hold, untracked files
-// included, as a binary patch. It stages into a throwaway index, never dir's.
+// included, as a binary patch. It stages into a throwaway index and object
+// store, never dir's.
 func workingDiff(ctx context.Context, dir, head string) ([]byte, error) {
-	tree, err := snapshotTree(ctx, dir, head)
+	snap, err := snapshotTree(ctx, dir, head)
 	if err != nil {
 		return nil, err
 	}
-	return gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, tree)
+	defer snap.close()
+	return gitRun(ctx, dir, snap.env, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, snap.tree)
 }
 
+// treeSnapshot is a temporary tree of dir's current contents. Its new blobs and
+// trees live in a throwaway object store; the repository's objects are read
+// through alternates, so the shared object database gains nothing.
+type treeSnapshot struct {
+	tree string
+	tmp  string
+	env  []string
+}
+
+func (s *treeSnapshot) close() { _ = os.RemoveAll(s.tmp) }
+
 // snapshotTree writes the tree dir holds now (head plus every change, untracked
-// files included) and returns its id. Paths in exclude, given as pathspecs, are
-// left out. It stages into a throwaway index, never dir's.
-func snapshotTree(ctx context.Context, dir, head string, exclude ...string) (string, error) {
+// files included) and returns it. Paths in exclude, given as pathspecs, are left
+// out. It stages into a throwaway index and object store, never dir's index or
+// the repository's object database.
+func snapshotTree(ctx context.Context, dir, head string, exclude ...string) (*treeSnapshot, error) {
+	out, err := git(ctx, dir, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	objects := strings.TrimSpace(out)
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(dir, objects)
+	}
+	if objects, err = filepath.Abs(objects); err != nil {
+		return nil, err
+	}
 	tmp, err := os.MkdirTemp("", "agenttunnel-snapshot-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer os.RemoveAll(tmp)
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	fail := func(err error) (*treeSnapshot, error) {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	objectDir := filepath.Join(tmp, "objects")
+	if err := os.MkdirAll(objectDir, 0o755); err != nil {
+		return fail(err)
+	}
+	env := []string{
+		"GIT_INDEX_FILE=" + filepath.Join(tmp, "index"),
+		"GIT_OBJECT_DIRECTORY=" + objectDir,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects,
+	}
 	add := []string{"add", "-A"}
 	if len(exclude) > 0 {
 		add = append(add, "--", ".")
@@ -195,25 +234,28 @@ func snapshotTree(ctx context.Context, dir, head string, exclude ...string) (str
 	}
 	for _, args := range [][]string{{"read-tree", head}, add} {
 		if _, err := gitRun(ctx, dir, env, nil, args...); err != nil {
-			return "", err
+			return fail(err)
 		}
 	}
 	tree, err := gitRun(ctx, dir, env, nil, "write-tree")
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
-	return strings.TrimSpace(string(tree)), nil
+	return &treeSnapshot{tree: strings.TrimSpace(string(tree)), tmp: tmp, env: env}, nil
 }
 
 // Snapshot is the work a checkout holds beyond its base: the branch and commit
 // it is on, the commit it forked from, and the files and patch between the two,
-// committed or not.
+// committed or not. Patch is capped to bound memory; PatchSHA256 still covers
+// every byte git produced and PatchTruncated marks the cut.
 type Snapshot struct {
-	Branch string
-	Head   string
-	Base   string
-	Files  []FileStat
-	Patch  []byte
+	Branch         string
+	Head           string
+	Base           string
+	Files          []FileStat
+	Patch          []byte
+	PatchSHA256    string
+	PatchTruncated bool
 }
 
 // FileStat is one changed file and its line counts. A binary file counts zero.
@@ -226,6 +268,10 @@ type FileStat struct {
 // deliverablesFolder holds a thread's readable copies of its artifacts. It is
 // the work's byproduct, not the work, so a snapshot leaves it out.
 const deliverablesFolder = ".deliverables"
+
+// maxPatchBytes caps the patch kept in a Snapshot, matching the artifact
+// ledger's cap. The full diff is still streamed into PatchSHA256.
+const maxPatchBytes = 256 << 10
 
 // Capture reads what dir holds beyond its base. The base is the commit the
 // branch forked from: the one recorded for it by gh, else the default branch's.
@@ -255,15 +301,78 @@ func Capture(ctx context.Context, dir string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	stat, err := git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", base, tree)
+	defer tree.close()
+	stat, err := gitRun(ctx, dir, tree.env, nil, "diff", "--numstat", "-z", "--no-renames", base, tree.tree)
 	if err != nil {
 		return nil, err
 	}
-	patch, err := gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", base, tree)
+	patch, sum, truncated, err := gitDiffCapped(ctx, dir, tree.env, base, tree.tree, maxPatchBytes)
 	if err != nil {
 		return nil, err
 	}
-	return &Snapshot{Branch: branch, Head: head, Base: base, Files: parseNumstat(stat), Patch: patch}, nil
+	return &Snapshot{
+		Branch: branch, Head: head, Base: base, Files: parseNumstat(string(stat)),
+		Patch: patch, PatchSHA256: sum, PatchTruncated: truncated,
+	}, nil
+}
+
+// gitDiffCapped streams git's binary diff into a bounded buffer and hashes the
+// whole stream, so a large patch never has to fit in memory.
+func gitDiffCapped(ctx context.Context, dir string, env []string, base, tree string, limit int) ([]byte, string, bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--binary", "--no-color", "--no-ext-diff", base, tree)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", false, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, "", false, err
+	}
+	h := sha256.New()
+	var buf bytes.Buffer
+	truncated := false
+	chunk := make([]byte, 32<<10)
+	for {
+		n, rerr := stdout.Read(chunk)
+		if n > 0 {
+			h.Write(chunk[:n])
+			if !truncated {
+				room := limit - buf.Len()
+				if n <= room {
+					buf.Write(chunk[:n])
+				} else {
+					if room > 0 {
+						buf.Write(chunk[:room])
+					}
+					truncated = true
+				}
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, "", false, rerr
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return nil, "", false, err
+		}
+		return nil, "", false, fmt.Errorf("git diff: %s", msg)
+	}
+	sum := ""
+	if buf.Len() > 0 || truncated {
+		sum = hex.EncodeToString(h.Sum(nil))
+	}
+	return buf.Bytes(), sum, truncated, nil
 }
 
 // snapshotBase is the commit HEAD forked from. The branch's recorded gh-merge-base
