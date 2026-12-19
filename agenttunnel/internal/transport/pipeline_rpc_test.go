@@ -3,6 +3,7 @@ package transport
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +37,49 @@ func (f *wtFixture) withTurnsRunning(script string) {
 		Cfg: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp.runner, f.disp.orch, f.disp.steering = runner, orchestrator.New(runner), steering.New()
+	// A turn keeps writing after the assertion that watched its first message
+	// returns, while the harness TempDirs' cleanups run before eng.Close,
+	// which newWorktreeFixture registers first. A writer under a RemoveAll
+	// is CI's "directory not empty" flake, so the fixture drains last.
+	f.t.Cleanup(f.drainTurns)
+}
+
+// drainTurns waits for every dispatched turn to settle, so cleanup removes no
+// directory a writer still uses. Terminal agent status is the turn's durable
+// end — finishTurn writes the message, card and deliverable before anchors
+// turn terminal — and a settling turn can itself open a thread (Autopilot's
+// review), so passes repeat until they only see threads they have drained.
+func (f *wtFixture) drainTurns() {
+	var seen []contracts.ThreadID
+	for {
+		ids, err := f.eng.Threads(f.ctx)
+		if err != nil {
+			f.t.Fatalf("drain: %v", err)
+		}
+		var fresh []contracts.ThreadID
+		for _, id := range ids {
+			if !slices.Contains(seen, id) {
+				fresh = append(fresh, id)
+			}
+		}
+		if len(fresh) == 0 {
+			return
+		}
+		seen = append(seen, fresh...)
+		for _, id := range fresh {
+			waitThreadState(f.t, f.eng, id, settled)
+		}
+	}
+}
+
+// settled reports whether a thread holds no agent still pending or running.
+func settled(st *domain.ThreadState) bool {
+	for _, a := range st.Agents {
+		if !a.Status.Terminal() {
+			return false
+		}
+	}
+	return true
 }
 
 // received waits until thread id holds a message containing text.
