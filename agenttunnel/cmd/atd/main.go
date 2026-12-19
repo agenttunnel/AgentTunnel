@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -72,7 +73,7 @@ func run() int {
 	host := flag.String("host", "127.0.0.1", "interface to bind")
 	port := flag.Int("port", 7331, "port to bind")
 	homeDir := flag.String("home-dir", defaultStateDir(), "state directory")
-	token := flag.String("token", "", "auth token (generated when empty)")
+	token := flag.String("token", "", "auth token (generated and persisted to <state>/daemon.token when empty)")
 	workdir := flag.String("workdir", ".", "working directory handed to agents")
 	maxPasses := flag.Int("max-passes", 3, "orchestrator passes per turn")
 	concurrency := flag.Int("concurrency", 4, "max concurrent subagents")
@@ -95,7 +96,7 @@ func run() int {
 
 	tok := *token
 	if tok == "" {
-		tok = mustToken()
+		tok = stableToken(*homeDir)
 	}
 
 	// Serialize "no daemon here yet, so I may bind" across processes sharing
@@ -196,9 +197,13 @@ func run() int {
 	if isLoopbackListener(ln) {
 		log.Printf("pairing URL: http://%s/?token=%s", ln.Addr(), tok)
 	} else {
-		// The token stays out of logs off loopback. Set --token and send it as
-		// an Authorization: Bearer header.
-		log.Printf("atd is bound off loopback; pairing URL omitted so the token stays out of logs (set --token and send Authorization: Bearer)")
+		// The token stays out of logs off loopback. The remote setup's clients
+		// read it from the daemon.token file (0600, same user).
+		if *token != "" {
+			log.Printf("atd is bound off loopback; pairing URL omitted so the token stays out of logs")
+		} else {
+			log.Printf("atd is bound off loopback; pairing URL omitted so the token stays out of logs (the token is in %s)", filepath.Join(*homeDir, tokenFileName))
+		}
 	}
 
 	serveErr := make(chan error, 1)
@@ -266,10 +271,64 @@ func isLoopbackListener(ln net.Listener) bool {
 	return ok && addr.IP.IsLoopback()
 }
 
-func mustToken() string {
+// tokenFileName is the token file inside the daemon's state directory. It
+// follows daemon.json/daemon.lock naming.
+const tokenFileName = "daemon.token"
+
+// stableToken is the token of a daemon started without --token: the one
+// persisted in <stateDir>/daemon.token when it exists, else a fresh one
+// written there. Reusing it lets a restart serve the clients that already
+// hold the token (a CLI remote profile, a pairing on another machine), so a
+// headless box reboots without re-pairing. --token stays per-run and never
+// touches the file; deleting the file rotates the token.
+func stableToken(stateDir string) string {
+	path := filepath.Join(stateDir, tokenFileName)
+	if data, err := os.ReadFile(path); err == nil {
+		if tok := strings.TrimSpace(string(data)); tok != "" {
+			return tok
+		}
+	}
+	tok := newToken()
+	if err := writeTokenFile(path, tok); err != nil {
+		// A daemon that cannot persist its token still boots; it just gets a
+		// fresh one each start, the pre-file behavior.
+		log.Printf("atd: keep a stable token: %v", err)
+	}
+	return tok
+}
+
+// newToken returns a fresh 128-bit token, hex-encoded.
+func newToken() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		log.Fatalf("atd: generate token: %v", err)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// writeTokenFile persists the token atomically and 0600, mirroring
+// discovery.Write: the bearer never sits in a group-readable file or a
+// partially-written one.
+func writeTokenFile(path, tok string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".token-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.WriteString(tok); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
