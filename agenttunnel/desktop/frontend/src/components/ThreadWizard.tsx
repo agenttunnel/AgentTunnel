@@ -5,6 +5,7 @@ import { MAX_REVIEW_REQUESTS, parseReviewLinks, reviewRun } from "../lib/reviewB
 import { useStoreField } from "../lib/store";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
+  DesignersStepper,
   firstHarness,
   ModeCards,
   PlanPickers,
@@ -171,7 +172,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
       id: "design",
       title: "Design",
       sub: defaultHarness
-        ? "A designer draws the system as diagrams you can edit on a canvas. Nothing is changed."
+        ? "Designers draw the system as diagrams you can edit on a canvas. Nothing is changed."
         : "Needs a provider CLI — none detected yet.",
       disabled: !defaultHarness,
     },
@@ -397,7 +398,18 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
             </div>
           </>
         )}
-        {settings && designOn && runtimePickers("Designer", thread?.designRuntime, setup.setDesign)}
+        {settings && designOn && (
+          <>
+            {runtimePickers("Designer", thread?.designRuntime, (rt) =>
+              setup.setDesign(rt, thread?.designers),
+            )}
+            <DesignersStepper
+              count={thread?.designers ?? 1}
+              disabled={!thread}
+              onCount={(n) => thread?.designRuntime && void setup.setDesign(thread.designRuntime, n)}
+            />
+          </>
+        )}
         {settings && planOn && (
           <PlanPickers
             thread={thread}

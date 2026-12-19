@@ -320,6 +320,71 @@ func (r *Runner) subthreadChoice(threadID contracts.ThreadID, state *domain.Thre
 	return offered, offered && decided
 }
 
+// electDesigners seats the panel for a collaborative design turn: Autopilot
+// picks count distinct models to propose and debate designs, and the picks
+// apply only in on mode. It returns nil — the thread's own designer draws
+// alone, exactly as a singular design turn — whenever Autopilot is off, in
+// shadow, errored, or has fewer than two models to seat. Every enabled case
+// leaves a note in the transcript saying what happened.
+func (r *Runner) electDesigners(ctx context.Context, threadID contracts.ThreadID, task string, count int) []contracts.LeadRuntime {
+	cfg, ok := r.autopilotConfig(ctx, threadID)
+	if !ok {
+		return nil
+	}
+	cfg = r.withThreadModels(ctx, threadID, cfg)
+	decision := contracts.AutopilotDecision{Kind: contracts.DecisionDesign}
+	seated := func(seats []autopilot.Candidate, confidence float64) []contracts.LeadRuntime {
+		labels := make([]string, len(seats))
+		out := make([]contracts.LeadRuntime, len(seats))
+		for i, c := range seats {
+			rt := contracts.LeadRuntime{Harness: c.Harness, Model: c.Model}
+			labels[i] = autopilot.Label(rt.Harness, rt.Model)
+			out[i] = rt
+			decision.Models = append(decision.Models, contracts.AutopilotModel{Harness: rt.Harness, Model: rt.Model})
+		}
+		decision.Confidence = confidence
+		if len(seats) < 2 {
+			// A panel needs at least two voices. One usable model is not an
+			// election: the thread's own designer draws alone, and the note
+			// says so rather than pretending a panel was seated.
+			what := "no usable designer"
+			if len(seats) == 1 {
+				what = "only 1 usable designer (" + labels[0] + ")"
+			}
+			if cfg.Mode == contracts.AutopilotShadow {
+				r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot (shadow) could seat %s for a panel of %d. Nothing changed; the thread's own designer draws alone.", what, count))
+			} else {
+				r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot could seat %s for a panel of %d, so the thread's own designer draws alone.", what, count))
+			}
+			return nil
+		}
+		pick := fmt.Sprintf("%d designers: %s (%s)", len(seats), strings.Join(labels, ", "), sure(confidence))
+		if len(seats) < count {
+			pick += fmt.Sprintf(", fewer than the %d asked for", count)
+		}
+		if cfg.Mode == contracts.AutopilotShadow {
+			r.autopilotNote(ctx, threadID, decision, "Autopilot (shadow) would elect "+pick+". Nothing changed.")
+			return nil
+		}
+		decision.Applied = true
+		r.autopilotNote(ctx, threadID, decision, "Autopilot elected "+pick+".")
+		return out
+	}
+	candidates := r.candidates(ctx, cfg, false)
+	if len(candidates) == 0 {
+		r.autopilotNote(ctx, threadID, decision, "Autopilot made no pick: every model it may use is off or out of quota. The thread's designer draws alone.")
+		return nil
+	}
+	seats, confidence, err := autopilot.ElectDesigners(ctx, askFor(cfg), cfg.Rules, task, candidates, count)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.autopilotNote(ctx, threadID, decision, fmt.Sprintf("Autopilot could not elect designers, so the thread's designer applies: %v", err))
+		}
+		return nil
+	}
+	return seated(seats, confidence)
+}
+
 // routeTasks picks the model of each task a lead dispatched, in place, before
 // the tasks are recorded. A task the user placed on a runtime, or one resuming
 // a session, keeps it.

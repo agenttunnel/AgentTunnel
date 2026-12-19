@@ -74,6 +74,8 @@ const (
 	DecisionCompact = "compact"
 	// DecisionReview says whether what a turn changed gets a review thread.
 	DecisionReview = "review"
+	// DecisionDesign elects the designers of a collaborative design turn.
+	DecisionDesign = "design"
 )
 
 // Autopilot compact actions: what a compact decision did with the session.
@@ -115,4 +117,7 @@ type AutopilotDecision struct {
 	// Workflow names the saved workflow Autopilot picked for the request.
 	Workflow string  `json:"workflow,omitempty"`
 	AgentID  AgentID `json:"agentId,omitempty"`
+	// Models is the elected panel of a design decision; Harness and Model
+	// name a single pick and cannot carry one.
+	Models []AutopilotModel `json:"models,omitempty"`
 }

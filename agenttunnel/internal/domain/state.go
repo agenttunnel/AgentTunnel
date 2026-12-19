@@ -160,6 +160,9 @@ type ThreadState struct {
 	// with mermaid and never changes the repository. Nil means not a design
 	// thread. Read through Designing.
 	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
+	// Designers is how many designers a design turn wants; zero means one.
+	// Read it through DesignerCount.
+	Designers int `json:"designers,omitempty"`
 	// Interview marks a solo thread as a PR interview: the agent speaks as the
 	// pull request the thread's branch makes against the default branch. Only a
 	// solo thread can hold it; clearing solo mode clears it.
@@ -356,6 +359,15 @@ func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
 // Designing reports whether the thread is a design thread: its turns draw
 // mermaid diagrams and change nothing.
 func (s *ThreadState) Designing() bool { return s.DesignRuntime != nil }
+
+// DesignerCount is how many designers a design turn wants. A thread with no
+// count set — every design thread before collaborative design — has one.
+func (s *ThreadState) DesignerCount() int {
+	if s.Designers < 1 {
+		return 1
+	}
+	return s.Designers
+}
 
 // sharesWorktree reports whether the thread's checkout belongs to another
 // thread: the build a pipeline review reads, or the parent of a subthread

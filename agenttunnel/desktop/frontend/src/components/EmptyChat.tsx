@@ -63,7 +63,7 @@ export const EmptyChat = memo(function EmptyChat({
           : mode === "plan"
             ? "Describe the goal. Planners read the repo and draft a plan; reply to revise it. Nothing is changed."
             : mode === "design"
-              ? "Describe the system. A designer draws it as diagrams you can edit; nothing is changed."
+              ? "Describe the system. Designers draw it as diagrams you can edit; nothing is changed."
               : "Describe the task. The orchestrator plans it and dispatches your team."}
       </div>
       <div className="empty-setup">

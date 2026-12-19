@@ -377,6 +377,62 @@ func Compact(ctx context.Context, ask Ask, rules string, s CompactState) (Compac
 	return CompactDecision{Digest: a.Choice == contracts.CompactDigest, Confidence: a.Confidence}, nil
 }
 
+// ElectDesigners asks which n models should design task as a panel. The
+// decision model answers one question per seat (designer_1..designer_n), but
+// its answers are not trusted: collisions and missing answers are filled in
+// candidate order, so the seats are always distinct and there are always
+// min(n, len(candidates)) of them. With fewer than two candidates, or fewer
+// than two seats asked for, there is nothing to choose between, so nobody is
+// asked. Confidence is the average over every seat asked for, counting a
+// duplicate answer as the confidence it was given.
+func ElectDesigners(ctx context.Context, ask Ask, rules, task string, candidates []Candidate, n int) ([]Candidate, float64, error) {
+	if n > len(candidates) {
+		n = len(candidates)
+	}
+	if len(candidates) <= 1 || n <= 1 {
+		return slices.Clone(candidates[:max(n, 0)]), 1, nil
+	}
+	criteria := criteria(candidates)
+	questions := make(map[string]Question, n)
+	for i := 0; i < n; i++ {
+		questions[fmt.Sprintf("designer_%d", i+1)] = Question{
+			Type:         "choice",
+			Instructions: withRules(fmt.Sprintf("Which model should be designer %d of %d on this design panel? Give the panel a spread of strengths and viewpoints.", i+1, n), rules),
+			Criteria:     criteria,
+		}
+	}
+	answers, err := ask(ctx, "Task:\n"+contextstore.ClipMiddle(strings.TrimSpace(task), taskClip), questions)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seats []Candidate
+	seen := map[string]bool{}
+	confidence := 0.0
+	for i := 0; i < n; i++ {
+		confidence += answers[fmt.Sprintf("designer_%d", i+1)].Confidence
+	}
+	for i := 0; i < n; i++ {
+		a, ok := answers[fmt.Sprintf("designer_%d", i+1)]
+		if !ok {
+			continue
+		}
+		choice := find(candidates, a.Choice)
+		if seen[choice.label()] {
+			continue
+		}
+		seen[choice.label()] = true
+		seats = append(seats, choice)
+	}
+	for _, c := range candidates {
+		if len(seats) == n || seen[c.label()] {
+			continue
+		}
+		seen[c.label()] = true
+		seats = append(seats, c)
+	}
+	return seats, confidence / float64(n), nil
+}
+
 // rateLimit matches how harnesses say a subscription or key is spent. It must
 // not match the daemon's own "check its auth or quota" for a silent exit.
 var rateLimit = regexp.MustCompile(`(?i)rate.?limit|usage limit|session limit|weekly limit|hit your .{0,20}limit|limit reached|too many requests|\b429\b|quota (?:exceeded|exhausted)|exceeded .{0,30}quota|out of (?:quota|credits)|insufficient (?:quota|credits|balance|funds)|credit balance`)

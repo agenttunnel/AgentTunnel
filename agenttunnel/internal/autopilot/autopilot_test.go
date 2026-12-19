@@ -229,6 +229,71 @@ func TestCompactCarriesTheConversationNumbers(t *testing.T) {
 	}
 }
 
+// ElectDesigners asks one question per seat, dedupes collisions, and fills
+// the seats the model left empty or doubled in candidate order — the panel
+// is always distinct and always full.
+func TestElectDesignersDedupesAndFills(t *testing.T) {
+	cs := []Candidate{
+		model(contracts.HarnessClaude, "opus"),
+		model(contracts.HarnessClaude, "sonnet"),
+		model(contracts.HarnessCodex, "gpt"),
+	}
+	ask := answering(map[string]string{
+		"designer_1": "codex/gpt",
+		"designer_2": "codex/gpt", // collision
+		"designer_3": "claude/opus",
+	}, nil)
+	seats, conf, err := ElectDesigners(context.Background(), ask, "", "design a queue", cs, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"codex/gpt", "claude/opus", "claude/sonnet"}
+	if got := labels(seats); !slices.Equal(got, want) {
+		t.Fatalf("seats = %v, want %v", got, want)
+	}
+	if conf < 0.79 || conf > 0.81 {
+		t.Fatalf("confidence = %v, want ~0.8 (the average of the answers)", conf)
+	}
+}
+
+// Asking for more seats than there are candidates still asks — once per
+// seat there is — and seats everyone; a single candidate, or a single seat
+// asked for, never costs a question.
+func TestElectDesignersNoAskCases(t *testing.T) {
+	cs := []Candidate{model(contracts.HarnessClaude, "opus"), model(contracts.HarnessCodex, "gpt")}
+	boom := func(context.Context, string, map[string]Question) (map[string]Answer, error) {
+		return nil, errors.New("must not be asked")
+	}
+	var asked map[string]Question
+	seats, _, err := ElectDesigners(context.Background(), answering(map[string]string{
+		"designer_1": "codex/gpt",
+		"designer_2": "codex/gpt",
+	}, &asked), "", "design a queue", cs, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 2 {
+		t.Fatalf("asked %d questions, want one per seat there is (2)", len(asked))
+	}
+	if got := labels(seats); !slices.Equal(got, []string{"codex/gpt", "claude/opus"}) {
+		t.Fatalf("seats = %v, want everyone, first pick kept", got)
+	}
+	seats, _, err = ElectDesigners(context.Background(), boom, "", "design a queue", cs[:1], 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(seats); !slices.Equal(got, []string{"claude/opus"}) {
+		t.Fatalf("seats = %v, want the only candidate", got)
+	}
+	seats, _, err = ElectDesigners(context.Background(), boom, "", "design a queue", cs, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(seats); !slices.Equal(got, []string{"claude/opus"}) {
+		t.Fatalf("seats = %v, want the first candidate", got)
+	}
+}
+
 func TestRecoverNeverRetriesARateLimitedModel(t *testing.T) {
 	cs := []Candidate{
 		model(contracts.HarnessClaude, "opus"), model(contracts.HarnessClaude, "haiku"), model(contracts.HarnessCodex, "gpt"),

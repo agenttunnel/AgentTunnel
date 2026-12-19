@@ -83,6 +83,8 @@ export type ThreadState = {
   planRuntimes?: LeadRuntimeView[];
   /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
   designRuntime?: LeadRuntimeView;
+  /** How many designers AutoPilot elects per turn; 0 or absent is one. Absent means not a design thread. */
+  designers?: number;
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
@@ -192,6 +194,8 @@ export type ThreadSummary = {
   planRuntimes?: LeadRuntimeView[];
   /** Design mode runtime; absent means not a design thread. */
   designRuntime?: LeadRuntimeView;
+  /** How many designers AutoPilot elects per turn; 0 or absent is one. Absent means not a design thread. */
+  designers?: number;
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */

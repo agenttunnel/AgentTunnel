@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { MAX_PLANNERS, RuntimeRow, type RuntimePickerProps } from "./ThreadSetup";
+import { DesignersStepper, MAX_PLANNERS, RuntimeRow, type RuntimePickerProps } from "./ThreadSetup";
 import {
   LAUNCH_MODES,
   LEADS_HINT,
@@ -179,12 +179,15 @@ export function LaunchPanel({
           )}
 
           {config.mode === "design" && (
-            <RuntimeRow
-              label="Designer"
-              runtime={config.design}
-              setRuntime={(next) => setRuntime("design", next)}
-              {...pickers}
-            />
+            <>
+              <RuntimeRow
+                label="Designer"
+                runtime={config.design}
+                setRuntime={(next) => setRuntime("design", next)}
+                {...pickers}
+              />
+              <DesignersStepper count={config.designers} onCount={(n) => set({ designers: n })} />
+            </>
           )}
 
           {(config.mode === "review" || (config.mode === "implement" && config.team === "solo")) && (
