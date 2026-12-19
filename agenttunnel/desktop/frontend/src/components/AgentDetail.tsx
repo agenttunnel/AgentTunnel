@@ -139,6 +139,14 @@ export function AgentDetail({
   const blocking = useMemo(() => new Set(blockers(agent, agents).map((a) => a.id)), [agent, agents]);
   const children = useMemo(() => agents.filter((a) => a.parentAgentId === agent.id), [agent.id, agents]);
   const parent = agent.parentAgentId ? agents.find((a) => a.id === agent.parentAgentId) : undefined;
+  const pairAgent = agent.babysit
+    ? agents.find((a) => a.id === agent.babysit || a.name === agent.babysit)
+    : undefined;
+  const pair = agent.babysit
+    ? agent.role === "babysitter"
+      ? `watching ${pairAgent ? agentName(pairAgent, roleNames) : agent.babysit}`
+      : `babysat by ${pairAgent ? agentName(pairAgent, roleNames) : agent.babysit}`
+    : "";
   const lastLine = lines.length > 0 ? lines[lines.length - 1] : null;
   const now = lastLine ? actionText(lastLine) : "";
   const stopped = agentStopped(agent.status);
@@ -214,6 +222,7 @@ export function AgentDetail({
               {roleName} · {agent.harness}
               {agent.model ? ` · ${agent.model}` : ""}
               {parent ? ` · from ${agentName(parent, roleNames)}` : ""}
+              {pair ? ` · ${pair}` : ""}
             </span>
             {agent.harnessSession && onResume && (
               <span className="ad-resume">

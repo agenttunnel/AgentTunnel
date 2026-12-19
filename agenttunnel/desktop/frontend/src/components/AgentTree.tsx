@@ -15,6 +15,8 @@ type RowProps = {
   row: TreeRow<TreeAgentFull>;
   name: string;
   roleName: string;
+  /** "watching X" or "babysat by X" when unpaired agents carry no pairing. */
+  pair?: string;
   usage?: TokenUsage;
   selected: boolean;
   /** The row the keyboard rests on (Tab lands here). */
@@ -56,6 +58,7 @@ const AgentRow = memo(function AgentRow({
   row,
   name,
   roleName,
+  pair,
   usage,
   selected,
   cursor,
@@ -96,6 +99,11 @@ const AgentRow = memo(function AgentRow({
             {a.harness}
             {a.model ? ` · ${a.model}` : ""}
           </span>
+          {pair && (
+            <span className="ag-pair" title={pair}>
+              {pair}
+            </span>
+          )}
           {usage && (
             <span className="ag-usage">
               {fmtTokens(totalTokens(usage))} tok
@@ -149,6 +157,15 @@ export function AgentTree({
   onStop: (id: string) => void;
 }) {
   const rows = useMemo(() => agentTree(agents, questions), [agents, questions]);
+  const pairOf = useCallback(
+    (a: TreeAgentFull): string => {
+      if (!a.babysit) return "";
+      const other = agents.find((x) => x.id === a.babysit || x.name === a.babysit);
+      const label = other ? agentName(other, roleNames) : a.babysit;
+      return a.role === "babysitter" ? `watching ${label}` : `babysat by ${label}`;
+    },
+    [agents, roleNames],
+  );
   const focused = useFocusedAgent(threadId);
   const selected = focused && rows.some((r) => r.agent.id === focused) ? focused : null;
   // Without a selection the keyboard cursor (the row Tab lands on) is the first row.
@@ -219,6 +236,7 @@ export function AgentTree({
           row={r}
           name={agentName(r.agent, roleNames)}
           roleName={roleNames[r.agent.role] || r.agent.role}
+          pair={pairOf(r.agent)}
           usage={usage?.[r.agent.id]?.usage}
           selected={r.agent.id === selected}
           cursor={r.agent.id === current}

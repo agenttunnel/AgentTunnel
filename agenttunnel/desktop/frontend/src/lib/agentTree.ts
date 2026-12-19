@@ -12,6 +12,9 @@ export type TreeAgent = {
   name?: string;
   role: string;
   task?: string;
+  /** Babysitter pairing name: the executor a babysitter watches, or the babysitter
+   * watching this executor. Absent when unpaired. */
+  babysit?: string;
   status: string;
   dependsOn?: string[];
   startedAt?: string;

@@ -217,6 +217,12 @@
   white-space: nowrap;
   min-width: 0;
 }
+.ag-pair {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 .ag-usage {
   margin-left: auto;
   flex: none;

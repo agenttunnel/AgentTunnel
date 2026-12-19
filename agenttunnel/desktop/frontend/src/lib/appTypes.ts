@@ -23,6 +23,9 @@ export type Agent = {
   /** The harness's own id for the latest run; set once the harness reports it. */
   harnessSession?: string;
   task: string;
+  /** Babysitter pairing: on a babysitter this names the executor it watches; on that
+   * executor it names the babysitter. Absent when unpaired. */
+  babysit?: string;
   dependsOn?: string[];
   status: string;
   reason?: string;
