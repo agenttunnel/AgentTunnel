@@ -63,6 +63,9 @@ export type NodeRun = {
   report?: string;
   feedback?: string;
   note?: string;
+  /** The artifact this node produced, and its hash in the run's ledger. */
+  artifact?: string;
+  artifactHash?: string;
 };
 
 export type RunStatus = "active" | "done" | "stopped";

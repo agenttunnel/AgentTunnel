@@ -1,0 +1,180 @@
+/* Stage artifacts: the verify badge, the list, and the viewer. Theme tokens only; nothing here animates. */
+.pl-artifacts {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.pl-actions button.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.artifacts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.artifact-verify {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.artifact-verify.ok {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.artifact-verify.bad {
+  border-color: var(--err-line);
+  background: var(--err-soft);
+  color: var(--err);
+}
+.artifact-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.artifact-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+}
+.artifact-line,
+.artifact-meta,
+.artifact-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+.artifact-kind {
+  color: var(--dim);
+  font-weight: var(--fw-semibold);
+}
+.artifact-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.artifact-hash {
+  font: var(--fs-mono-xs) var(--mono);
+  color: var(--faint);
+}
+/* Ids are not hashes: show them whole, truncated by width, rather than by prefix. */
+.artifact-id {
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.artifact-failed,
+.artifact-del {
+  color: var(--err);
+}
+.artifact-add {
+  color: var(--ok);
+}
+.artifact-files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.artifact-files ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--fs-mono-xs) var(--mono);
+}
+.artifact-files code {
+  overflow-wrap: anywhere;
+}
+.artifact-error {
+  margin: 0;
+  color: var(--err);
+}
+.artifact-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+.artifact-viewer > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.artifact-viewer > header strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-viewer button.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.artifact-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--sp-2);
+  margin: 0;
+  font: var(--fs-mono-xs) var(--mono);
+}
+.artifact-facts dt {
+  color: var(--faint);
+}
+.artifact-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.artifact-body {
+  min-width: 0;
+  max-height: 60vh;
+  overflow: auto;
+}
+.artifact-patch {
+  overflow: auto;
+}
+.artifact-html iframe {
+  height: 60vh;
+}
