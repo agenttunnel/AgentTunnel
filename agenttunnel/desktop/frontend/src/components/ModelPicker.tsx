@@ -5,10 +5,13 @@ import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { getPref, setPref } from "../lib/prefs";
 import {
   FAVORITES_TAB,
+  initialTab,
   levelLabel,
+  levelsEnabled,
   modelKey,
   modelLabel,
   parseFavorites,
+  pickerRail,
   pickerRows,
   toggleFavorite,
   type ModelRef,
@@ -111,9 +114,8 @@ function PickerPopover({
   inherit,
   close,
 }: ModelPickerProps & { close: () => void }) {
-  const listed = harness && !harnesses.includes(harness) ? [harness, ...harnesses] : harnesses;
   const current: ModelRef | null = harness ? { harness, model } : null;
-  const [tab, setTab] = useState(harness || listed[0] || FAVORITES_TAB);
+  const [tab, setTab] = useState(() => initialTab(harness, pickerRail(harnesses)));
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -123,7 +125,7 @@ function PickerPopover({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const rows = pickerRows({ tab, query, harnesses: listed, models: models ?? {}, favorites, current });
+  const rows = pickerRows({ tab, query, harnesses: pickerRail(harnesses), models: models ?? {}, favorites, current });
   const currentKey = current ? modelKey(current) : "";
   const selectedAt = rows.findIndex((r) => modelKey(r) === currentKey);
   // The selected model is never folded away.
@@ -200,7 +202,11 @@ function PickerPopover({
     }
   };
 
-  const levels = harness ? thinkingLevels(harness, variant) : [];
+  // The reasoning column acts on the current harness, so it is only offered
+  // while that harness is in the rail: picking a level for a since-disabled
+  // harness would re-attach exactly what the rail refuses to offer.
+  const canLevel = levelsEnabled(harness, pickerRail(harnesses));
+  const levels = canLevel ? thinkingLevels(harness, variant) : [];
   const levelRows = levels.length === 0 ? [] : ["", ...levels];
 
   return (
@@ -226,7 +232,7 @@ function PickerPopover({
           >
             ★
           </button>
-          {listed.map((h) => (
+          {pickerRail(harnesses).map((h) => (
             <button
               key={h}
               type="button"
@@ -326,6 +332,7 @@ function PickerPopover({
               key={l}
               type="button"
               className="mp-level"
+              disabled={!canLevel}
               aria-pressed={l === variant}
               onClick={() => {
                 onPick(harness, model, l);
