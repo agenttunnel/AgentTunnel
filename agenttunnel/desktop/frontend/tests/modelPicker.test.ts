@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   FAVORITES_TAB,
+  initialTab,
+  levelsEnabled,
   modelLabel,
   parseFavorites,
+  pickerRail,
   pickerRows,
   toggleFavorite,
   type PickerQuery,
@@ -49,5 +52,30 @@ describe("model picker", () => {
     expect(parseFavorites(JSON.stringify(["opencode:router/m:free", 3, "bad"]))).toEqual([ref]);
     expect(toggleFavorite([ref], ref)).toEqual([]);
     expect(parseFavorites("nope")).toEqual([]);
+  });
+
+  // The rail and the tab the popover opens on are the behaviour change under
+  // review, extracted so they can be pinned without a DOM.
+  test("the rail offers only the harnesses it was given", () => {
+    expect(pickerRail(["opencode", "pi"])).toEqual(["opencode", "pi"]);
+    expect(pickerRail(["opencode", "pi"])).not.toContain("claude");
+  });
+
+  test("the initial tab falls back past a disabled current harness", () => {
+    expect(initialTab("claude", ["opencode", "pi"])).toBe("opencode");
+    expect(initialTab("pi", ["opencode", "pi"])).toBe("pi");
+    expect(initialTab("", ["opencode", "pi"])).toBe("opencode");
+    expect(initialTab("claude", [])).toBe(FAVORITES_TAB);
+  });
+
+  test("reasoning levels are off for a harness outside the rail", () => {
+    expect(levelsEnabled("claude", ["opencode", "pi"])).toBe(false);
+    expect(levelsEnabled("pi", ["opencode", "pi"])).toBe(true);
+    expect(levelsEnabled("", ["opencode", "pi"])).toBe(false);
+  });
+
+  test("a stale tab whose harness left the list shows no rows", () => {
+    expect(ids({ tab: "claude", harnesses: ["opencode", "pi"] })).toEqual([]);
+    expect(ids({ tab: "codex", harnesses: ["opencode", "pi"] })).toEqual([]);
   });
 });

@@ -124,6 +124,15 @@ export function WorkflowInspector({
                     }
                   >
                     <option value="">{planPanel ? "Choose a harness" : "Role default"}</option>
+                    {harness && !harnesses.includes(harness) && (
+                      // Visibility without selection: a saved pin to a since-
+                      // disabled harness stays labelled (and the select keeps
+                      // its value), but it cannot be re-pinned — switch away
+                      // and it is gone, like the picker's rail.
+                      <option key={harness} value={harness} disabled>
+                        {harness} (disabled)
+                      </option>
+                    )}
                     {harnesses.map((h) => (
                       <option key={h} value={h}>
                         {h}
