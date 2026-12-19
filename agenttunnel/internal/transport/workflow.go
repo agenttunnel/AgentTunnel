@@ -9,9 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
+	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
 // The workflow runner carries out the actions the workflow state machine asks
@@ -183,7 +185,7 @@ func (d *Dispatcher) wfSettle(ctx context.Context, r *workflow.Run) {
 			case st.Turn < nr.Turn || !scheduleDepFinished(st) || !wfReplied(st):
 				continue
 			default:
-				out = nodeOutcome(st)
+				out = d.wfOutcome(ctx, r, &n, st)
 			}
 			before := nr.Status
 			d.wfDrain(ctx, r, workflow.StageDone(r, n.ID, out))
@@ -229,6 +231,7 @@ func (d *Dispatcher) wfPersist(r *workflow.Run) {
 
 // wfStart runs a node's turn. The first visit opens the node's thread; later
 // visits send a turn to it. Feedback is the findings a later stage sent back.
+// After the turn is sent, its delivery is recorded: the artifacts it carried.
 func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedback string) error {
 	n := r.NodeDef(nodeID)
 	nr := r.Nodes[nodeID]
@@ -242,7 +245,12 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 		}
 		nr.ThreadID = string(id)
 		d.wfFetchSources(ctx, r, n.ID, id)
-		text, err := d.workflowTurn(ctx, r, n, feedback)
+		// The checkout must exist before the turn is written, since the
+		// deliverables the turn names go into it.
+		if err := d.ensureWorktree(ctx, id, ""); err != nil {
+			return err
+		}
+		text, arts, err := d.workflowTurn(ctx, r, n, feedback)
 		if err != nil {
 			return err
 		}
@@ -250,7 +258,7 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 			return err
 		}
 		nr.Turn = 1
-		return nil
+		return d.recordDelivery(ctx, r.ID, string(id), text, arts)
 	}
 	id := contracts.ThreadID(nr.ThreadID)
 	st, err := d.engine.State(ctx, id)
@@ -260,7 +268,10 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 	if !st.Exists {
 		return fmt.Errorf("the thread for %q was deleted", n.Label)
 	}
-	text, err := d.workflowTurn(ctx, r, n, feedback)
+	if err := d.ensureWorktree(ctx, id, ""); err != nil {
+		return err
+	}
+	text, arts, err := d.workflowTurn(ctx, r, n, feedback)
 	if err != nil {
 		return err
 	}
@@ -275,7 +286,7 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 	} else {
 		nr.Turn = prev + 1
 	}
-	return nil
+	return d.recordDelivery(ctx, r.ID, string(id), text, arts)
 }
 
 // wfOpenThread creates a node's thread. A node downstream of a stage stacks on
@@ -552,14 +563,143 @@ func nodeOutcome(st *domain.ThreadState) workflow.Outcome {
 			texts = append(texts, m.Text)
 		}
 	}
-	failed := false
+	var failedReasons []string
 	for _, a := range st.Agents {
 		if a.Status == contracts.AgentFailed {
-			failed = true
+			failedReasons = append(failedReasons, a.Reason)
+		}
+	}
+	var note string
+	if len(failedReasons) > 0 {
+		note = "an agent failed"
+		if reason := strings.TrimSpace(failedReasons[0]); reason != "" {
+			note += ": " + reason
 		}
 	}
 	report := strings.Join(texts, "\n\n")
-	return workflow.Outcome{Failed: failed, Report: report, Vars: workflow.ParseVars(report), Winner: workflow.ParseWinner(report)}
+	return workflow.Outcome{Failed: len(failedReasons) > 0, Note: note, Report: report, Vars: workflow.ParseVars(report),
+		Winner: workflow.ParseWinner(report), Verdict: workflow.ParseVerdict(report)}
+}
+
+// wfOutcome reads a node whose turn has ended and records its output as an
+// artifact before the machine hears of the stage, so a stage that completes
+// always has one. A stage that left nothing behind (an empty reply and no file
+// changes) fails with a note, and nothing downstream receives it.
+func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow.Node, st *domain.ThreadState) workflow.Outcome {
+	out := nodeOutcome(st)
+	kind, ok := wfArtifactKind(n.Kind)
+	if !ok {
+		return workflow.Outcome{Failed: true, Note: fmt.Sprintf("a %s node produces no output", n.Kind)}
+	}
+	a := artifact.Artifact{
+		Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent", ThreadID: string(st.ID), Turn: st.Turn,
+		Runtimes: n.Runtimes, Body: wfBody(n.Kind, st, out.Report), Vars: out.Vars, Failed: out.Failed,
+	}
+	switch n.Kind {
+	case workflow.KindReview:
+		a.Verdict = out.Verdict
+	case workflow.KindCompare:
+		a.Winner = out.Winner
+	}
+	if wfChangesNode(n) && st.Worktree != nil {
+		snap, err := worktree.Capture(ctx, d.stateWorkdir(st))
+		switch {
+		case err == nil:
+			a.Changes = artifactChanges(snap)
+		case !out.Failed:
+			return workflow.Outcome{Failed: true, Note: fmt.Sprintf("could not read the checkout's changes: %v", err)}
+		}
+	}
+	if !out.Failed && strings.TrimSpace(a.Body) == "" && (a.Changes == nil || len(a.Changes.Files) == 0) {
+		return workflow.Outcome{Failed: true, Note: wfEmptyNote(n)}
+	}
+	inputs, err := d.artifacts.Delivered(r.ID, string(st.ID))
+	if err != nil {
+		return workflow.Outcome{Failed: true, Note: fmt.Sprintf("could not read what the stage was given: %v", err)}
+	}
+	a.Inputs = inputs
+	rec, err := d.recordArtifact(ctx, r.ID, a)
+	if err != nil {
+		return workflow.Outcome{Failed: true, Note: fmt.Sprintf("could not record the stage's artifact: %v", err)}
+	}
+	out.Artifact, out.ArtifactHash = rec.ID, rec.Hash
+	return out
+}
+
+// wfArtifactKind is the artifact kind a stage of this node kind produces.
+func wfArtifactKind(k workflow.Kind) (artifact.Kind, bool) {
+	switch k {
+	case workflow.KindDesign:
+		return artifact.KindDesign, true
+	case workflow.KindPlan:
+		return artifact.KindPlan, true
+	case workflow.KindImplement:
+		return artifact.KindImplement, true
+	case workflow.KindReview:
+		return artifact.KindReview, true
+	case workflow.KindCompare:
+		return artifact.KindCompare, true
+	}
+	return "", false
+}
+
+// wfBody is what a stage hands on: the design or plan it kept in its thread,
+// else its final reply.
+func wfBody(k workflow.Kind, st *domain.ThreadState, report string) string {
+	key := map[workflow.Kind]string{workflow.KindDesign: designContextKey, workflow.KindPlan: planContextKey}[k]
+	if key != "" {
+		if v := strings.TrimSpace(st.Shared[key]); v != "" {
+			return v
+		}
+	}
+	return report
+}
+
+// wfChangesNode reports whether a node's output is its checkout's changes: a
+// build, and a merge, which brings the other candidates into its own branch.
+func wfChangesNode(n *workflow.Node) bool {
+	return n.Kind == workflow.KindImplement || (n.Kind == workflow.KindCompare && n.Mode == workflow.ModeMerge)
+}
+
+func wfEmptyNote(n *workflow.Node) string {
+	if wfChangesNode(n) {
+		return "the stage left no output: its reply is empty and its checkout has no changes"
+	}
+	return "the stage left no output: its reply is empty"
+}
+
+// wfRecordTask records the run's task: the prompt node's rendered text, which
+// the first stages receive as their upstream. It needs the run's id, so it runs
+// after the run is saved.
+func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
+	var p *workflow.Node
+	for i := range r.Def.Nodes {
+		if r.Def.Nodes[i].Kind == workflow.KindPrompt {
+			p = &r.Def.Nodes[i]
+			break
+		}
+	}
+	if p == nil {
+		return nil
+	}
+	a, err := d.recordArtifact(ctx, r.ID, artifact.Artifact{
+		Kind: artifact.KindTask, Node: p.Key, Title: wfLabel(p), Author: "user", Body: wfPrompt(r),
+	})
+	if err != nil {
+		return err
+	}
+	r.Nodes[p.ID].Artifact, r.Nodes[p.ID].ArtifactHash = a.ID, a.Hash
+	return nil
+}
+
+// wfRecordDecision records a human's decision at node id: what was done, its
+// text, and the artifacts the person was looking at.
+func (d *Dispatcher) wfRecordDecision(r *workflow.Run, id string, dec workflow.Decision) (artifact.Artifact, error) {
+	n := r.NodeDef(id)
+	return d.artifacts.Append(r.ID, artifact.Artifact{
+		Kind: artifact.KindDecision, Node: n.Key, Title: "Decision: " + wfLabel(n), Author: "user",
+		Body: strings.TrimSpace(string(dec.Action) + "\n\n" + dec.Text), Inputs: wfLookingAt(r, id),
+	})
 }
 
 // wfTitle names a node's thread after its label, or the task when unlabeled.
@@ -611,6 +751,9 @@ func (d *Dispatcher) WorkflowBegin(ctx context.Context, start WorkflowStart) (*w
 	if d.workflows == nil {
 		return nil, errors.New("workflows are unavailable")
 	}
+	if d.artifacts == nil {
+		return nil, errors.New("artifacts are unavailable")
+	}
 	projectID, general := start.ProjectID, start.General
 	threadID := contracts.ThreadID(start.ThreadID)
 	if threadID != "" {
@@ -636,6 +779,12 @@ func (d *Dispatcher) WorkflowBegin(ctx context.Context, start WorkflowStart) (*w
 		return nil, err
 	}
 	if err := d.workflows.SaveRun(r); err != nil {
+		return nil, err
+	}
+	if err := d.wfRecordTask(ctx, r); err != nil {
+		// A run without its task is not started. It is stopped, so it does not wait forever.
+		workflow.Stop(r)
+		_ = d.workflows.SaveRun(r)
 		return nil, err
 	}
 	if d.wf.runs == nil {
@@ -692,6 +841,17 @@ func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, d
 	if err != nil {
 		return nil, err
 	}
+	if wfRecorded(dec.Action) {
+		// The decision is checked on a copy first, so a refused one leaves no record.
+		if _, err := workflow.Decide(wfCopy(r), nodeID, dec); err != nil {
+			return nil, err
+		}
+		a, err := d.wfRecordDecision(r, nodeID, dec)
+		if err != nil {
+			return nil, err
+		}
+		dec.Artifact, dec.ArtifactHash = a.ID, a.Hash
+	}
 	acts, err := workflow.Decide(r, nodeID, dec)
 	if err != nil {
 		return nil, err
@@ -718,6 +878,12 @@ func (d *Dispatcher) wfRunOf(id string) (*workflow.Run, error) {
 		d.wf.runs[id] = r
 	}
 	return r, nil
+}
+
+// wfRecorded reports whether a human decision is recorded as an artifact. A
+// retry sends the same stage again and decides nothing, so it leaves no record.
+func wfRecorded(k workflow.DecisionKind) bool {
+	return k == workflow.DecideApprove || k == workflow.DecideRevise || k == workflow.DecidePick
 }
 
 func wfBool(v bool) *bool { return &v }

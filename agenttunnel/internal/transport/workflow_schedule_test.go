@@ -123,7 +123,7 @@ func newWorkflowScheduleFixture(t *testing.T, stateDir string) *wsFixture {
 		Engine: eng, Runner: runner, Orchestrator: orchestrator.New(runner),
 		Registry: providers.NewRegistry(driver), Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs: logstore.New(t.TempDir()), Settings: prefs,
-		Workflows: wfStore, BaseCtx: ctx,
+		Workflows: wfStore, Artifacts: openArtifactStore(t), BaseCtx: ctx,
 		Clock: f.clock.Now, StatusTick: f.ticker.statusTick,
 		Audit: func(kind string, _ map[string]any) {
 			if len(f.audit) < cap(f.audit) {
