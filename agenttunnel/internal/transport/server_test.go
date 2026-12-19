@@ -148,10 +148,11 @@ func TestHandleToolCallInbox(t *testing.T) {
 	if !strings.Contains(body, "agent-watcher") || !strings.Contains(body, "watch the retry loop") {
 		t.Fatalf("inbox body = %q", body)
 	}
-	// Reading does not drain: a second read answers the same.
+	// A read advances the caller's cursor: a second read sees nothing new,
+	// though the message stays in the inbox until the next run's drain.
 	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "watch the retry loop") {
-		t.Fatalf("second read: status=%d body=%q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "watch the retry loop") {
+		t.Fatalf("second read: status=%d body=%q, want an empty read", rec.Code, rec.Body.String())
 	}
 	// The babysitter's own inbox is empty.
 	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-watcher","kind":"inbox"}`)

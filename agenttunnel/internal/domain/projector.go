@@ -256,13 +256,15 @@ func Project(s *ThreadState, e contracts.Event) error {
 		}
 		// A babysitter dispatched ahead of its executor names an agent that is
 		// not in state yet; when that agent arrives, pair it here instead.
-		if babysit == "" {
+		// Only an executor pairs this way, and an already-paired babysitter
+		// is never re-paired onto a later name reuse.
+		if babysit == "" && p.Role == contracts.RoleExecutor {
 			for _, id := range s.AgentOrder {
 				if id == p.AgentID {
 					continue
 				}
 				a, ok := s.Agents[id]
-				if ok && a.Role == contracts.RoleBabysitter && namesAgent(a.Babysit, p.Name, p.AgentID) {
+				if ok && a.Role == contracts.RoleBabysitter && a.Babysit != "" && !pairedBabysitter(s, id) && namesAgent(a.Babysit, p.Name, p.AgentID) {
 					babysit = agentRef(a)
 					break
 				}
@@ -291,11 +293,20 @@ func Project(s *ThreadState, e contracts.Event) error {
 		}
 		// A babysitter's paired executor learns its babysitter as soon as the
 		// executor row exists, whichever order the two were dispatched in.
-		if p.Babysit != "" {
+		// Only an executor pairs: a ref naming a babysitter, a reviewer or
+		// any other role records no pairing on either row. A ref naming
+		// nobody yet stays recorded, waiting for its executor to arrive.
+		if p.Babysit != "" && p.Role == contracts.RoleBabysitter {
 			if id, ok := s.agentByRef(p.Babysit, p.AgentID); ok {
-				executor := s.Agents[id]
-				executor.Babysit = agentRef(s.Agents[p.AgentID])
-				s.Agents[id] = executor
+				if s.Agents[id].Role == contracts.RoleExecutor {
+					executor := s.Agents[id]
+					executor.Babysit = agentRef(s.Agents[p.AgentID])
+					s.Agents[id] = executor
+				} else {
+					row := s.Agents[p.AgentID]
+					row.Babysit = ""
+					s.Agents[p.AgentID] = row
+				}
 			}
 		}
 		if s.Turn > 0 {
@@ -531,6 +542,23 @@ func reviewOff(s *ThreadState) {
 	}
 }
 
+// pairedBabysitter reports whether the babysitter with id is already paired:
+// some other agent's row names it back. The reverse scan consults it so a
+// babysitter consumed by an earlier executor is not paired again onto a
+// later agent that merely reuses the name it was waiting for.
+func pairedBabysitter(s *ThreadState, id contracts.AgentID) bool {
+	for _, other := range s.AgentOrder {
+		if other == id {
+			continue
+		}
+		a := s.Agents[other]
+		if a.Babysit != "" && namesAgent(a.Babysit, s.Agents[id].Name, id) {
+			return true
+		}
+	}
+	return false
+}
+
 // agentRef is the label a paired agent resolves: its roster name, or its id
 // when the dispatch named it without one.
 func agentRef(a contracts.Agent) string {
@@ -547,24 +575,27 @@ func namesAgent(ref, name string, id contracts.AgentID) bool {
 }
 
 // agentByRef resolves a dispatch-time babysit value to an agent already in
-// state, matching roster names first and agent ids second. skip is the agent
-// being dispatched, which never pairs with itself.
+// state: an exact agent id wins, otherwise the latest agent carrying that
+// roster name — the same rule ResolveLogTarget uses, so a reused name reads
+// as the same agent through both. skip is the agent being dispatched, which
+// never pairs with itself.
 func (s *ThreadState) agentByRef(ref string, skip contracts.AgentID) (contracts.AgentID, bool) {
 	if ref == "" {
 		return "", false
-	}
-	for _, id := range s.AgentOrder {
-		if id == skip {
-			continue
-		}
-		if a, ok := s.Agents[id]; ok && a.Name != "" && a.Name == ref {
-			return id, true
-		}
 	}
 	if id := contracts.AgentID(ref); id != skip {
 		if _, ok := s.Agents[id]; ok {
 			return id, true
 		}
 	}
-	return "", false
+	var latest contracts.AgentID
+	for _, id := range s.AgentOrder {
+		if id == skip {
+			continue
+		}
+		if a, ok := s.Agents[id]; ok && a.Name != "" && a.Name == ref {
+			latest = id
+		}
+	}
+	return latest, latest != ""
 }

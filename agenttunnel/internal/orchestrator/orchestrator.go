@@ -263,6 +263,10 @@ func (o *Orchestrator) resolveBabysitPairings(ctx context.Context, threadID cont
 	}
 	st, _ := o.runner.engine.State(ctx, threadID)
 	refuse := map[int]bool{}
+	// claimed records the canonical ref each accepted babysitter pairs with:
+	// one executor, one babysitter. A second claim on the same executor is
+	// refused visibly rather than silently colliding on the prompt roster.
+	claimed := map[string]bool{}
 	for _, id := range babysitters {
 		idx, ok := byID[id]
 		if !ok {
@@ -275,39 +279,41 @@ func (o *Orchestrator) resolveBabysitPairings(ctx context.Context, threadID cont
 			refuse[idx] = true
 			continue
 		}
+		canonical := ""
 		if j, ok := byName[ref]; ok && j != idx {
-			tasks[idx].Babysit = tasks[j].Name
-			continue
-		}
-		if j, ok := byID[contracts.AgentID(ref)]; ok && j != idx {
-			tasks[idx].Babysit = tasks[j].Name
-			continue
-		}
-		if st != nil {
+			canonical = tasks[j].Name
+		} else if j, ok := byID[contracts.AgentID(ref)]; ok && j != idx {
+			canonical = tasks[j].Name
+		} else if st != nil {
 			if a, ok := st.Agents[contracts.AgentID(ref)]; ok && a.ID != t.AgentID {
-				tasks[idx].Babysit = a.Name
-				if tasks[idx].Babysit == "" {
-					tasks[idx].Babysit = string(a.ID)
+				canonical = a.Name
+				if canonical == "" {
+					canonical = string(a.ID)
 				}
-				continue
-			}
-			found := false
-			for _, id := range st.AgentOrder {
-				if id == t.AgentID {
-					continue
+			} else {
+				for _, sid := range st.AgentOrder {
+					if sid == t.AgentID {
+						continue
+					}
+					if a, ok := st.Agents[sid]; ok && a.Name != "" && a.Name == ref {
+						canonical = a.Name
+						break
+					}
 				}
-				if a, ok := st.Agents[id]; ok && a.Name != "" && a.Name == ref {
-					tasks[idx].Babysit = a.Name
-					found = true
-					break
-				}
-			}
-			if found {
-				continue
 			}
 		}
-		o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s pairs with %q, but no agent with that name or id is in this batch or on this thread; name the executor first (dispatch it with --name)", t.Name, ref))
-		refuse[idx] = true
+		if canonical == "" {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s pairs with %q, but no agent with that name or id is in this batch or on this thread; name the executor first (dispatch it with --name)", t.Name, ref))
+			refuse[idx] = true
+			continue
+		}
+		tasks[idx].Babysit = canonical
+		if claimed[canonical] {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s also pairs with %s, which already has a babysitter; one executor, one babysitter", t.Name, canonical))
+			refuse[idx] = true
+			continue
+		}
+		claimed[canonical] = true
 	}
 	if len(refuse) == 0 {
 		return tasks
@@ -403,6 +409,9 @@ func (o *Orchestrator) recordSpawnRequest(threadID contracts.ThreadID, call tool
 	case role == contracts.RoleWildcard:
 		refuse("only the team lead may define wildcard agents")
 		return
+	case role == contracts.RoleBabysitter:
+		refuse("only the team lead may dispatch a babysitter: pairing is lead-dispatch only")
+		return
 	}
 	if _, known := o.runner.roles.Get(role); !known {
 		refuse(fmt.Sprintf("unknown role %q", role))
@@ -489,15 +498,17 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 	})
 }
 
-// toolCallKey identifies a call for deduplication within one pass. Agent id is
-// intentionally excluded: a printed echo and the real call may carry different
-// attribution but represent the same work. The target thread counts, so two
+// toolCallKey identifies a call for deduplication within one pass. The caller
+// counts, so two agents issuing the same command in one pass are never each
+// other's echo — an echo and the real call from the same harness session
+// carry the same caller. Babysit counts, so two dispatches that differ only
+// in their pairing are distinct work. The target thread counts, so two
 // relaunches of different threads with the same prompt are not each other's
 // echo.
 func toolCallKey(call toolbox.Call) string {
 	return strings.Join([]string{
-		string(call.Kind), call.Name, call.Task, call.Brief, call.Text, call.Harness,
-		call.Model, call.Lane, call.To, call.Thread, strings.Join(call.DependsOn, ","),
+		string(call.Kind), string(call.AgentID), call.Name, call.Task, call.Brief, call.Text, call.Harness,
+		call.Model, call.Lane, call.To, call.Thread, call.Babysit, strings.Join(call.DependsOn, ","),
 	}, "\x00")
 }
 
@@ -1105,33 +1116,34 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		o.runner.seedLeadSession(ctx, state, orchID, harness, model, t.message)
 	}
 	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
-		RoleChoices:       roleChoices,
-		DisabledRoles:     disabledRoles,
-		Wildcard:          o.runner.experimentalRoles(),
-		FluidUI:           o.runner.fluidUI(),
-		Role:              t.role,
-		UserMessage:       t.message,
-		History:           renderHistory(priorMessages(state, t.message)),
-		Inherited:         inherited,
-		Shared:            o.runner.notebookFor(t.threadID).Render(),
-		Roster:            o.runner.Roster(state),
-		Final:             t.final,
-		Tasks:             renderTasks(state),
-		PendingSpawns:     pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
-		PeerMessages:      peerMessages,
-		PeerMailbox:       peerMailbox,
-		Subthreads:        subthreadsOffered(state),
-		PRBase:            stackedBase(state),
-		Projects:          o.runner.projectChoices(),
-		Team:              teamBrief(t.leads, i, peerMailbox),
-		Pass:              pass,
-		Failed:            t.failed,
-		Steering:          steering,
-		Steer:             hasSubagents(state),
-		AgentLogs:         hasSubagents(state),
-		Revive:            hasSubagents(state),
-		RuntimeChoices:    runtimeChoices,
-		DependencyThreads: o.runner.RenderDependencyThreads(ctx, state),
+		RoleChoices:          roleChoices,
+		DisabledRoles:        disabledRoles,
+		Wildcard:             o.runner.experimentalRoles(),
+		FluidUI:              o.runner.fluidUI(),
+		Role:                 t.role,
+		UserMessage:          t.message,
+		History:              renderHistory(priorMessages(state, t.message)),
+		Inherited:            inherited,
+		Shared:               o.runner.notebookFor(t.threadID).Render(),
+		Roster:               o.runner.Roster(state),
+		Final:                t.final,
+		Tasks:                renderTasks(state),
+		PendingSpawns:        pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
+		PeerMessages:         peerMessages,
+		PeerMailbox:          peerMailbox,
+		BabysitterRoleUsable: o.runner.roleUsable(contracts.RoleBabysitter),
+		Subthreads:           subthreadsOffered(state),
+		PRBase:               stackedBase(state),
+		Projects:             o.runner.projectChoices(),
+		Team:                 teamBrief(t.leads, i, peerMailbox),
+		Pass:                 pass,
+		Failed:               t.failed,
+		Steering:             steering,
+		Steer:                hasSubagents(state),
+		AgentLogs:            hasSubagents(state),
+		Revive:               hasSubagents(state),
+		RuntimeChoices:       runtimeChoices,
+		DependencyThreads:    o.runner.RenderDependencyThreads(ctx, state),
 	})
 
 	// The turn's attachments, plus any steering images, reach the lead every

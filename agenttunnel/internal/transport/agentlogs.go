@@ -140,11 +140,22 @@ func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req
 		}
 	}
 	name := st.Agents[id].Name
-	text, truncated := orchestrator.RenderAgentLog(entries)
+	since := req.Since
+	if since < 0 {
+		http.Error(w, "since must not be negative", http.StatusBadRequest)
+		return
+	}
+	if since > len(entries) {
+		http.Error(w, "since is past the end of the log", http.StatusBadRequest)
+		return
+	}
+	window := entries[since:]
+	text, truncated := orchestrator.RenderAgentLog(window)
 	s.envAudit(req, map[string]any{"target": string(id)})
 	writeToolJSON(w, map[string]any{
 		"ok": true, "agent": string(id), "name": name,
 		"status": string(st.Agents[id].Status),
-		"lines":  len(entries), "truncated": truncated, "text": text,
+		"lines":  len(window), "truncated": truncated, "text": text,
+		"since": since, "nextSince": len(entries),
 	})
 }

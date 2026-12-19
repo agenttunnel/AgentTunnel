@@ -65,10 +65,12 @@ var (
 	ErrEmptyMessage        = errors.New("message text is required")
 )
 
-// InboxMessages returns one agent's pending peer messages without draining
-// them. A running agent reads its babysitter's answers mid-run through it:
-// the prompt-building drain only lands when a run starts, which is exactly
-// when a babysittered executor cannot wait. The durable mailbox keeps the
+// InboxMessages returns one agent's unread peer messages and advances its
+// read cursor, so a polling agent sees only what is new. A running agent
+// reads its babysitter's answers mid-run through it: the prompt-building
+// drain only lands when a run starts, which is exactly when a babysittered
+// executor cannot wait. A message read here is not redelivered at the next
+// run — Drain returns only the unread tail. The durable mailbox keeps the
 // record either way. It respects the same thread gate as PostMessage, so a
 // thread with peer messaging off reads nothing.
 func (r *Runner) InboxMessages(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID) ([]contracts.MailboxPosted, error) {
@@ -85,7 +87,7 @@ func (r *Runner) InboxMessages(ctx context.Context, threadID contracts.ThreadID,
 		})
 		return nil, ErrPeerMailboxDisabled
 	}
-	return r.mailbox.Inbox(threadID, agent), nil
+	return r.mailbox.ReadInbox(threadID, agent), nil
 }
 
 // PostMessage delivers one peer message end to end: it resolves the recipient,

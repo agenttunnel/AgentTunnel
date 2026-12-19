@@ -56,6 +56,7 @@ func Run(args []string) int {
 	fs.Var(&options, "option", "an answer option; repeat for each (for ask)")
 	notify := fs.String("notify", "", "agent or 'orchestrator' that also hears the answer (for ask)")
 	timeout := fs.Int("timeout", 0, "seconds to wait for the answer, default 600, max 3600 (for ask); seconds a shell may run, default 120, max 600 (for shell)")
+	since := fs.Int("since", 0, "entry offset to resume agent-logs polling from (for agent-logs)")
 	file := fs.String("file", "", "file a review comment is anchored to (for review-comment)")
 	line := fs.Int("line", 0, "line a review comment is anchored to (for review-comment)")
 	endLine := fs.Int("end-line", 0, "last line of a review comment's range (for review-comment)")
@@ -90,6 +91,7 @@ func Run(args []string) int {
 		"harness":        *harness,
 		"model":          *model,
 		"babysit":        *babysit,
+		"since":          *since,
 		"text":           *text,
 		"to":             *to,
 		"status":         *status,
@@ -305,11 +307,15 @@ type agentLogsReply struct {
 	Lines     int    `json:"lines"`
 	Truncated bool   `json:"truncated"`
 	Text      string `json:"text"`
+	Since     int    `json:"since"`
+	NextSince int    `json:"nextSince"`
 }
 
 // printAgentLogs writes a subagent's log as it is, so the lead reads the full
-// history. A log cut at the read cap kept only its newest bytes; that is noted
-// on stderr.
+// history. Status and the resume offset go on stdout with the log: a harness
+// that captures only stdout still sees whether the target is terminal and
+// where its next poll resumes. A log cut at the read cap kept only its newest
+// bytes; that is noted on stdout too.
 func printAgentLogs(body io.Reader) int {
 	var reply agentLogsReply
 	if err := json.NewDecoder(body).Decode(&reply); err != nil {
@@ -321,14 +327,15 @@ func printAgentLogs(body io.Reader) int {
 		fmt.Println()
 	}
 	if reply.Status != "" {
-		fmt.Fprintf(os.Stderr, "tool agent-logs: %s status: %s\n", reply.Name, reply.Status)
+		fmt.Printf("tool agent-logs: %s status: %s\n", reply.Name, reply.Status)
 	}
+	fmt.Printf("tool agent-logs: next --since %d\n", reply.NextSince)
 	if reply.Truncated {
 		agent := reply.Name
 		if agent == "" {
 			agent = reply.Agent
 		}
-		fmt.Fprintf(os.Stderr, "tool agent-logs: %s log shows only the newest %d bytes\n", agent, files.MaxReadBytes)
+		fmt.Printf("tool agent-logs: %s log shows only the newest %d bytes\n", agent, files.MaxReadBytes)
 	}
 	return 0
 }

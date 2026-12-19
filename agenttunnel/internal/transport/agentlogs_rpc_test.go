@@ -151,6 +151,75 @@ func TestAgentLogsReturnsTargetAgentsLines(t *testing.T) {
 	}
 }
 
+// A babysitter polls incrementally: the first call returns the log and the
+// offset to resume from, the next returns only the newer lines, and an
+// out-of-range offset is refused rather than silently slicing.
+func TestAgentLogsSincePollsIncrementally(t *testing.T) {
+	ctx := context.Background()
+	eng, runner, srv := newMessageFixture(t)
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "c0", Type: contracts.CmdThreadCreate, ThreadID: "t1"}); err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	if err := runner.Dispatch(ctx, "t1", []contracts.DispatchTask{
+		{AgentID: "agent-hub", Name: "hub", Role: contracts.RoleExecutor, Task: "hub work"},
+	}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	logs := runner.Logs()
+	now := time.Unix(0, 0).UTC()
+	for _, e := range []contracts.LogEntry{
+		{AgentID: "agent-hub", Kind: contracts.LogText, Text: "line one", At: now},
+		{AgentID: "agent-hub", Kind: contracts.LogText, Text: "line two", At: now},
+	} {
+		if err := logs.Append("t1", e); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	call := func(since int) (int, map[string]any) {
+		body := `{"threadId":"t1","agentId":"agent-orchestrator","kind":"agent-logs","to":"hub","since":` + jsonNumber(since) + `}`
+		rec := postLocalToolCall(t, srv, body)
+		if rec.Code != http.StatusOK {
+			return rec.Code, nil
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("decode reply: %v", err)
+		}
+		return rec.Code, reply
+	}
+
+	code, reply := call(0)
+	if code != http.StatusOK || reply["text"] != "line one\nline two\n" || reply["nextSince"].(float64) != 2 {
+		t.Fatalf("first poll = %d %+v, want both lines and nextSince 2", code, reply)
+	}
+	if err := logs.Append("t1", contracts.LogEntry{AgentID: "agent-hub", Kind: contracts.LogText, Text: "line three", At: now}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	code, reply = call(2)
+	if code != http.StatusOK || reply["text"] != "line three\n" || reply["nextSince"].(float64) != 3 {
+		t.Fatalf("second poll = %d %+v, want only the new line and nextSince 3", code, reply)
+	}
+	for _, tc := range []struct {
+		since int
+		want  string
+	}{
+		{-1, "since must not be negative"},
+		{99, "since is past the end of the log"},
+	} {
+		body := `{"threadId":"t1","agentId":"agent-orchestrator","kind":"agent-logs","to":"hub","since":` + jsonNumber(tc.since) + `}`
+		rec := postLocalToolCall(t, srv, body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("since %d: status=%d body=%q, want 400 mentioning %q", tc.since, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+// jsonNumber renders an int for a hand-built JSON body.
+func jsonNumber(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
 // A repeated roster name resolves to the newest agent carrying it, running or
 // terminal: the latest run is the one whose log the lead wants.
 func TestAgentLogsResolvesRepeatedNameToNewestRun(t *testing.T) {

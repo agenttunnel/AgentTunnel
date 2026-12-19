@@ -331,9 +331,14 @@ func (r *Runner) ensureBabysitterMailbox(ctx context.Context, threadID contracts
 			return
 		}
 		on := true
-		_ = r.engine.Dispatch(context.WithoutCancel(ctx), contracts.Command{
+		if err := r.engine.Dispatch(context.WithoutCancel(ctx), contracts.Command{
 			ID: r.nextID(), Type: contracts.CmdPeerMailboxSet, ThreadID: threadID, PeerMailbox: &on,
-		})
+		}); err != nil {
+			r.auditLog("babysitter.mailbox-enable-failed", map[string]any{
+				"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit, "error": err.Error(),
+			})
+			continue
+		}
 		r.auditLog("babysitter.mailbox-enabled", map[string]any{
 			"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit,
 		})
@@ -402,6 +407,39 @@ func (r *Runner) babysitterRoster(threadID contracts.ThreadID) map[string]contra
 	out := make(map[string]contracts.DispatchTask, len(r.pairs[threadID]))
 	for name, t := range r.pairs[threadID] {
 		out[name] = t
+	}
+	return out
+}
+
+// promptBabysitterRoster is the appendix roster for one run: the live batch
+// roster merged with the pairings projected on the thread's agent rows, the
+// batch winning on a key both claim. The projected rows carry every pairing
+// the thread has recorded, so an executor re-run or a revived agent in a
+// later pass — with its pair absent from the batch — still gets its
+// appendix, and a second babysitter on one executor no longer collides on
+// the single batch key: state keeps both, keyed by each babysitter's roster
+// name via the babysit ref its pair resolves.
+func (r *Runner) promptBabysitterRoster(ctx context.Context, threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	out := r.babysitterRoster(threadID)
+	if r.engine == nil {
+		return out
+	}
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || st == nil || !st.Exists {
+		return out
+	}
+	for _, id := range st.AgentOrder {
+		a := st.Agents[id]
+		if a.Role != contracts.RoleBabysitter || strings.TrimSpace(a.Babysit) == "" {
+			continue
+		}
+		ref := strings.TrimSpace(a.Babysit)
+		// The batch roster key for this babysitter is its ref; only fill keys
+		// the batch does not already claim, so the live run wins.
+		if _, claimed := out[ref]; claimed {
+			continue
+		}
+		out[ref] = contracts.DispatchTask{AgentID: a.ID, Name: a.Name, Role: a.Role, Babysit: a.Babysit}
 	}
 	return out
 }
@@ -803,7 +841,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
-	prompt += babysitterAppendix(t, r.babysitterRoster(threadID))
+	prompt += babysitterAppendix(t, r.promptBabysitterRoster(ctx, threadID))
 	prompt += r.generalAppendix(ctx, threadID, false)
 	if r.fluidUI() {
 		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent

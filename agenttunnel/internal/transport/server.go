@@ -409,7 +409,9 @@ type toolCallRequest struct {
 	DependsOn []string           `json:"dependsOn"`
 	// Babysit names the executor a babysitter dispatch pairs with.
 	Babysit string `json:"babysit"`
-	Status  string `json:"status"`
+	// Since, for agent-logs, is the entry offset a poll resumes from.
+	Since  int    `json:"since"`
+	Status string `json:"status"`
 	// Text is the question for an ask; To names the agent that also hears the
 	// answer.
 	Text string `json:"text"`

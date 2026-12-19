@@ -12,13 +12,13 @@ import (
 
 // babysitterScript accepts a prompt only when it carries the pairing section
 // for the agent's own side of the pair: the babysitter names the executor it
-// watches and polls its log; the executor names its babysitter and is told to
-// ask it and read answers with the inbox tool. A prompt missing its section
-// fails the run, so a broken appendix cannot pass silently.
+// watches and polls its log and inbox; the executor names its babysitter and
+// is told to ask it and read answers with the inbox tool. A prompt missing
+// its section fails the run, so a broken appendix cannot pass silently.
 const babysitterScript = `case "$AT_ROLE:$AT_TASK" in
   babysitter:*)
     case "$1" in
-      *"## Babysitter pair"*agent-logs*--to*implementer*"git diff"*) ;;
+      *"## Babysitter pair"*agent-logs*--to*implementer*"git diff"*"tool inbox"*) ;;
       *) printf '{"type":"error","text":"babysitter prompt lacked its pair section"}\n'; exit 1 ;;
     esac ;;
   executor:*)
@@ -85,7 +85,7 @@ func TestBabysitterAppendixShapes(t *testing.T) {
 		"implementer": {Name: "watcher", Role: contracts.RoleBabysitter, Babysit: "implementer"},
 	}
 	babysitter := babysitterAppendix(contracts.DispatchTask{Role: contracts.RoleBabysitter, Babysit: "implementer"}, roster)
-	for _, want := range []string{"babysitting agent implementer", "tool agent-logs --to implementer", "git diff", "tool message --to implementer", "Check on changes, not on a timer", "status is not terminal", "unknown or missing"} {
+	for _, want := range []string{"babysitting agent implementer", "tool agent-logs --to implementer", "--since", "tool inbox", "git diff", "tool message --to implementer", "Check on changes, not on a timer", "status is not terminal", "unknown or missing"} {
 		if !strings.Contains(babysitter, want) {
 			t.Fatalf("babysitter appendix missing %q:\n%s", want, babysitter)
 		}
@@ -105,9 +105,10 @@ func TestBabysitterAppendixShapes(t *testing.T) {
 	}
 }
 
-// A running agent reads what its babysitter posted without draining its
-// inbox, needs the thread's mailbox gate on, and still has the messages for
-// its next prompt.
+// A running agent reads what its babysitter posted through the mid-run
+// inbox: the read advances a cursor so a repeat poll sees nothing new, the
+// unread tail is what the next prompt's drain delivers, and the thread's
+// mailbox gate still governs the read.
 func TestInboxMessagesReadWithoutDraining(t *testing.T) {
 	r, eng, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
 	tasks := babysitterTasks()
@@ -128,9 +129,21 @@ func TestInboxMessagesReadWithoutDraining(t *testing.T) {
 	if len(msgs) != 1 || msgs[0].Body != "use the config loader, not a new parser" || msgs[0].From != "agent-watcher" {
 		t.Fatalf("inbox = %+v", msgs)
 	}
-	// Reading does not drain: the next run's prompt still carries the tip.
-	if msgs := r.Mailbox().Inbox("t1", "agent-implementer"); len(msgs) != 1 {
-		t.Fatalf("inbox drained by a read: %+v", msgs)
+	// A repeat poll sees nothing new: the cursor advanced past the read.
+	again, err := r.InboxMessages(ctx, "t1", "agent-implementer")
+	if err != nil {
+		t.Fatalf("re-read inbox: %v", err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("second read repeated the first: %+v", again)
+	}
+	// A message posted after the read is the only thing delivered next:
+	// Drain returns the unread tail, never what was already read mid-run.
+	if err := r.PostMessage(ctx, "t1", "agent-watcher", "implementer", "and add a test"); err != nil {
+		t.Fatalf("post second tip: %v", err)
+	}
+	if drained := r.Mailbox().Drain("t1", "agent-implementer"); len(drained) != 1 || drained[0].Body != "and add a test" {
+		t.Fatalf("drain = %+v, want only the unread second tip", drained)
 	}
 	// A sibling agent reads only its own inbox.
 	if msgs, _ := r.InboxMessages(ctx, "t1", "agent-watcher"); len(msgs) != 0 {
@@ -144,8 +157,32 @@ func TestInboxMessagesReadWithoutDraining(t *testing.T) {
 	}
 	// The durable record survives regardless.
 	state, _ := eng.State(ctx, "t1")
-	if len(state.Mailbox) != 1 {
+	if len(state.Mailbox) != 2 {
 		t.Fatalf("mailbox = %+v", state.Mailbox)
+	}
+}
+
+// The babysitter reads the executor's decision question mid-run through the
+// same inbox path, and the question is not redelivered at its next run.
+func TestBabysitterReadsExecutorQuestionMidRun(t *testing.T) {
+	r, _, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
+	if err := r.Dispatch(ctx, "t1", babysitterTasks()); err != nil {
+		t.Fatalf("dispatch pair: %v", err)
+	}
+	r.Mailbox().SetEnabled(true)
+
+	if err := r.PostMessage(ctx, "t1", "agent-implementer", "watcher", "should the cache key include the tenant?"); err != nil {
+		t.Fatalf("executor question: %v", err)
+	}
+	msgs, err := r.InboxMessages(ctx, "t1", "agent-watcher")
+	if err != nil {
+		t.Fatalf("babysitter read inbox: %v", err)
+	}
+	if len(msgs) != 1 || msgs[0].Body != "should the cache key include the tenant?" || msgs[0].From != "agent-implementer" {
+		t.Fatalf("babysitter inbox = %+v", msgs)
+	}
+	if drained := r.Mailbox().Drain("t1", "agent-watcher"); len(drained) != 0 {
+		t.Fatalf("question redelivered at next run: %+v", drained)
 	}
 }
 
@@ -386,8 +423,9 @@ func TestBabysitterCollisionRenamedExecutorStillPairs(t *testing.T) {
 }
 
 // A lead's dispatch may name an already-existing agent by name or id, and a
-// subagent's spawn proposal may not carry a pairing at all: pairing is
-// lead-dispatch only, so an approved spawn task never carries Babysit.
+// subagent's spawn proposal may not propose a babysitter at all: pairing is
+// lead-dispatch only, so the spawn path refuses the role outright and the
+// lead's approval has nothing to approve.
 func TestBabysitterRefToExistingAgentStillPairs(t *testing.T) {
 	r, _, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
 	if err := r.Dispatch(ctx, "t1", []contracts.DispatchTask{
@@ -405,26 +443,28 @@ func TestBabysitterRefToExistingAgentStillPairs(t *testing.T) {
 		t.Fatalf("tasks = %+v, want the id ref canonicalized to the roster name", tasks)
 	}
 
-	// The spawn path drops Babysit: an approved subagent proposal carries no
-	// pairing even when it asked for one.
+	// The spawn path refuses the babysitter role: nothing is left pending
+	// for the lead to approve, and the refusal is visible in the notebook.
 	r.tools.Post("t1", toolbox.Call{
 		Kind: toolbox.KindSpawn, AgentID: "agent-outer-1",
 		Role: contracts.RoleBabysitter, Name: "subwatcher", Babysit: "implementer", Task: "watch it",
 	})
 	New(r).toolTasks(context.Background(), "t1", "agent-orchestrator", nil, nil)
+	if pending := r.spawns.list("t1"); len(pending) != 0 {
+		t.Fatalf("refused spawn was left pending: %+v", pending)
+	}
+	var refused bool
+	for _, n := range r.Notebook("t1").Get(notesKey) {
+		if strings.Contains(n.Value, "only the team lead may dispatch a babysitter") {
+			refused = true
+		}
+	}
+	if !refused {
+		t.Fatalf("notebook has no babysitter spawn refusal: %+v", r.Notebook("t1").Get(notesKey))
+	}
 	r.tools.Post("t1", toolbox.Call{Kind: toolbox.KindApprove, AgentID: "agent-orchestrator", Name: "subwatcher"})
-	approved := New(r).toolTasks(context.Background(), "t1", "agent-orchestrator", nil, nil)
-	if len(approved) != 1 || approved[0].Babysit != "" {
-		t.Fatalf("approved spawn task = %+v, want no pairing", approved)
-	}
-	// The dropped pairing must not force-enable the mailbox either.
-	before, _ := r.engine.State(ctx, "t1")
-	if err := r.Dispatch(ctx, "t1", approved); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := r.engine.State(ctx, "t1")
-	if before.PeerMailbox != after.PeerMailbox {
-		t.Fatalf("spawn dispatch flipped the mailbox: before %v after %v", before.PeerMailbox, after.PeerMailbox)
+	if approved := New(r).toolTasks(context.Background(), "t1", "agent-orchestrator", nil, nil); len(approved) != 0 {
+		t.Fatalf("approving a refused spawn minted tasks: %+v", approved)
 	}
 }
 
@@ -489,5 +529,132 @@ func TestRegisterPairsMergesOverlappingBatches(t *testing.T) {
 	first()
 	if roster = r.babysitterRoster("t1"); len(roster) != 0 {
 		t.Fatalf("roster after first cleanup = %+v", roster)
+	}
+}
+
+// An executor re-run in a later pass without its babysitter in the batch
+// still resolves its appendix from the projected pairing, and a revived
+// babysitter keeps its own.
+func TestBabysitterAppendixResolvesFromProjectedState(t *testing.T) {
+	r, _, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
+	pair := babysitterTasks()
+	if err := r.Dispatch(ctx, "t1", pair); err != nil {
+		t.Fatalf("dispatch pair: %v", err)
+	}
+	if err := r.Run(ctx, "t1", pair); err != nil {
+		t.Fatalf("run pair: %v", err)
+	}
+	// No live batch roster here: the prompt roster must come from state.
+	r.babysitMu.Lock()
+	r.pairs = nil
+	r.babysitMu.Unlock()
+
+	roster := r.promptBabysitterRoster(ctx, "t1")
+	if len(roster) != 1 || roster["implementer"].Name != "watcher" {
+		t.Fatalf("prompt roster = %+v, want the projected watcher pairing", roster)
+	}
+	executor := contracts.DispatchTask{AgentID: "agent-implementer-2", Name: "implementer", Role: contracts.RoleExecutor, Task: "redo"}
+	if got := babysitterAppendix(executor, roster); !strings.Contains(got, "Agent watcher is your babysitter") {
+		t.Fatalf("re-run executor appendix = %q, want its babysitter named", got)
+	}
+
+	// A revived babysitter carries the pairing onto its fresh task.
+	r.tools.Post("t1", toolbox.Call{
+		Kind: toolbox.KindRevive, AgentID: "agent-orchestrator",
+		To: "watcher", Text: "one more watch",
+	})
+	tasks := New(r).toolTasks(ctx, "t1", "agent-orchestrator", nil, nil)
+	if len(tasks) != 1 || tasks[0].Role != contracts.RoleBabysitter || tasks[0].Babysit != "implementer" {
+		t.Fatalf("revived tasks = %+v, want the babysitter carrying its pairing", tasks)
+	}
+	if got := babysitterAppendix(tasks[0], roster); !strings.Contains(got, "babysitting agent implementer") {
+		t.Fatalf("revived babysitter appendix = %q, want its pair named", got)
+	}
+}
+
+// Two babysitters claiming one executor in one batch: the first pairs, the
+// second is refused visibly instead of silently colliding on the roster key.
+func TestSecondBabysitterOnOneExecutorIsRefused(t *testing.T) {
+	r, _, _ := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
+	tasks := []contracts.DispatchTask{
+		{AgentID: "agent-implementer", Name: "implementer", Role: contracts.RoleExecutor, Task: "implement it"},
+		{AgentID: "agent-watcher", Name: "watcher", Role: contracts.RoleBabysitter, Babysit: "implementer", Task: "watch it"},
+		{AgentID: "agent-second", Name: "second", Role: contracts.RoleBabysitter, Babysit: "implementer", Task: "also watch it"},
+	}
+	got := New(r).resolveBabysitPairings(context.Background(), "t1", "agent-orchestrator", tasks, []contracts.AgentID{"agent-watcher", "agent-second"})
+	if len(got) != 2 {
+		t.Fatalf("tasks = %+v, want the executor and the first babysitter only", got)
+	}
+	var refused bool
+	for _, e := range r.logs.Entries("t1") {
+		if e.Kind == contracts.LogError && strings.Contains(e.Text, "already has a babysitter") {
+			refused = true
+		}
+	}
+	if !refused {
+		t.Fatalf("lead log has no duplicate-babysitter refusal: %+v", r.logs.Entries("t1"))
+	}
+}
+
+// toolCallKey distinguishes dispatches that differ only in their pairing and
+// identical calls from different callers, so neither collapses into the
+// other's dedup slot.
+func TestToolCallKeyDistinguishesBabysitAndCaller(t *testing.T) {
+	base := toolbox.Call{
+		Kind: toolbox.KindDispatch, AgentID: "agent-orchestrator",
+		Role: contracts.RoleBabysitter, Name: "watcher", Task: "watch it",
+	}
+	withBabysit := base
+	withBabysit.Babysit = "implementer"
+	otherBabysit := base
+	otherBabysit.Babysit = "researcher"
+	if toolCallKey(base) == toolCallKey(withBabysit) || toolCallKey(withBabysit) == toolCallKey(otherBabysit) {
+		t.Fatal("dispatches differing only in Babysit share a dedup key")
+	}
+	inboxA := toolbox.Call{Kind: toolbox.KindInbox, AgentID: "agent-implementer"}
+	inboxB := toolbox.Call{Kind: toolbox.KindInbox, AgentID: "agent-watcher"}
+	if toolCallKey(inboxA) == toolCallKey(inboxB) {
+		t.Fatal("two agents' inbox calls share a dedup key")
+	}
+}
+
+// A failed mailbox enable is audited, not discarded: the pair would
+// otherwise run with every message and inbox read refused and nothing
+// saying why. A closed engine stands in for the durable write failing.
+func TestBabysitterMailboxEnableFailureIsAudited(t *testing.T) {
+	r, eng, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
+	var audited []string
+	r.audit = func(kind string, fields map[string]any) { audited = append(audited, kind) }
+	disablePeerMailbox(t, r, ctx)
+	eng.Close()
+
+	r.ensureBabysitterMailbox(ctx, "t1", babysitterTasks())
+
+	found := false
+	for _, kind := range audited {
+		if kind == "babysitter.mailbox-enable-failed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("audit = %v, want babysitter.mailbox-enable-failed", audited)
+	}
+}
+
+// Two agents printing `tool inbox` in one pass each get their own refusal
+// line, instead of the second collapsing into the first's dedup slot.
+func TestPrintedInboxRefusalsDoNotCollapseAcrossAgents(t *testing.T) {
+	r, _, ctx := newHarness(t, `printf '{"type":"text","text":"ok"}\n'`)
+	r.tools.Post("t1", toolbox.Call{Kind: toolbox.KindInbox, AgentID: "agent-implementer"})
+	r.tools.Post("t1", toolbox.Call{Kind: toolbox.KindInbox, AgentID: "agent-watcher"})
+	New(r).toolTasks(ctx, "t1", "agent-orchestrator", nil, nil)
+	refused := map[contracts.AgentID]bool{}
+	for _, e := range r.logs.Entries("t1") {
+		if e.Kind == contracts.LogError && strings.Contains(e.Text, "tool inbox refused") {
+			refused[e.AgentID] = true
+		}
+	}
+	if !refused["agent-implementer"] || !refused["agent-watcher"] {
+		t.Fatalf("refusals = %+v, want one per caller", refused)
 	}
 }

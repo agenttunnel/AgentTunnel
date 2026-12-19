@@ -117,6 +117,82 @@ func TestProjectBabysitterPairingCarriesAcrossRedispatch(t *testing.T) {
 	}
 }
 
+// A babysitter's ref resolves against the latest agent carrying the name,
+// the same rule ResolveLogTarget uses — not the first ever to hold it.
+func TestProjectBabysitterNameResolvesToLatestAgent(t *testing.T) {
+	s := existingThread()
+	projectBabysitPayloads(t, s,
+		contracts.TaskDispatched{AgentID: "agent-impl1", Name: "implementer", Role: contracts.RoleExecutor, Task: "first build"},
+		contracts.TaskDispatched{AgentID: "agent-impl2", Name: "implementer", Role: contracts.RoleExecutor, Task: "second build"},
+		contracts.TaskDispatched{AgentID: "agent-watch", Name: "watcher", Role: contracts.RoleBabysitter, Task: "watch", Babysit: "implementer"},
+	)
+	if got := s.Agents["agent-impl2"].Babysit; got != "watcher" {
+		t.Fatalf("latest implementer babysit = %q, want watcher", got)
+	}
+	if got := s.Agents["agent-impl1"].Babysit; got != "" {
+		t.Fatalf("earlier implementer babysit = %q, want unpaired", got)
+	}
+}
+
+// A babysitter pairs only with an executor: a ref naming a babysitter or a
+// reviewer records no pairing on either row, in either dispatch order.
+func TestProjectBabysitterOnlyPairsWithExecutor(t *testing.T) {
+	// Babysitter -> babysitter, target first.
+	s := existingThread()
+	projectBabysitPayloads(t, s,
+		contracts.TaskDispatched{AgentID: "agent-other", Name: "other", Role: contracts.RoleBabysitter, Task: "other watch"},
+		contracts.TaskDispatched{AgentID: "agent-watch", Name: "watcher", Role: contracts.RoleBabysitter, Task: "watch", Babysit: "other"},
+	)
+	if got := s.Agents["agent-watch"].Babysit; got != "" {
+		t.Fatalf("babysitter->babysitter babysit = %q, want unpaired", got)
+	}
+	if got := s.Agents["agent-other"].Babysit; got != "" {
+		t.Fatalf("target babysitter babysit = %q, want unpaired", got)
+	}
+
+	// Babysitter -> reviewer, target first.
+	s2 := existingThread()
+	projectBabysitPayloads(t, s2,
+		contracts.TaskDispatched{AgentID: "agent-rev", Name: "reviewer-one", Role: contracts.RoleReviewer, Task: "review"},
+		contracts.TaskDispatched{AgentID: "agent-watch", Name: "watcher", Role: contracts.RoleBabysitter, Task: "watch", Babysit: "reviewer-one"},
+	)
+	if got := s2.Agents["agent-watch"].Babysit; got != "" {
+		t.Fatalf("babysitter->reviewer babysit = %q, want unpaired", got)
+	}
+	if got := s2.Agents["agent-rev"].Babysit; got != "" {
+		t.Fatalf("reviewer babysit = %q, want unpaired", got)
+	}
+
+	// Babysitter first, reviewer arrives later under the named name: the
+	// reverse scan must not pair them either.
+	s3 := existingThread()
+	projectBabysitPayloads(t, s3,
+		contracts.TaskDispatched{AgentID: "agent-watch", Name: "watcher", Role: contracts.RoleBabysitter, Task: "watch", Babysit: "worker"},
+		contracts.TaskDispatched{AgentID: "agent-rev", Name: "worker", Role: contracts.RoleReviewer, Task: "review"},
+	)
+	if got := s3.Agents["agent-rev"].Babysit; got != "" {
+		t.Fatalf("late reviewer babysit = %q, want unpaired", got)
+	}
+}
+
+// A babysitter already paired with one executor is not re-paired onto a
+// later agent that reuses the name it was waiting for: the reverse scan
+// consumes it.
+func TestProjectBabysitterNameReuseDoesNotStealPair(t *testing.T) {
+	s := existingThread()
+	projectBabysitPayloads(t, s,
+		contracts.TaskDispatched{AgentID: "agent-watch", Name: "watcher", Role: contracts.RoleBabysitter, Task: "watch", Babysit: "implementer"},
+		contracts.TaskDispatched{AgentID: "agent-impl1", Name: "implementer", Role: contracts.RoleExecutor, Task: "first build"},
+		contracts.TaskDispatched{AgentID: "agent-impl2", Name: "implementer", Role: contracts.RoleExecutor, Task: "second build"},
+	)
+	if got := s.Agents["agent-impl1"].Babysit; got != "watcher" {
+		t.Fatalf("first implementer babysit = %q, want watcher", got)
+	}
+	if got := s.Agents["agent-impl2"].Babysit; got != "" {
+		t.Fatalf("second implementer babysit = %q, want unpaired (pair already consumed)", got)
+	}
+}
+
 func TestProjectBabysitterPairingSurvivesReplay(t *testing.T) {
 	withCadence(t, 2)
 	dir, store := newTestFileStore(t)
