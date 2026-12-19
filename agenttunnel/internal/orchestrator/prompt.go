@@ -173,7 +173,9 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString("\n")
 	if peerMailbox {
 		st.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
-		st.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n")
+		st.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n\n")
+		st.WriteString("Messages land in the recipient's inbox at its next run. A running agent reads what is waiting for it mid-run, without waiting for that run, with:\n\n")
+		st.WriteString("  \"$AT_TOOL\" tool inbox\n")
 	}
 
 	var dy strings.Builder
@@ -223,6 +225,47 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 // BuildSubagentPrompt is SplitSubagentPrompt joined into one prompt.
 func BuildSubagentPrompt(role contracts.Role, task, userRequest, inherited, shared, reviews string, peerMailbox bool, teammates []contracts.MailboxPosted, steering []string) string {
 	return SplitSubagentPrompt(role, task, userRequest, inherited, shared, reviews, peerMailbox, teammates, steering).String()
+}
+
+// babysitterAppendix renders the pairing section a babysittered run carries,
+// on top of the generic prompt: a babysitter watches its paired executor
+// live, an executor with a babysitter asks it decisions mid-task. Empty when
+// the dispatch pairs nobody. The executor side names its babysitter by roster
+// name — the name the pairing's --babysit value resolves against — so the
+// mirror section does not depend on dispatch order within a pass.
+func babysitterAppendix(task contracts.DispatchTask, roster map[string]contracts.DispatchTask) string {
+	if task.Role == contracts.RoleBabysitter && strings.TrimSpace(task.Babysit) != "" {
+		var b strings.Builder
+		b.WriteString("\n\n## Babysitter pair\n")
+		fmt.Fprintf(&b, "You are babysitting agent %s, which runs concurrently with you in this thread and the same working tree. Watch it live:\n\n", task.Babysit)
+		fmt.Fprintf(&b, "  \"$AT_TOOL\" tool agent-logs --to %s\n", task.Babysit)
+		b.WriteString("and run read-only `git diff` (and `git status`, `git log`) in the shared worktree to see what it has changed so far. Poll both as it works; do not wait for it to finish.\n\n")
+		fmt.Fprintf(&b, "Send tips and answers to its questions with:\n\n  \"$AT_TOOL\" tool message --to %s --text \"<tip or answer>\"\n\n", task.Babysit)
+		b.WriteString("Expect questions from it the same way, and answer them so it never blocks. Stay read-mostly: watch and advise, and do not edit files or run state-changing git unless your task explicitly says so.\n")
+		return b.String()
+	}
+	if name, ok := babysitterFor(task, roster); ok {
+		var b strings.Builder
+		b.WriteString("\n\n## Babysitter pair\n")
+		fmt.Fprintf(&b, "Agent %s is your babysitter: a stronger model watching you live and coaching you. When a decision blocks you — an ambiguous requirement, a risky shortcut, a failing check you cannot explain — ask it instead of guessing:\n\n", name)
+		fmt.Fprintf(&b, "  \"$AT_TOOL\" tool message --to %s --text \"<question>\"\n\n", name)
+		b.WriteString("Then read its answer before coding on:\n\n  \"$AT_TOOL\" tool inbox\n\n")
+		b.WriteString("Keep working on anything independent while you wait, and weigh its tips alongside your task. If this thread has no peer mailbox, that pairing is off and the lead's word governs.\n")
+		return b.String()
+	}
+	return ""
+}
+
+// babysitterFor finds the babysitter paired with task, mirroring by roster
+// name: the paired executor's own dispatch names nobody, so the mirror is
+// resolved from the batch that carries the pairing.
+func babysitterFor(task contracts.DispatchTask, roster map[string]contracts.DispatchTask) (string, bool) {
+	for _, other := range roster {
+		if other.Role == contracts.RoleBabysitter && strings.TrimSpace(other.Babysit) != "" && other.Babysit == task.Name {
+			return other.Name, true
+		}
+	}
+	return "", false
 }
 
 // imagesNote renders attached images for a harness that cannot take them
@@ -361,6 +404,10 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 			b.WriteString("\n\nYou can also send a direct message to an agent you have dispatched — including one still waiting on its dependencies — or reply to one that wrote to you:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool message --to <agent name> --text \"<what to tell them>\"\n\n")
 			b.WriteString("A message to a waiting agent is delivered when its work starts, so dispatch first, then message. Messages from your agents arrive under \"## Peer messages\" in a later pass of this run.")
+		}
+		b.WriteString("\n\nBabysitter mode pairs a cheap-model executor with a stronger-model babysitter for live supervision: dispatch the executor, then dispatch the babysitter alongside it with --role babysitter --babysit <executor-name> [--model <big>] (plain --babysit <executor-name> when the role's configured model is already the big one). They run concurrently — the pairing is never a dependency. The pairing turns this thread's peer mailbox on. Use it when a task is well-scoped but error-prone enough that a cheap model needs watching; skip it when the executor can run unsupervised.")
+		if in.PeerMailbox {
+			b.WriteString("\n\nA babysitter watches live rather than after the fact: read its pair's log with `tool agent-logs` and the shared worktree's diff, coach it with tips, and answer its decision questions mid-task — the pair talk with `tool message`, and the executor reads answers with `tool inbox`. Expect the babysitter's questions and tips to land on its pair's prompts, not only yours.")
 		}
 		if in.Steer {
 			section(&b, "Steering a subagent")

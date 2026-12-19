@@ -18,6 +18,7 @@ const (
 	RoleFacilitator    RoleID = "facilitator"
 	RoleContextManager RoleID = "context-manager"
 	RoleDesigner       RoleID = "designer"
+	RoleBabysitter     RoleID = "babysitter"
 	// RoleWildcard is an agent the team lead defines: its dispatch carries a
 	// brief that becomes the agent's system prompt. The wire role stays this id.
 	RoleWildcard RoleID = "wildcard"
@@ -38,9 +39,9 @@ type Role struct {
 	Required     bool `json:"required,omitempty"`
 }
 
-// BuiltinRoles returns the nine roles AgentTunnel ships: orchestrator, planner,
+// BuiltinRoles returns the ten roles AgentTunnel ships: orchestrator, planner,
 // executor, tester (QA), reviewer, the council facilitator, the design thread's
-// designer, and the experimental context manager and wildcard.
+// designer, the babysitter, and the experimental context manager and wildcard.
 func BuiltinRoles() []Role {
 	return []Role{
 		{
@@ -118,6 +119,18 @@ func BuiltinRoles() []Role {
 			SystemPrompt: "You are a designer. Draw the system the user describes as mermaid diagrams, grounded in the " +
 				"repository: name real packages, files and types, and show how the parts connect. Prefer diagrams to prose. " +
 				"Do not edit files; your output is a design.",
+		},
+		{
+			ID:             RoleBabysitter,
+			Name:           "Babysitter",
+			Builtin:        true,
+			DefaultHarness: HarnessOpenCode,
+			SystemPrompt: "You are a babysitter. A paired small-model executor is implementing a task live, and you watch " +
+				"it: read its output log and the working tree's diff as it works, coach it with short tips when you see " +
+				"it heading the wrong way, and answer its decision questions mid-task so it never blocks. You stay " +
+				"read-mostly: watch and advise, and do not edit files or run state-changing git yourself unless the " +
+				"task explicitly says so. End with a compact report: CHECKS: commands run and pass/fail; CHANGED: files " +
+				"(none expected unless you edited); STATUS: done or blocked, with the reason.",
 		},
 		{
 			ID:             RoleContextManager,

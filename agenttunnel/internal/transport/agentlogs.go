@@ -1,12 +1,46 @@
 package transport
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 )
+
+// handleInboxCall answers a running agent's `tool inbox`: the messages
+// waiting for the caller, without draining them. A babysittered executor
+// reads its answers here mid-run — the one moment the prompt-building drain
+// cannot reach it. It respects the same thread gate as tool message, so a
+// thread with peer messaging off reads nothing; any agent may read its own
+// inbox, because the messages are addressed to it alone.
+func (s *Server) handleInboxCall(w http.ResponseWriter, r *http.Request, req toolCallRequest) {
+	if s.runner == nil {
+		http.Error(w, "peer messaging is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	msgs, err := s.runner.InboxMessages(r.Context(), req.ThreadID, req.AgentID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, orchestrator.ErrPeerMailboxDisabled) {
+			status = http.StatusBadRequest
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	type inboxMessage struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+		Body string `json:"body"`
+	}
+	rows := make([]inboxMessage, 0, len(msgs))
+	for _, m := range msgs {
+		rows = append(rows, inboxMessage{From: string(m.From), To: string(m.To), Body: m.Body})
+	}
+	s.envAudit(req, map[string]any{"count": len(rows)})
+	writeToolJSON(w, map[string]any{"ok": true, "messages": rows})
+}
 
 // handleAgentLogsCall serves agent-logs on behalf of a team lead: the full
 // output log of one dispatched subagent, oldest first. A lead asks for it when

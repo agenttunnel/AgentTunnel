@@ -130,6 +130,14 @@ type Runner struct {
 	notebooks     map[contracts.ThreadID]*notebookSlot
 	notebookStore *contextstore.NotebookStore
 
+	// babysitMu guards pairs, the babysitter pairings of the batch currently
+	// running per thread, keyed by thread then by the babysittered agent's
+	// roster name. A pairing is coordination, not scheduling: it never
+	// becomes a dependency, so the pair runs concurrently and neither waits
+	// on the other.
+	babysitMu sync.Mutex
+	pairs     map[contracts.ThreadID]map[string]contracts.DispatchTask
+
 	// btwSessions holds each thread's /btw side-conversation memory. The
 	// runner is shared daemon-wide, so a session is keyed by thread ID, never
 	// by agent: agent ids are thread-agnostic and would collide across
@@ -185,6 +193,7 @@ func NewRunner(d Deps) *Runner {
 		steers:        newSteerQueue(),
 		notebooks:     map[contracts.ThreadID]*notebookSlot{},
 		notebookStore: d.Notebooks,
+		pairs:         map[contracts.ThreadID]map[string]contracts.DispatchTask{},
 		btwSessions:   map[contracts.ThreadID]*btwSession{},
 		launchTurn:    d.LaunchThreadTurn,
 	}
@@ -308,9 +317,77 @@ func (r *Runner) Mailbox() *contextstore.Mailbox { return r.mailbox }
 // Logs exposes the per-agent log store.
 func (r *Runner) Logs() *logstore.Store { return r.logs }
 
+// ensureBabysitterMailbox turns the thread's peer mailbox on before a paired
+// babysitter runs, so its tips and the executor's questions can flow. The
+// durable CmdPeerMailboxSet is recorded only when the thread has it off, so a
+// restart does not replay a redundant enable and a thread that opted out
+// explicitly is the only one whose flag flips.
+func (r *Runner) ensureBabysitterMailbox(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) {
+	for _, t := range tasks {
+		if t.Role != contracts.RoleBabysitter || strings.TrimSpace(t.Babysit) == "" {
+			continue
+		}
+		if r.peerMailboxFor(ctx, threadID) {
+			return
+		}
+		on := true
+		_ = r.engine.Dispatch(context.WithoutCancel(ctx), contracts.Command{
+			ID: r.nextID(), Type: contracts.CmdPeerMailboxSet, ThreadID: threadID, PeerMailbox: &on,
+		})
+		r.auditLog("babysitter.mailbox-enabled", map[string]any{
+			"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit,
+		})
+		return
+	}
+}
+
+// registerPairs records a batch's babysitter pairings for the prompts of the
+// runs it starts, and returns the cleanup that forgets them when the batch
+// ends. The batch's tasks are the roster a pairing resolves against, so both
+// sides of a pair read the same batch.
+func (r *Runner) registerPairs(threadID contracts.ThreadID, tasks []contracts.DispatchTask) func() {
+	roster := make(map[string]contracts.DispatchTask, len(tasks))
+	for _, t := range tasks {
+		if t.Role == contracts.RoleBabysitter && strings.TrimSpace(t.Babysit) != "" {
+			roster[t.Babysit] = t
+		}
+	}
+	if len(roster) == 0 {
+		return func() {}
+	}
+	r.babysitMu.Lock()
+	if r.pairs == nil {
+		r.pairs = map[contracts.ThreadID]map[string]contracts.DispatchTask{}
+	}
+	prev, hadPrev := r.pairs[threadID]
+	r.pairs[threadID] = roster
+	r.babysitMu.Unlock()
+	return func() {
+		r.babysitMu.Lock()
+		defer r.babysitMu.Unlock()
+		if hadPrev {
+			r.pairs[threadID] = prev
+		} else {
+			delete(r.pairs, threadID)
+		}
+	}
+}
+
+// babysitterRoster snapshots the pairings of the batch running on a thread.
+func (r *Runner) babysitterRoster(threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	r.babysitMu.Lock()
+	defer r.babysitMu.Unlock()
+	out := make(map[string]contracts.DispatchTask, len(r.pairs[threadID]))
+	for name, t := range r.pairs[threadID] {
+		out[name] = t
+	}
+	return out
+}
+
 // Dispatch registers each task as an agent in the engine (creating the agent
 // records) before execution.
 func (r *Runner) Dispatch(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) error {
+	r.ensureBabysitterMailbox(ctx, threadID, tasks)
 	for _, t := range tasks {
 		task := t
 		if task.Harness == "" {
@@ -371,6 +448,7 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 	if len(tasks) == 0 {
 		return results, nil
 	}
+	defer r.registerPairs(threadID, tasks)()
 	status := r.threadStatuses(ctx, threadID, tasks)
 	for _, t := range tasks {
 		status[t.Name] = contracts.AgentPending
@@ -703,6 +781,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
+	prompt += babysitterAppendix(t, r.babysitterRoster(threadID))
 	prompt += r.generalAppendix(ctx, threadID, false)
 	if r.fluidUI() {
 		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent

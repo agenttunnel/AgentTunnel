@@ -251,6 +251,7 @@ func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Cal
 		Model:         call.Model,
 		Pipeline:      contracts.PipelineID(call.Lane),
 		DependsOn:     call.DependsOn,
+		Babysit:       call.Babysit,
 	}
 	return task, true
 }
@@ -308,10 +309,11 @@ func (o *Orchestrator) recordSpawnRequest(threadID contracts.ThreadID, call tool
 		Model:       call.Model,
 		Lane:        call.Lane,
 		DependsOn:   call.DependsOn,
+		Babysit:     call.Babysit,
 	}) {
 		o.runner.auditLog("spawn.requested", map[string]any{
 			"threadId": string(threadID), "requester": string(call.AgentID),
-			"name": name, "role": string(role), "task": call.Task,
+			"name": name, "role": string(role), "task": call.Task, "babysit": call.Babysit,
 		})
 	} else {
 		// An identical request is already pending — usually a command that was
@@ -364,6 +366,7 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 		Model:         req.Model,
 		Pipeline:      contracts.PipelineID(req.Lane),
 		DependsOn:     req.DependsOn,
+		Babysit:       req.Babysit,
 	})
 	o.runner.auditLog("spawn.approved", map[string]any{
 		"threadId": string(threadID), "name": name,
@@ -379,7 +382,7 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 func toolCallKey(call toolbox.Call) string {
 	return strings.Join([]string{
 		string(call.Kind), call.Name, call.Task, call.Brief, call.Text, call.Harness,
-		call.Model, call.Lane, call.To, call.Thread, strings.Join(call.DependsOn, ","),
+		call.Model, call.Lane, call.To, call.Thread, call.Babysit, strings.Join(call.DependsOn, ","),
 	}, "\x00")
 }
 

@@ -18,6 +18,7 @@ type spawnRequest struct {
 	Model       string
 	Lane        string
 	DependsOn   []string
+	Babysit     string
 }
 
 // spawnStore holds pending spawn requests, partitioned by thread: the runner

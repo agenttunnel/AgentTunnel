@@ -107,6 +107,11 @@ const (
 	// KindThreadRead reads one thread's recent transcript for an agent on a
 	// General thread. Answered at once with the text; see handleThreadRead.
 	KindThreadRead Kind = "thread-read"
+	// KindInbox reads the caller's pending peer messages without draining
+	// them, so a running agent can read a babysitter's answers mid-run —
+	// the one moment a mailbox drain cannot reach it. Answered at once;
+	// see handleInboxCall.
+	KindInbox Kind = "inbox"
 )
 
 // IsReview reports whether a kind is a review-thread call.
@@ -130,6 +135,8 @@ type Call struct {
 	Harness   string            `json:"harness,omitempty"`
 	Model     string            `json:"model,omitempty"`
 	DependsOn []string          `json:"dependsOn,omitempty"`
+	// Babysit names the executor a babysitter dispatch pairs with.
+	Babysit string `json:"babysit,omitempty"`
 	// Brief is the agent definition a wildcard dispatch runs under.
 	Brief string `json:"brief,omitempty"`
 	Text  string `json:"text,omitempty"`

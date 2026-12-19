@@ -65,6 +65,29 @@ var (
 	ErrEmptyMessage        = errors.New("message text is required")
 )
 
+// InboxMessages returns one agent's pending peer messages without draining
+// them. A running agent reads its babysitter's answers mid-run through it:
+// the prompt-building drain only lands when a run starts, which is exactly
+// when a babysittered executor cannot wait. The durable mailbox keeps the
+// record either way. It respects the same thread gate as PostMessage, so a
+// thread with peer messaging off reads nothing.
+func (r *Runner) InboxMessages(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID) ([]contracts.MailboxPosted, error) {
+	if r.mailbox == nil {
+		return nil, errors.New("peer messaging is unavailable")
+	}
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if !st.PeerMailbox {
+		r.auditLog("mailbox.reject", map[string]any{
+			"threadId": string(threadID), "from": string(agent), "reason": "peer mailbox disabled",
+		})
+		return nil, ErrPeerMailboxDisabled
+	}
+	return r.mailbox.Inbox(threadID, agent), nil
+}
+
 // PostMessage delivers one peer message end to end: it resolves the recipient,
 // drops the message in the runtime mailbox so the next pass prompt sees it,
 // records the durable MailboxPosted event, and leaves a trail on the sender's
