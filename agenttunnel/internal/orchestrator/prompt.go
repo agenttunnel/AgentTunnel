@@ -245,7 +245,7 @@ func babysitterAppendix(task contracts.DispatchTask, roster map[string]contracts
 		b.WriteString("Check on changes, not on a timer: poll with --since <offset> (the reply's `next --since` line) so each poll returns only the lines since your last one, and only while its status is not terminal — the agent-logs reply carries the target's status. Once it is terminal, stop watching and finish with your own STATUS. If it is unknown or missing, say so in your report instead of looping.\n\n")
 		b.WriteString("Its decision questions arrive the same way, in your inbox. Poll it while you watch:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool inbox\n\n")
-		b.WriteString("`tool inbox` returns every message still pending for you, including ones you already read — it does not drain, so a repeat across polls is not a new message; weigh it once. Messages read here mid-run are not redelivered at your next run.\n\n")
+		b.WriteString("`tool inbox` returns only messages you have not read yet. Each read advances your per-agent read cursor, and messages you read here mid-run are not redelivered at your next run.\n\n")
 		fmt.Fprintf(&b, "Send tips and answers to its questions with:\n\n  \"$AT_TOOL\" tool message --to %s --text \"<tip or answer>\"\n\n", task.Babysit)
 		b.WriteString("Answer its questions so it never blocks. Stay read-mostly: watch and advise, and do not edit files or run state-changing git unless your task explicitly says so.\n")
 		return b.String()
@@ -256,7 +256,7 @@ func babysitterAppendix(task contracts.DispatchTask, roster map[string]contracts
 		fmt.Fprintf(&b, "Agent %s is your babysitter: a stronger model watching you live and coaching you. When a decision blocks you — an ambiguous requirement, a risky shortcut, a failing check you cannot explain — ask it instead of guessing:\n\n", name)
 		fmt.Fprintf(&b, "  \"$AT_TOOL\" tool message --to %s --text \"<question>\"\n\n", name)
 		b.WriteString("Then read its answer before coding on:\n\n  \"$AT_TOOL\" tool inbox\n\n")
-		b.WriteString("Keep working on anything independent while you wait, and weigh its tips alongside your task. `tool inbox` returns every message still pending for you, including ones you already read — it does not drain, so a repeat across polls is not a new message; weigh it once. Messages read here mid-run are not redelivered at your next run. This pairing turned peer messaging on for the thread; if the user turns peer messaging off mid-run, your posts are refused visibly.\n")
+		b.WriteString("Keep working on anything independent while you wait, and weigh its tips alongside your task. `tool inbox` returns only messages you have not read yet. Each read advances your per-agent read cursor, and messages you read here mid-run are not redelivered at your next run. This pairing turned peer messaging on for the thread; if the user turns peer messaging off mid-run, your posts are refused visibly.\n")
 		return b.String()
 	}
 	return ""

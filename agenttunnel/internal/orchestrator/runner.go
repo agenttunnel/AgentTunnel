@@ -412,13 +412,18 @@ func (r *Runner) babysitterRoster(threadID contracts.ThreadID) map[string]contra
 }
 
 // promptBabysitterRoster is the appendix roster for one run: the live batch
-// roster merged with the pairings projected on the thread's agent rows, the
-// batch winning on a key both claim. The projected rows carry every pairing
-// the thread has recorded, so an executor re-run or a revived agent in a
-// later pass — with its pair absent from the batch — still gets its
-// appendix, and a second babysitter on one executor no longer collides on
-// the single batch key: state keeps both, keyed by each babysitter's roster
-// name via the babysit ref its pair resolves.
+// roster merged with the pairings recorded on the thread's projected agent
+// rows, batch-wins-over-projected, both halves keyed by the paired
+// executor's canonical ref (the babysitter's Babysit); projected rows only
+// fill keys the batch does not already claim. That is what lets an executor
+// re-run or a revived agent in a later pass — with its pair absent from the
+// batch — still get its appendix. Because the shared key is the executor,
+// not the babysitter, two babysitters on one executor do collide here:
+// dispatch refuses that within a batch, but a second pairing made in a
+// later pass collapses onto whichever projected row AgentOrder visits
+// first, while the projector's executor row records the newest babysitter
+// — so this roster and projected state can disagree on which babysitter a
+// pair names.
 func (r *Runner) promptBabysitterRoster(ctx context.Context, threadID contracts.ThreadID) map[string]contracts.DispatchTask {
 	out := r.babysitterRoster(threadID)
 	if r.engine == nil {
