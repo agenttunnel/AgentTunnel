@@ -301,6 +301,7 @@ func printFile(body io.Reader) int {
 type agentLogsReply struct {
 	Agent     string `json:"agent"`
 	Name      string `json:"name"`
+	Status    string `json:"status"`
 	Lines     int    `json:"lines"`
 	Truncated bool   `json:"truncated"`
 	Text      string `json:"text"`
@@ -318,6 +319,9 @@ func printAgentLogs(body io.Reader) int {
 	fmt.Print(reply.Text)
 	if reply.Text != "" && !strings.HasSuffix(reply.Text, "\n") {
 		fmt.Println()
+	}
+	if reply.Status != "" {
+		fmt.Fprintf(os.Stderr, "tool agent-logs: %s status: %s\n", reply.Name, reply.Status)
 	}
 	if reply.Truncated {
 		agent := reply.Name

@@ -134,12 +134,13 @@ func TestHandleToolCallInbox(t *testing.T) {
 	}
 	runner.Mailbox().SetEnabled(true)
 
-	// The babysitter posts a tip; the executor reads it mid-run.
+	// The babysitter posts a tip; the executor reads it mid-run. Reads are
+	// loopback-only (the agent id is self-attested), so they post local.
 	rec := postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-watcher","kind":"message","to":"implementer","text":"watch the retry loop"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("post tip: status=%d body=%q", rec.Code, rec.Body.String())
 	}
-	rec = postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
+	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("read inbox: status=%d body=%q", rec.Code, rec.Body.String())
 	}
@@ -148,14 +149,19 @@ func TestHandleToolCallInbox(t *testing.T) {
 		t.Fatalf("inbox body = %q", body)
 	}
 	// Reading does not drain: a second read answers the same.
-	rec = postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
+	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "watch the retry loop") {
 		t.Fatalf("second read: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 	// The babysitter's own inbox is empty.
-	rec = postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-watcher","kind":"inbox"}`)
+	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-watcher","kind":"inbox"}`)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "watch the retry loop") {
 		t.Fatalf("watcher inbox: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	// A remote peer naming the executor must not read its mail.
+	rec = postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote read: status=%d body=%q, want 403", rec.Code, rec.Body.String())
 	}
 
 	// Gate off: refused like a post, nothing read.
@@ -163,7 +169,7 @@ func TestHandleToolCallInbox(t *testing.T) {
 	if err := eng.Dispatch(ctx, contracts.Command{ID: "c2", Type: contracts.CmdPeerMailboxSet, ThreadID: "t1", PeerMailbox: &off}); err != nil {
 		t.Fatalf("disable peer mailbox: %v", err)
 	}
-	rec = postToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
+	rec = postLocalToolCall(t, srv, `{"threadId":"t1","agentId":"agent-implementer","kind":"inbox"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "peer mailbox is disabled for this thread") {
 		t.Fatalf("gate off: status=%d body=%q", rec.Code, rec.Body.String())
 	}

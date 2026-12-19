@@ -54,7 +54,10 @@ type Agent struct {
 	PipelineID        PipelineID `json:"pipelineId,omitempty"`
 	Task              string     `json:"task"`
 	DependsOn         []string   `json:"dependsOn,omitempty"`
-	// Babysit pairs agents in babysitter mode: on a babysitter, the executor it watches as dispatched; on that executor, its babysitter; empty when unpaired.
+	// Babysit pairs agents in babysitter mode: on a babysitter, the paired
+	// executor's roster name; on that executor, its babysitter; empty when
+	// unpaired. Pairing is lifetime-scoped: the projector carries it across
+	// re-dispatch, so an empty value on a later dispatch never clears it.
 	Babysit string      `json:"babysit,omitempty"`
 	Status  AgentStatus `json:"status"`
 	// Reason says why the latest status change happened, e.g. why it failed.

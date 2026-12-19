@@ -17,17 +17,38 @@ func TestAgentLogsGates(t *testing.T) {
 	if err := eng.Dispatch(ctx, contracts.Command{ID: "c0", Type: contracts.CmdThreadCreate, ThreadID: "t1"}); err != nil {
 		t.Fatalf("create thread: %v", err)
 	}
-	if err := runner.Dispatch(ctx, "t1", []contracts.DispatchTask{{
-		AgentID: "agent-hub", Name: "hub", Role: contracts.RoleExecutor, Task: "hub work",
-	}}); err != nil {
-		t.Fatalf("dispatch hub: %v", err)
+	if err := runner.Dispatch(ctx, "t1", []contracts.DispatchTask{
+		{AgentID: "agent-hub", Name: "hub", Role: contracts.RoleExecutor, Task: "hub work"},
+		{AgentID: "agent-watcher", Name: "watcher", Role: contracts.RoleBabysitter, Babysit: "hub", Task: "watch the hub"},
+		{AgentID: "agent-other", Name: "other", Role: contracts.RoleExecutor, Task: "other work"},
+		{AgentID: "agent-lonely", Name: "lonely", Role: contracts.RoleBabysitter, Task: "watch nobody"},
+	}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	now := time.Unix(0, 0).UTC()
+	if err := runner.Logs().Append("t1", contracts.LogEntry{AgentID: "agent-hub", Kind: contracts.LogText, Text: "hub line", At: now}); err != nil {
+		t.Fatalf("append: %v", err)
 	}
 
-	// A subagent's call is refused, as is an anonymous one.
-	for _, agentID := range []string{"agent-hub", ""} {
-		body := `{"threadId":"t1","agentId":"` + agentID + `","kind":"agent-logs","to":"hub"}`
+	// A subagent's call is refused, as is an anonymous one, as is a babysitter
+	// paired with a different agent, and an unpaired babysitter.
+	for _, tc := range []struct{ agentID, to string }{
+		{"agent-hub", "hub"},
+		{"", "hub"},
+		{"agent-watcher", "other"},
+		{"agent-lonely", "hub"},
+	} {
+		body := `{"threadId":"t1","agentId":"` + tc.agentID + `","kind":"agent-logs","to":"` + tc.to + `"}`
 		if rec := postLocalToolCall(t, srv, body); rec.Code != http.StatusForbidden {
-			t.Fatalf("subagent call (%q) = %d, want 403", agentID, rec.Code)
+			t.Fatalf("call (%q -> %q) = %d, want 403", tc.agentID, tc.to, rec.Code)
+		}
+	}
+	// A babysitter paired with the target may read its log live, by name or id.
+	for _, to := range []string{"hub", "agent-hub"} {
+		body := `{"threadId":"t1","agentId":"agent-watcher","kind":"agent-logs","to":"` + to + `"}`
+		rec := postLocalToolCall(t, srv, body)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "hub line") {
+			t.Fatalf("paired babysitter call (to %q) = %d body=%q, want 200 with the log", to, rec.Code, rec.Body.String())
 		}
 	}
 	// The agent id is self-declared, so the peer decides: a remote lead is

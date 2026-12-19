@@ -341,10 +341,17 @@ func (r *Runner) ensureBabysitterMailbox(ctx context.Context, threadID contracts
 	}
 }
 
-// registerPairs records a batch's babysitter pairings for the prompts of the
-// runs it starts, and returns the cleanup that forgets them when the batch
-// ends. The batch's tasks are the roster a pairing resolves against, so both
-// sides of a pair read the same batch.
+// registerPairs merges a batch's babysitter pairings into the thread's live
+// roster for the prompts of the runs it starts, and returns the cleanup that
+// forgets this batch's entries when the batch ends. Merging (rather than
+// replacing the roster) keeps two overlapping batches on one thread from
+// stealing each other's pairings: each cleanup removes only its own keys, so
+// completion order between batches does not matter. A key both batches claim
+// (the same babysit ref) belongs to the later registration until its cleanup
+// removes it; the earlier batch's pairing for that ref is gone with it, which
+// only matters if one thread runs two babysitters over one executor at once.
+// The batch's tasks are the roster a pairing resolves against, so both sides
+// of a pair read the same batch.
 func (r *Runner) registerPairs(threadID contracts.ThreadID, tasks []contracts.DispatchTask) func() {
 	roster := make(map[string]contracts.DispatchTask, len(tasks))
 	for _, t := range tasks {
@@ -359,15 +366,30 @@ func (r *Runner) registerPairs(threadID contracts.ThreadID, tasks []contracts.Di
 	if r.pairs == nil {
 		r.pairs = map[contracts.ThreadID]map[string]contracts.DispatchTask{}
 	}
-	prev, hadPrev := r.pairs[threadID]
-	r.pairs[threadID] = roster
+	live, ok := r.pairs[threadID]
+	if !ok {
+		live = map[string]contracts.DispatchTask{}
+		r.pairs[threadID] = live
+	}
+	for key, t := range roster {
+		live[key] = t
+	}
 	r.babysitMu.Unlock()
+	keys := make([]string, 0, len(roster))
+	for key := range roster {
+		keys = append(keys, key)
+	}
 	return func() {
 		r.babysitMu.Lock()
 		defer r.babysitMu.Unlock()
-		if hadPrev {
-			r.pairs[threadID] = prev
-		} else {
+		current, ok := r.pairs[threadID]
+		if !ok {
+			return
+		}
+		for _, key := range keys {
+			delete(current, key)
+		}
+		if len(current) == 0 {
 			delete(r.pairs, threadID)
 		}
 	}
@@ -896,12 +918,13 @@ func (r *Runner) postAgentCall(threadID contracts.ThreadID, from contracts.Agent
 // routedPrintedKind reports whether a printed tool command from a subagent is
 // an action to route rather than findings. Dispatch and spawn become gated
 // spawn requests in the drain, and approve/reject from a non-lead are ignored
-// with an audit; message forwards through the mailbox. Review calls apply at
-// once rather than queueing. Every other kind a subagent prints stays its
-// findings.
+// with an audit; message forwards through the mailbox. Inbox rides the queue
+// so the drain can refuse it where the caller reads it — a printed line can
+// never read mid-run. Review calls apply at once rather than queueing. Every
+// other kind a subagent prints stays its findings.
 func routedPrintedKind(k toolbox.Kind) bool {
 	switch k {
-	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject,
+	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject, toolbox.KindInbox,
 		toolbox.KindReviewComment, toolbox.KindReviewReply, toolbox.KindReviewResolve:
 		return true
 	default:

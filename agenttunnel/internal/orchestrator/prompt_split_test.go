@@ -76,6 +76,8 @@ func TestPromptSplitLeadDynamicFollowsStatic(t *testing.T) {
 
 // The subagent's static half is byte-identical across tasks, notebooks, steers
 // and teammate messages; the task, request and volatile context follow it.
+// The mid-run inbox read is not in the static half: it ships only in the
+// babysitter appendices, so ordinary mailbox agents keep the smaller prompt.
 func TestPromptSplitSubagentStaticIsStableAcrossRuns(t *testing.T) {
 	role := contracts.Role{SystemPrompt: "subagent role"}
 	first := SplitSubagentPrompt(role, "TASK-ONE", "REQUEST-ONE", "INHERITED-ONE", "NOTEBOOK-ONE", "REVIEW-ONE", true,
@@ -84,6 +86,9 @@ func TestPromptSplitSubagentStaticIsStableAcrossRuns(t *testing.T) {
 		[]contracts.MailboxPosted{{From: "b", Body: "TEAMMATE-TWO"}}, nil)
 	if first.Static != later.Static {
 		t.Fatalf("subagent static halves differ:\n--- first\n%s\n--- later\n%s", first.Static, later.Static)
+	}
+	if strings.Contains(first.Static, "tool inbox") {
+		t.Fatalf("subagent static half documents the paired-only inbox read:\n%s", first.Static)
 	}
 	for _, volatile := range []string{"TASK-", "REQUEST-", "NOTEBOOK", "REVIEW", "TEAMMATE", "STEER", "INHERITED"} {
 		if strings.Contains(first.Static, volatile) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 )
 
@@ -14,8 +15,15 @@ import (
 // reads its answers here mid-run — the one moment the prompt-building drain
 // cannot reach it. It respects the same thread gate as tool message, so a
 // thread with peer messaging off reads nothing; any agent may read its own
-// inbox, because the messages are addressed to it alone.
+// inbox, because the messages are addressed to it alone. The agent id is
+// self-attested, so the read is confined to loopback peers like agent-logs:
+// a remote caller holding the daemon token must not read another agent's
+// pending mail by naming it.
 func (s *Server) handleInboxCall(w http.ResponseWriter, r *http.Request, req toolCallRequest) {
+	if !isLoopbackPeer(r) {
+		http.Error(w, "tool calls are accepted only from this machine", http.StatusForbidden)
+		return
+	}
 	if s.runner == nil {
 		http.Error(w, "peer messaging is unavailable", http.StatusServiceUnavailable)
 		return
@@ -42,11 +50,34 @@ func (s *Server) handleInboxCall(w http.ResponseWriter, r *http.Request, req too
 	writeToolJSON(w, map[string]any{"ok": true, "messages": rows})
 }
 
+// pairedBabysitter reports whether callerID is a babysitter paired with the
+// agent `to` names, in either direction: the caller's Babysit ref resolves
+// to the target, or the target's Babysit ref resolves back to the caller.
+// Refs match by agent id or roster name, the same refs the projector
+// accepts for a pairing.
+func pairedBabysitter(st *domain.ThreadState, callerID contracts.AgentID, to string) bool {
+	caller, ok := st.Agents[callerID]
+	if !ok || caller.Role != contracts.RoleBabysitter {
+		return false
+	}
+	targetID, ok := orchestrator.ResolveLogTarget(st, to)
+	if !ok {
+		return false
+	}
+	target := st.Agents[targetID]
+	names := func(ref string, a contracts.Agent) bool {
+		ref = strings.TrimSpace(ref)
+		return ref != "" && (ref == string(a.ID) || (a.Name != "" && ref == a.Name))
+	}
+	return names(caller.Babysit, target) || names(target.Babysit, caller)
+}
+
 // handleAgentLogsCall serves agent-logs on behalf of a team lead: the full
 // output log of one dispatched subagent, oldest first. A lead asks for it when
-// a result summary is missing detail. Only a lead on this machine may call it;
-// a remote peer's or a subagent's call is refused here, not queued, so the
-// refusal reaches the caller.
+// a result summary is missing detail. A babysitter paired with the target may
+// read its pair's log the same way — watching that log live is its job; every
+// other caller is refused. Only a caller on this machine may call it; a remote
+// peer's call is refused here, not queued, so the refusal reaches the caller.
 //
 // Name resolution and log rendering are shared with the revive tool
 // (orchestrator.ResolveLogTarget, orchestrator.RenderAgentLog), so the same
@@ -57,27 +88,42 @@ func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req
 		http.Error(w, "tool calls are accepted only from this machine", http.StatusForbidden)
 		return
 	}
+	to := strings.TrimSpace(req.To)
+	var st *domain.ThreadState
 	if !orchestrator.IsLead(req.AgentID) {
-		http.Error(w, "only the orchestrator can read a subagent's logs", http.StatusForbidden)
-		return
+		// A non-lead may read only its paired executor's log. That check
+		// needs the thread state, and any failure to establish the pairing
+		// is a flat refusal: a non-lead learns nothing about the thread.
+		if s.engine == nil {
+			http.Error(w, "only the orchestrator or that agent's paired babysitter can read its logs", http.StatusForbidden)
+			return
+		}
+		loaded, err := s.engine.State(r.Context(), req.ThreadID)
+		if err != nil || !loaded.Exists || !pairedBabysitter(loaded, req.AgentID, to) {
+			http.Error(w, "only the orchestrator or that agent's paired babysitter can read its logs", http.StatusForbidden)
+			return
+		}
+		st = loaded
 	}
 	if s.runner == nil {
 		http.Error(w, "agent logs are unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	to := strings.TrimSpace(req.To)
 	if to == "" {
 		http.Error(w, "to is required", http.StatusBadRequest)
 		return
 	}
-	st, err := s.engine.State(r.Context(), req.ThreadID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if !st.Exists {
-		http.Error(w, "unknown thread "+string(req.ThreadID), http.StatusBadRequest)
-		return
+	if st == nil {
+		var err error
+		st, err = s.engine.State(r.Context(), req.ThreadID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !st.Exists {
+			http.Error(w, "unknown thread "+string(req.ThreadID), http.StatusBadRequest)
+			return
+		}
 	}
 	id, ok := orchestrator.ResolveLogTarget(st, to)
 	var entries []contracts.LogEntry
@@ -98,6 +144,7 @@ func (s *Server) handleAgentLogsCall(w http.ResponseWriter, r *http.Request, req
 	s.envAudit(req, map[string]any{"target": string(id)})
 	writeToolJSON(w, map[string]any{
 		"ok": true, "agent": string(id), "name": name,
-		"lines": len(entries), "truncated": truncated, "text": text,
+		"status": string(st.Agents[id].Status),
+		"lines":  len(entries), "truncated": truncated, "text": text,
 	})
 }

@@ -54,20 +54,28 @@ func safeName(name string) string {
 // lead's dispatch or spawn becomes a task, and a subagent's proposal pends
 // until the lead decides it.
 //
-// `minted` lists dispatches already built for this pass (protocol dispatches;
-// tasks carried in from the pre-pass drain) that join the returned set and act
-// as resolution candidates a peer message can name; `claimed` adds further
-// names the surrounding batch has already taken. Wave bookkeeping — status,
-// results, dependency resolution — is name-keyed, so names stay unique across
-// the whole pass batch.
+// `minted` lists dispatches already built for this pass (protocol dispatches)
+// that join the returned set and act as resolution candidates a peer message
+// can name; `claimed` adds further names the surrounding batch has already
+// taken. Wave bookkeeping — status, results, dependency resolution — is
+// name-keyed, so names stay unique across the whole pass batch.
 func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadID, orchID contracts.AgentID, minted []contracts.DispatchTask, claimed map[string]bool) []contracts.DispatchTask {
 	tasks := append([]contracts.DispatchTask(nil), minted...)
 	names := map[string]bool{}
 	for name := range claimed {
 		names[name] = true
 	}
+	// Agent ids of babysitter dispatches whose pairing resolves after the loop,
+	// once every batch name is final: the protocol dispatches minted above plus
+	// every dispatch this drain adds. Validation is keyed by id rather than
+	// slice position, so a task appended later in the drain cannot shift which
+	// task is checked.
+	var babysitters []contracts.AgentID
 	for _, t := range minted {
 		names[t.Name] = true
+		if t.Role == contracts.RoleBabysitter {
+			babysitters = append(babysitters, t.AgentID)
+		}
 	}
 	used := o.threadNameSet(ctx, threadID)
 	taken := func(name string) bool { return used[name] || names[name] }
@@ -85,6 +93,15 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 		owner := orchID
 		if isLeadID(call.AgentID) {
 			owner = call.AgentID
+		}
+		// A babysitter dispatch's pairing is resolved only once the whole
+		// drain has minted its names, so it is validated and canonicalized
+		// after the loop (resolveBabysitPairings); until then the task
+		// carries the ref as dispatched.
+		deferBabysit := func(task contracts.DispatchTask) {
+			if task.Role == contracts.RoleBabysitter {
+				babysitters = append(babysitters, task.AgentID)
+			}
 		}
 		// An empty agent id arrives from printed lines only after the lead's
 		// id was stamped on, and from curls outside an agent session, which
@@ -153,6 +170,7 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 				}
 				if task, ok := o.dispatchTask(owner, call, taken, func(n string) bool { return names[n] }); ok {
 					names[task.Name] = true
+					deferBabysit(task)
 					tasks = append(tasks, task)
 				}
 				continue
@@ -183,6 +201,16 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 				tasks = append(tasks, task)
 			}
 
+		case toolbox.KindInbox:
+			// A printed inbox line cannot read mid-run: only the executed
+			// tool answers at once, and a printed line is never executed.
+			// Say so in the caller's log, like the message and revive
+			// refusals, or the agent waits forever for an answer it
+			// believes it already read.
+			line := "tool inbox refused: printed 'tool inbox' lines are ignored; run \"$AT_TOOL\" tool inbox from your shell — a printed line cannot read mid-run"
+			_ = o.runner.logs.Append(threadID, contracts.LogEntry{AgentID: call.AgentID, Kind: contracts.LogError, Text: line, At: o.runner.clock()})
+			o.runner.publishOutput(threadID, call.AgentID, contracts.LogError, line)
+
 		case KindThreadRelaunch:
 			// A refused relaunch reaches the caller as tool error text, like a
 			// rejected peer message: the turn survives, the model learns why.
@@ -203,7 +231,94 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 			o.runner.publishOutput(threadID, call.AgentID, kind, label)
 		}
 	}
+	tasks = o.resolveBabysitPairings(ctx, threadID, orchID, tasks, babysitters)
 	return tasks
+}
+
+// resolveBabysitPairings canonicalizes each babysitter dispatch in the batch
+// to the final roster name of its paired executor and drops the ones that
+// cannot pair. The batch is the protocol dispatches minted for this pass plus
+// every task the drain built; a ref resolves against it by name or agent id
+// first, then against the thread roster, so a babysitter may watch an executor
+// dispatched in an earlier pass. The canonical name is what DispatchTask.Babysit
+// records, and the name every downstream consumer (projector, prompt pairing)
+// resolves against. A babysitter with an empty ref, or one whose ref names
+// nobody, is refused in the lead's log and mints no task: it must not run
+// silently unpaired, and must not enable the mailbox on its behalf. Executor
+// tasks are unaffected either way.
+//
+// Protocol dispatches are seeded by agent id like every dispatch the drain
+// builds, so a protocol babysitter gets the same validation; nothing assumes
+// its minted name makes it a no-op. Tasks carried in from the pre-pass drain
+// are not re-resolved here — the drain that minted them already did.
+func (o *Orchestrator) resolveBabysitPairings(ctx context.Context, threadID contracts.ThreadID, orchID contracts.AgentID, tasks []contracts.DispatchTask, babysitters []contracts.AgentID) []contracts.DispatchTask {
+	if len(babysitters) == 0 {
+		return tasks
+	}
+	byName := make(map[string]int, len(tasks))
+	byID := make(map[contracts.AgentID]int, len(tasks))
+	for i, t := range tasks {
+		byName[t.Name] = i
+		byID[t.AgentID] = i
+	}
+	st, _ := o.runner.engine.State(ctx, threadID)
+	refuse := map[int]bool{}
+	for _, id := range babysitters {
+		idx, ok := byID[id]
+		if !ok {
+			continue
+		}
+		t := tasks[idx]
+		ref := strings.TrimSpace(t.Babysit)
+		if ref == "" {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: role \"babysitter\" (%s) needs --babysit <executor-name>: a babysitter without a pair watches nothing", t.Name))
+			refuse[idx] = true
+			continue
+		}
+		if j, ok := byName[ref]; ok && j != idx {
+			tasks[idx].Babysit = tasks[j].Name
+			continue
+		}
+		if j, ok := byID[contracts.AgentID(ref)]; ok && j != idx {
+			tasks[idx].Babysit = tasks[j].Name
+			continue
+		}
+		if st != nil {
+			if a, ok := st.Agents[contracts.AgentID(ref)]; ok && a.ID != t.AgentID {
+				tasks[idx].Babysit = a.Name
+				if tasks[idx].Babysit == "" {
+					tasks[idx].Babysit = string(a.ID)
+				}
+				continue
+			}
+			found := false
+			for _, id := range st.AgentOrder {
+				if id == t.AgentID {
+					continue
+				}
+				if a, ok := st.Agents[id]; ok && a.Name != "" && a.Name == ref {
+					tasks[idx].Babysit = a.Name
+					found = true
+					break
+				}
+			}
+			if found {
+				continue
+			}
+		}
+		o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s pairs with %q, but no agent with that name or id is in this batch or on this thread; name the executor first (dispatch it with --name)", t.Name, ref))
+		refuse[idx] = true
+	}
+	if len(refuse) == 0 {
+		return tasks
+	}
+	kept := tasks[:0]
+	for i, t := range tasks {
+		if !refuse[i] {
+			kept = append(kept, t)
+		}
+	}
+	return kept
 }
 
 // refuseDispatch tells the lead, in its own log, why a dispatch did not run, so
@@ -217,7 +332,9 @@ func (o *Orchestrator) refuseDispatch(threadID contracts.ThreadID, agentID contr
 // empty ones. An unnamed dispatch gets a docker-style name that `taken` reports
 // as unused; a named one keeps the lead's name, which dependencies refer to. A
 // name the batch already holds gets a numeric suffix: wave bookkeeping is
-// keyed by name, so two tasks under one name would read as one.
+// keyed by name, so two tasks under one name would read as one. Babysit is
+// carried verbatim here: its ref is canonicalized to the final executor name
+// by resolveBabysitPairings once the whole drain has minted its names.
 func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken, inBatch func(string) bool) (contracts.DispatchTask, bool) {
 	if strings.TrimSpace(call.Task) == "" {
 		return contracts.DispatchTask{}, false
@@ -309,11 +426,10 @@ func (o *Orchestrator) recordSpawnRequest(threadID contracts.ThreadID, call tool
 		Model:       call.Model,
 		Lane:        call.Lane,
 		DependsOn:   call.DependsOn,
-		Babysit:     call.Babysit,
 	}) {
 		o.runner.auditLog("spawn.requested", map[string]any{
 			"threadId": string(threadID), "requester": string(call.AgentID),
-			"name": name, "role": string(role), "task": call.Task, "babysit": call.Babysit,
+			"name": name, "role": string(role), "task": call.Task,
 		})
 	} else {
 		// An identical request is already pending — usually a command that was
@@ -366,7 +482,6 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 		Model:         req.Model,
 		Pipeline:      contracts.PipelineID(req.Lane),
 		DependsOn:     req.DependsOn,
-		Babysit:       req.Babysit,
 	})
 	o.runner.auditLog("spawn.approved", map[string]any{
 		"threadId": string(threadID), "name": name,
@@ -382,7 +497,7 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 func toolCallKey(call toolbox.Call) string {
 	return strings.Join([]string{
 		string(call.Kind), call.Name, call.Task, call.Brief, call.Text, call.Harness,
-		call.Model, call.Lane, call.To, call.Thread, call.Babysit, strings.Join(call.DependsOn, ","),
+		call.Model, call.Lane, call.To, call.Thread, strings.Join(call.DependsOn, ","),
 	}, "\x00")
 }
 
