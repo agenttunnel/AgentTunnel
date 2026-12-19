@@ -2548,9 +2548,9 @@ export default function App() {
   };
 
   /** Turns design mode on (a non-empty harness) or off (an empty harness);
-   * from the next turn one designer draws the system and changes nothing.
-   * Same flat params as thread.setSolo. */
-  const setDesign = async (rt: LeadRuntimeView | null) => {
+   * from the next turn the designers draw the system and change nothing.
+   * Same flat params as thread.setSolo, plus how many AutoPilot elects. */
+  const setDesign = async (rt: LeadRuntimeView | null, designers?: number) => {
     const rpc = rpcRef.current;
     if (!rpc || !activeId) return;
     const runtime = (r?: LeadRuntimeView | null) => ({
@@ -2559,7 +2559,11 @@ export default function App() {
       variant: r?.variant ?? "",
     });
     try {
-      await rpc.call("thread.setDesign", { threadId: activeId, ...runtime(rt) });
+      await rpc.call("thread.setDesign", {
+        threadId: activeId,
+        ...runtime(rt),
+        ...(designers === undefined ? {} : { designers }),
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -3008,7 +3012,9 @@ export default function App() {
   const composerTeamLabel =
     thread?.id === activeId && !composerHarness && (thread?.messages?.length ?? 0) > 0
       ? thread.designRuntime
-        ? "design"
+        ? thread.designers && thread.designers > 1
+          ? `design · ${thread.designers}`
+          : "design"
         : thread.planRuntimes?.length
           ? "plan"
           : "team"

@@ -7,7 +7,7 @@ import type {
   ThreadState,
   ThreadSummary,
 } from "../lib/appTypes";
-import { LEADS_HINT, planHint } from "../lib/launch";
+import { LEADS_HINT, MAX_DESIGNERS, designHint, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
@@ -23,8 +23,8 @@ export type ThreadSetupProps = {
   setSolo: (rt: LeadRuntimeView | null) => Promise<void>;
   /** Turns plan mode on with this panel of planners, or off with null. */
   setPlan: (rts: LeadRuntimeView[] | null) => Promise<void>;
-  /** Turns design mode on with this runtime, or off with null. */
-  setDesign: (rt: LeadRuntimeView | null) => Promise<void>;
+  /** Turns design mode on with this runtime and designer count, or off with null. */
+  setDesign: (rt: LeadRuntimeView | null, designers?: number) => Promise<void>;
   /** Replaces this thread's auto-mode allowlist; empty inherits the environment's. */
   setAutoApprovedModels: (models: Record<string, string[]>) => Promise<void>;
   /** Discovered models per harness, for the per-thread auto-mode picker. */
@@ -90,8 +90,12 @@ export function setupSummary(thread: ThreadState | null): string {
       const n = thread.planRuntimes?.length ?? 0;
       return `Plan · ${n} ${n === 1 ? "planner" : "planners"}`;
     }
-    case "design":
-      return `Design · ${runtimeLabel(thread.designRuntime)}`;
+    case "design": {
+      const n = thread.designers && thread.designers > 1 ? thread.designers : 1;
+      return n > 1
+        ? `Design · ${n} designers`
+        : `Design · ${runtimeLabel(thread.designRuntime)}`;
+    }
     default:
       return thread.autoMode ? "Multi-model · auto" : "Multi-model";
   }
@@ -369,6 +373,43 @@ export function PlanPickers({
       </button>
       <p className="hint">{planHint(panel.length)}</p>
     </div>
+  );
+}
+
+/** How many designers AutoPilot elects, as a segmented 1..MAX_DESIGNERS choice.
+ * Shared by the setup design block, the wizard and the launcher so the count
+ * reads the same everywhere. */
+export function DesignersStepper({
+  count,
+  onCount,
+  disabled,
+}: {
+  count: number;
+  onCount: (n: number) => void;
+  disabled?: boolean;
+}) {
+  const n = Math.min(Math.max(count || 1, 1), MAX_DESIGNERS);
+  return (
+    <>
+      <div className="role-edit">
+        <span className="rn">Designers</span>
+        <div className="view-toggle" role="group" aria-label="Designers">
+          {Array.from({ length: MAX_DESIGNERS }, (_, i) => i + 1).map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={n === v ? "primary" : undefined}
+              aria-pressed={n === v}
+              disabled={disabled}
+              onClick={() => n !== v && onCount(v)}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="hint">{designHint(n)}</p>
+    </>
   );
 }
 
@@ -679,16 +720,25 @@ export function ThreadSetup({
         />
       )}
       {settings && mode === "design" && (
-        <RuntimePickers
-          label="Designer"
-          disabled={!thread}
-          runtime={thread?.designRuntime}
-          setRuntime={setDesign}
-          refreshModels={refreshModels}
-          addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
-        />
+        <>
+          <RuntimePickers
+            label="Designer"
+            disabled={!thread}
+            runtime={thread?.designRuntime}
+            setRuntime={(rt) => setDesign(rt, thread?.designers)}
+            refreshModels={refreshModels}
+            addModel={addModel}
+            modelOptions={modelOptions}
+            harnessOptionsFor={harnessOptionsFor}
+          />
+          <DesignersStepper
+            count={thread?.designers ?? 1}
+            disabled={!thread}
+            onCount={(n) =>
+              thread?.designRuntime && void setDesign(thread.designRuntime, n)
+            }
+          />
+        </>
       )}
       {settings && mode === "team" && (
         <TeamSettings
