@@ -9,7 +9,7 @@ import { PathText } from "./PathText";
 export type TreeAgentFull = TreeAgent & { task: string; harness: string; model: string; pipelineId?: string };
 
 /** Which detail tab an open request lands on. */
-export type DetailTab = "output" | "tasks" | "usage";
+export type DetailTab = "output" | "tasks" | "usage" | "artifacts";
 
 type RowProps = {
   row: TreeRow<TreeAgentFull>;

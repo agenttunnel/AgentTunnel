@@ -201,6 +201,7 @@ func TestPipelineBuildAdvancesToReviewOfItsCheckout(t *testing.T) {
 	if _, err := f.call("pipeline.advance", map[string]any{"threadId": review}); err == nil {
 		t.Fatal("a review has no next stage")
 	}
+	f.agentSays(review, reviewOpener)
 	f.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "cache.go: evict on write"})
 	f.received(build, "cache.go: evict on write")
 

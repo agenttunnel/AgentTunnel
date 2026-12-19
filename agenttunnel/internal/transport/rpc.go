@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
@@ -98,6 +99,9 @@ type DispatcherDeps struct {
 	AutopilotServe *autopilot.Server
 	// Workflows stores saved workflows and their runs. Nil leaves them unavailable.
 	Workflows *workflow.Store
+	// Artifacts keeps the output of every workflow stage as an audit ledger. Nil
+	// leaves workflows unable to start.
+	Artifacts *artifact.Store
 	// BaseCtx is the daemon's lifetime context. Detached turns run against it,
 	// so a client socket closing cannot cancel them; only the daemon going
 	// away or thread.turn.stop can. Nil falls back to context.Background.
@@ -198,6 +202,7 @@ type Dispatcher struct {
 	knowledge      *knowledge.Graph
 	autopilotServe *autopilot.Server
 	workflows      *workflow.Store
+	artifacts      *artifact.Store
 	// fetch brings url and repo sources into a thread's folder; the zero value
 	// fetches public addresses only.
 	fetch sources.Fetcher
@@ -305,6 +310,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		knowledge:      d.Knowledge,
 		autopilotServe: d.AutopilotServe,
 		workflows:      d.Workflows,
+		artifacts:      d.Artifacts,
 		clock:          d.Clock,
 		statusTick:     d.StatusTick,
 		prBoard:        scm.NewBoard(scm.Fetch, prBoardTTL),
@@ -2518,6 +2524,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.reviewPublish(ctx, p)
+
+	case "artifact.list", "artifact.get", "artifact.export":
+		return d.artifactRPC(ctx, req.Method, req.Params)
 
 	case "pipeline.advance":
 		var p pipelineParams

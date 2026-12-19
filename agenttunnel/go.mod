@@ -8,6 +8,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.9
 	github.com/coder/websocket v1.8.15
 	github.com/mattn/go-runewidth v0.0.30
+	github.com/yuin/goldmark v1.7.16
 	go.mau.fi/whatsmeow v0.0.0-20261110152934-c88388f983b4
 	golang.org/x/net v0.61.0
 	golang.org/x/term v0.47.0

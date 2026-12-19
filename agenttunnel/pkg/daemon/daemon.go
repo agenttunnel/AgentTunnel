@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
@@ -173,6 +174,11 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workflows: %w", err)
 	}
+	// Stage outputs are an audit ledger per run, beside the runs they belong to.
+	artifacts, err := artifact.Open(filepath.Join(opts.StateDir, "artifacts"))
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: %w", err)
+	}
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
@@ -298,6 +304,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Knowledge:      graph,
 		AutopilotServe: autopilotServe,
 		Workflows:      workflows,
+		Artifacts:      artifacts,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,

@@ -52,6 +52,9 @@ type Run struct {
 	Status    RunStatus           `json:"status"`
 	Nodes     map[string]*NodeRun `json:"nodes"`
 	StartedAt time.Time           `json:"startedAt"`
+	// LedgerHead is the hash of the run ledger's newest record when the run was
+	// last saved. Verify requires it in the chain, so a cut tail is caught.
+	LedgerHead string `json:"ledgerHead,omitempty"`
 }
 
 // NodeRun is one node's progress. ThreadID is the stage thread the node writes
@@ -66,13 +69,26 @@ type NodeRun struct {
 	Loops int `json:"loops,omitempty"`
 	// LoopCap is set while the node waits because its loop reached the cap;
 	// a human answers it with approve or revise (an autopilot with a pick).
-	LoopCap  bool              `json:"loopCap,omitempty"`
-	Verdict  string            `json:"verdict,omitempty"`
-	Winner   string            `json:"winner,omitempty"`
-	Vars     map[string]string `json:"vars,omitempty"`
-	Report   string            `json:"report,omitempty"`
-	Feedback string            `json:"feedback,omitempty"`
-	Note     string            `json:"note,omitempty"`
+	LoopCap bool              `json:"loopCap,omitempty"`
+	Verdict string            `json:"verdict,omitempty"`
+	Winner  string            `json:"winner,omitempty"`
+	Vars    map[string]string `json:"vars,omitempty"`
+	Report  string            `json:"report,omitempty"`
+	// Artifact is the id of the artifact this node's output was recorded as, and
+	// ArtifactHash its hash. A revision clears both; the earlier artifacts stay
+	// in the run's ledger.
+	Artifact     string `json:"artifact,omitempty"`
+	ArtifactHash string `json:"artifactHash,omitempty"`
+	// Decision is the record of a human decision at this node: an approve or a
+	// pick. It is kept apart from Artifact, so the output the next stage reads
+	// is still the review or compare report that was signed off.
+	Decision     string `json:"decision,omitempty"`
+	DecisionHash string `json:"decisionHash,omitempty"`
+	Feedback     string `json:"feedback,omitempty"`
+	// FeedbackFrom is the artifact that sent Feedback back: a review's, or a
+	// human decision's.
+	FeedbackFrom string `json:"feedbackFrom,omitempty"`
+	Note         string `json:"note,omitempty"`
 }
 
 // ActionKind is what the transport must do.
@@ -101,14 +117,20 @@ type Action struct {
 type Outcome struct {
 	// Failed is set when an agent in the final turn failed.
 	Failed bool
+	// Note says why a failed node failed, when the caller knows better than
+	// "an agent failed"; for an autopilot, how its decision was reached, or why
+	// it was not.
+	Note string
 	// Verdict and Winner are parsed from the reply when the caller leaves
 	// them empty; Report falls back to the reply text.
 	Verdict string
 	Winner  string
 	Report  string
 	Vars    map[string]string
-	// Note says how an autopilot decision was reached, or why it was not.
-	Note string
+	// Artifact and ArtifactHash are the record of the stage's output. The
+	// caller appends it before StageDone, so a stage that completes has one.
+	Artifact     string
+	ArtifactHash string
 }
 
 // DecisionKind is what a human does at a paused node.
@@ -127,6 +149,11 @@ const (
 type Decision struct {
 	Action DecisionKind
 	Text   string
+	// Artifact and ArtifactHash are the record of this decision, appended by
+	// the caller before Decide. An approved gate, a pick, and a revision carry
+	// it on.
+	Artifact     string
+	ArtifactHash string
 }
 
 // defaultMaxLoops is a review's REVISE budget when its node sets none.
@@ -204,15 +231,19 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 	if run.Status != RunActive || nr == nil || nr.Status != StatusRunning {
 		return nil
 	}
+	nr.Artifact, nr.ArtifactHash = out.Artifact, out.ArtifactHash
 	if out.Failed {
 		nr.Status = StatusFailed
 		nr.Note = "an agent failed"
+		if out.Note != "" {
+			nr.Note = out.Note
+		}
 		return []Action{{Kind: ActPause, Node: id}}
 	}
 	n := run.node(id)
 	nr.Report = out.Report
 	nr.Vars = out.Vars
-	nr.Feedback = ""
+	nr.Feedback, nr.FeedbackFrom = "", ""
 
 	switch n.Kind {
 	case KindReview:
@@ -230,7 +261,7 @@ func StageDone(run *Run, id string, out Outcome) []Action {
 			nr.Status = StatusDone
 		case verdict == "REVISE" && nr.Loops < cap && run.reviseEdgeTarget(id) != "":
 			nr.Loops++
-			return run.revise(run.reviseEdgeTarget(id), out.Report)
+			return run.revise(run.reviseEdgeTarget(id), out.Report, nr.Artifact)
 		default:
 			nr.Status = StatusWaiting
 			nr.Note = gateNote(verdict, nr.Loops, cap)
@@ -294,6 +325,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 			// Approving at the cap leaves the loop: the node's result stands.
 			nr.Note = "approved by a human"
 			nr.Status, nr.LoopCap = StatusDone, false
+			nr.Decision, nr.DecisionHash = d.Artifact, d.ArtifactHash
 			return run.advance(), nil
 		}
 		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
@@ -307,9 +339,11 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 			// A human's approval continues: every arrow that holds is taken,
 			// and so is the loop when it holds.
 			nr.Verdict = OptionContinue
+			nr.Decision, nr.DecisionHash = d.Artifact, d.ArtifactHash
 			return run.finish(id), nil
 		}
 		nr.Status = StatusDone
+		nr.Decision, nr.DecisionHash = d.Artifact, d.ArtifactHash
 		return run.advance(), nil
 
 	case DecideRevise:
@@ -323,7 +357,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 				return nil, fmt.Errorf("node %q has no loop to revise", id)
 			}
 			nr.Loops = 0
-			return run.revise(e.To, d.Text), nil
+			return run.revise(e.To, d.Text, d.Artifact), nil
 		}
 		if nr.Status != StatusWaiting || (!n.Kind.gate() && n.Kind != KindReview) {
 			return nil, fmt.Errorf("node %q is not waiting for a decision", id)
@@ -339,7 +373,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 			// A human's revision gives the review a fresh budget of passes.
 			nr.Loops = 0
 		}
-		return run.revise(target, d.Text), nil
+		return run.revise(target, d.Text, d.Artifact), nil
 
 	case DecidePick:
 		if nr.Status == StatusWaiting && n.Kind == KindAutopilot {
@@ -349,6 +383,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 			}
 			nr.Verdict = d.Text
 			nr.Note = "decided by a human"
+			nr.Decision, nr.DecisionHash = d.Artifact, d.ArtifactHash
 			return run.finish(id), nil
 		}
 		if nr.Status != StatusWaiting || n.Kind != KindCompare {
@@ -360,6 +395,8 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		}
 		nr.Winner = winner
 		nr.Note = "picked by a human"
+		nr.Status = StatusDone
+		nr.Decision, nr.DecisionHash = d.Artifact, d.ArtifactHash
 		return run.finish(id), nil
 
 	case DecideRetry:
@@ -368,6 +405,7 @@ func Decide(run *Run, id string, d Decision) ([]Action, error) {
 		}
 		nr.Status = StatusRunning
 		nr.Note = ""
+		nr.Artifact, nr.ArtifactHash, nr.Decision, nr.DecisionHash = "", "", "", ""
 		return []Action{{Kind: ActStart, Node: id, Feedback: nr.Feedback}}, nil
 
 	case DecideStop:
@@ -563,7 +601,7 @@ func (r *Run) loopBack(id string) []Action {
 		return []Action{{Kind: ActPause, Node: id}}
 	}
 	nr.Loops++
-	return r.revise(e.To, r.loopFeedback(id))
+	return r.revise(e.To, r.loopFeedback(id), nr.Artifact)
 }
 
 // live drops the starts and pauses of nodes a revise in the same pass reset,
@@ -633,17 +671,19 @@ func (r *Run) backTarget(id string) string {
 
 // revise sends feedback to target and resets everything downstream of it, so
 // the stages after it run again once it finishes. The target starts at once.
+// cause is the artifact that sent the feedback; the target's next turn cites it.
 //
 // A loop or review nested inside the reset (its own edge points strictly
 // after target) starts a fresh budget of passes. One whose edge points at
 // target or before it keeps counting: it is the loop that called this revise,
 // or an outer one, and resetting it would let two loops refill each other.
-func (r *Run) revise(target, feedback string) []Action {
+func (r *Run) revise(target, feedback, cause string) []Action {
 	down := descendants(target, ordinaryEdges(r.Def))
 	for _, id := range down {
 		nr := r.Nodes[id]
 		nr.Status, nr.LoopCap = StatusPending, false
 		nr.Verdict, nr.Winner, nr.Vars, nr.Report, nr.Feedback, nr.Note = "", "", nil, "", "", ""
+		nr.Artifact, nr.ArtifactHash, nr.Decision, nr.DecisionHash, nr.FeedbackFrom = "", "", "", "", ""
 		if bt := r.backTarget(id); bt != "" && slices.Contains(down, bt) {
 			nr.Loops = 0
 		}
@@ -651,7 +691,8 @@ func (r *Run) revise(target, feedback string) []Action {
 	tn := r.Nodes[target]
 	tn.Status, tn.LoopCap = StatusRunning, false
 	tn.Verdict, tn.Winner, tn.Vars, tn.Report, tn.Note = "", "", nil, "", ""
-	tn.Feedback = feedback
+	tn.Artifact, tn.ArtifactHash, tn.Decision, tn.DecisionHash = "", "", "", ""
+	tn.Feedback, tn.FeedbackFrom = feedback, cause
 	return []Action{{Kind: ActRevise, Node: target, Feedback: feedback}}
 }
 

@@ -120,7 +120,11 @@ func (d *Dispatcher) wfDecide(r *workflow.Run, nodeID string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	state := "Task:\n" + r.Task + d.wfUpstreamText(ctx, r, nodeID)
+	up, _, upErr := d.wfUpstreamText(ctx, r, nodeID)
+	state := "Task:\n" + r.Task + up
+	if upErr != nil {
+		state = "Task:\n" + r.Task + "\n\n(the upstream output could not be read: " + upErr.Error() + ")"
+	}
 	state = clipText(state, wfDecisionClip)
 	rule := workflow.Render(strings.TrimSpace(n.Criteria), r.Vars())
 	options := map[string]string{}

@@ -3586,6 +3586,17 @@ export default function App() {
           onClose={() => setInfoTarget(null)}
           harnesses={infoState.harnesses}
           orchestrator={settings?.roles.find((r) => r.id === "orchestrator")}
+          rpc={rpcRef.current}
+          threadId={infoTarget.id}
+          // Agents open only for the active thread; another thread's agents are not loaded here.
+          onOpenAgent={
+            infoTarget.id === activeId
+              ? (id) => {
+                  setInfoTarget(null);
+                  openAgent(id);
+                }
+              : undefined
+          }
         />
       )}
     </>
@@ -5495,6 +5506,8 @@ export default function App() {
           onOpenAgent={openAgent}
           onResume={resumeAgentStable}
           onClose={closeAgent}
+          rpc={rpcRef.current}
+          threadId={activeId}
         />
       )}
 

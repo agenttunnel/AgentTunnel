@@ -29,7 +29,7 @@ func newPlainWorkflowFixture(t *testing.T) *wtFixture {
 	dir := t.TempDir()
 	st := settings.New(t.TempDir())
 	st.AddProject(settings.Project{ID: "p1", Name: "plain", Path: dir})
-	disp := NewDispatcher(DispatcherDeps{Engine: eng, Logs: logstore.New(t.TempDir()), Settings: st})
+	disp := NewDispatcher(DispatcherDeps{Engine: eng, Logs: logstore.New(t.TempDir()), Settings: st, Artifacts: openArtifactStore(t)})
 	return &wtFixture{t: t, ctx: ctx, eng: eng, store: store, disp: disp, projectID: "p1", repo: dir}
 }
 
