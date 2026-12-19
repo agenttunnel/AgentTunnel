@@ -478,6 +478,9 @@ type ThreadSummary struct {
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
 	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
+	// Designers is how many designers a design thread wants; zero when the
+	// thread is not designing.
+	Designers int `json:"designers,omitempty"`
 
 	// Staleness is derived: a thread with running agents never goes stale.
 	RunningAgents     int  `json:"runningAgents"`
@@ -535,6 +538,15 @@ func fixOrigins(reviews []*domain.ThreadState) map[contracts.ThreadID][]ReviewFi
 		}
 	}
 	return out
+}
+
+// designerCount is how many designers a design thread wants, or zero when
+// the thread is not designing.
+func designerCount(st *domain.ThreadState) int {
+	if !st.Designing() {
+		return 0
+	}
+	return st.DesignerCount()
 }
 
 // soleHarness names the harness of a thread's only agent, or "" when the
@@ -634,6 +646,8 @@ type (
 		Harness  contracts.Harness  `json:"harness,omitempty"`
 		Model    string             `json:"model,omitempty"`
 		Variant  string             `json:"variant,omitempty"`
+		// Designers is nil when omitted, which keeps the thread's count.
+		Designers *int `json:"designers,omitempty"`
 	}
 	// setInterviewParams turns a solo thread's PR interview on or off.
 	setInterviewParams struct {
@@ -1417,6 +1431,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					ReviewURL:     st.ReviewURL,
 					DesignRuntime: st.DesignRuntime,
+					Designers:     designerCount(st),
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					WorkflowRun:   st.WorkflowRun,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -2102,10 +2117,19 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
+		designers := 0
+		if p.Designers != nil {
+			designers = *p.Designers
+		} else if st, err := d.engine.State(ctx, p.ThreadID); err == nil {
+			// An omitted count keeps the thread's own: a caller that only
+			// changes the designer must not drop a panel back to one.
+			designers = designerCount(st)
+		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdDesignRuntimeSet, ThreadID: p.ThreadID,
 			DesignRuntime: &contracts.DesignRuntimeSet{
-				Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
+				Runtime:   contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
+				Designers: designers,
 			},
 		}); err != nil {
 			return nil, err

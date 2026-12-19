@@ -56,6 +56,8 @@ const (
 	// DecisionReview advises a review of what a turn changed. It is advice in
 	// every mode; Autopilot never starts a review itself.
 	DecisionReview = "review"
+	// DecisionDesign elects the designers of a collaborative design turn.
+	DecisionDesign = "design"
 )
 
 // Autopilot recovery actions.
@@ -81,4 +83,7 @@ type AutopilotDecision struct {
 	Action     string  `json:"action,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
 	AgentID    AgentID `json:"agentId,omitempty"`
+	// Models is the elected panel of a design decision; Harness and Model
+	// name a single pick and cannot carry one.
+	Models []AutopilotModel `json:"models,omitempty"`
 }

@@ -519,6 +519,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: design runtime is required", ErrInvalidCommand)
 		}
 		set := *cmd.DesignRuntime
+		if set.Designers < 0 || set.Designers > contracts.MaxDesigners {
+			return nil, fmt.Errorf("%w: a design thread has at most %d designers", ErrInvalidCommand, contracts.MaxDesigners)
+		}
 		events := []contracts.EventPayload{}
 		if set.Runtime.Harness != "" {
 			if !set.Runtime.Harness.Valid() {

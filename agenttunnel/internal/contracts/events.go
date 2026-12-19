@@ -512,11 +512,19 @@ type PlanRuntimeSet struct {
 
 func (PlanRuntimeSet) eventType() EventType { return EvtPlanRuntimeSet }
 
+// MaxDesigners bounds how many designers a design thread asks for.
+const MaxDesigners = 4
+
 // DesignRuntimeSet sets a thread's design runtime. Design mode runs one
 // designer that answers with mermaid and never changes the repository; an
 // empty Harness clears it and returns the thread to orchestrator mode.
+// Designers is how many designers the thread wants: one (or zero, the
+// default) is the thread's own designer alone, more ask Autopilot to seat a
+// panel that proposes and debates. Elected identities are per-turn and are
+// not stored here.
 type DesignRuntimeSet struct {
-	Runtime LeadRuntime `json:"runtime"`
+	Runtime   LeadRuntime `json:"runtime"`
+	Designers int         `json:"designers,omitempty"`
 }
 
 func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }

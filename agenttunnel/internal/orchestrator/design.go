@@ -29,7 +29,13 @@ const (
 // artifact. The design is kept in shared context so the next turn revises it,
 // and posted to the transcript. The designer is confined to read-only git, and
 // steering earns another round that revises the design it just wrote.
-func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.ThreadID, userMessage string, images []providers.ImageInput, rt contracts.LeadRuntime) (err error) {
+//
+// A thread that asks for more designers gets a panel instead: Autopilot
+// elects the designers for this turn, each proposes a design, they debate
+// until they converge, and a facilitator synthesizes the one agreed design.
+// Whenever no panel seats — Autopilot off, in shadow, errored, or short of
+// models — the turn is exactly the singular one above.
+func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.ThreadID, userMessage string, images []providers.ImageInput, rt contracts.LeadRuntime, designers int) (err error) {
 	defer o.runner.curator.wait(threadID)
 
 	state, err := o.runner.engine.State(ctx, threadID)
@@ -65,6 +71,13 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		}
 	}()
 
+	// A panel is seated once per turn; its identities are not persisted, so
+	// every turn elects afresh. A nil panel is the singular designer.
+	var seats []contracts.LeadRuntime
+	if designers > 1 {
+		seats = o.runner.electDesigners(ctx, threadID, userMessage, designers)
+	}
+
 	var final string
 	for pass := 0; pass == 0 || o.runner.HasSteering(threadID); pass++ {
 		entries := o.runner.DrainSteering(threadID)
@@ -81,17 +94,23 @@ func (o *Orchestrator) runDesignTurn(ctx context.Context, threadID contracts.Thr
 		if err != nil {
 			return err
 		}
-		design, err := o.designRound(ctx, threadID, anchor, designInput{
+		in := designInput{
 			History:  renderHistory(withoutDesigns(priorMessages(state, userMessage))),
 			Request:  userMessage,
 			Steering: steering,
 			Current:  state.Shared[designKey],
-		}, rt, passImages)
+		}
+		var design, note string
+		if len(seats) >= 2 {
+			design, note, err = o.collaborativeDesignRound(ctx, threadID, anchor, in, seats, passImages)
+		} else {
+			design, err = o.designRound(ctx, threadID, anchor, in, rt, passImages)
+		}
 		if err != nil {
 			return err
 		}
 		o.runner.setSharedContext(ctx, threadID, designKey, design, "")
-		final = design
+		final = design + note
 	}
 
 	o.runner.setStatus(ctx, threadID, anchor, contracts.AgentSucceeded, "")
@@ -168,6 +187,9 @@ type designInput struct {
 	Steering []string
 	// Current is the design this turn revises; empty for the first design.
 	Current string
+	// Lens gives a collaborative seat its angle; empty for the singular
+	// designer, whose prompt is unchanged.
+	Lens string
 }
 
 const designHeader = "You are the designer on an AgentTunnel design thread. Your only output is a design: a short piece of prose and the diagrams that show the system the user describes. " +
@@ -191,6 +213,10 @@ const designRevisionFormat = "When you revise a design, keep the user's hand edi
 func buildDesignPrompt(in designInput) string {
 	var b strings.Builder
 	b.WriteString(designHeader)
+	if strings.TrimSpace(in.Lens) != "" {
+		b.WriteString("\n\n")
+		b.WriteString(in.Lens)
+	}
 	if strings.TrimSpace(in.History) != "" {
 		b.WriteString("\n\n## Conversation so far\n")
 		b.WriteString(in.History)

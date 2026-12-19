@@ -209,9 +209,11 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.DesignRuntimeSet:
 		if p.Runtime.Harness == "" {
 			s.DesignRuntime = nil
+			s.Designers = 0
 		} else {
 			rt := p.Runtime
 			s.DesignRuntime = &rt
+			s.Designers = p.Designers
 		}
 	case contracts.RalphSet:
 		s.Ralph = p.Enabled
