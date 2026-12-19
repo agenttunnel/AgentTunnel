@@ -69,7 +69,7 @@ func runWebCommand(ctx context.Context, env *Env, args []string) error {
 		return usageError("usage: agenttunnel web [dir]")
 	}
 	if env.DaemonURL != "" {
-		return usageError("web cannot be combined with --daemon")
+		return usageError("web serves the local daemon; it cannot be combined with --daemon or --profile")
 	}
 	dir := "."
 	if len(args) == 1 {

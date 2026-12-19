@@ -340,9 +340,11 @@ The TUI's Checkpoints tab does the same against the focused thread.
 
 `Env.Connect` resolves the daemon in this order:
 
-1. `--daemon <ws-url>` (token from `AT_TOKEN`, or a matching `daemon.json`);
-2. `<state>/daemon.json` when it answers a `project.list` ping;
-3. a detached `atd --port 0 --home-dir <state>` autostart, unless
+1. `--profile <name>`: a saved remote (`remote add`), URL and token together — it
+   never autostarts;
+2. `--daemon <ws-url>` (token from `AT_TOKEN`, or a matching `daemon.json`);
+3. `<state>/daemon.json` when it answers a `project.list` ping;
+4. a detached `atd --port 0 --home-dir <state>` autostart, unless
    `AT_AGENT_ID` is set (then it refuses with an explanation).
 
 `Client.Call` correlates replies by id on one shared read loop. Pushed frames
@@ -351,3 +353,24 @@ channel, and a slow consumer drops frames rather than stalling replies.
 
 `env.StateDir()` is `--home-dir`, else `~/.agenttunnel`. Discovery lives in
 `internal/discovery` (`daemon.json`).
+
+## Remote profiles
+
+The `remote` group saves named (URL, token) pairs for daemons on other
+machines — an always-on box driven from the terminal. The token is the
+remote's stable `<state>/daemon.token`, so the profile survives the remote
+rebooting.
+
+- `remote add <name> <ws-url> [--token <t>]`: save a remote. `--token`'s value
+  (or one line piped on stdin, so scripts keep the secret off their command
+  lines) is the remote's `<state>/daemon.token`. Adding an existing name
+  replaces it.
+- `remote ls`: the saved remotes with their URLs and add dates.
+- `remote rm <name>`: remove one. `remote ping <name>`: dial it and report
+  reachable (with latency), token rejected, or unreachable — a setup script
+  can gate on it.
+
+Every other command takes `--profile <name>` to drive that remote instead of
+the local daemon: `agenttunnel --profile pi ps`, `… attach`, `… tui`. A
+profile never autostarts a daemon. The site's Remote access page walks the
+server side, including a Raspberry Pi setup.
