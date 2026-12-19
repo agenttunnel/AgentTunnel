@@ -739,6 +739,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			Model:         d.Model,
 			PipelineID:    d.Pipeline,
 			DependsOn:     d.DependsOn,
+			Babysit:       d.Babysit,
 		}}, nil
 
 	case contracts.CmdAgentStatusSet:

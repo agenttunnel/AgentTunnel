@@ -674,6 +674,7 @@ type TaskDispatched struct {
 	Model         string     `json:"model"`
 	PipelineID    PipelineID `json:"pipelineId,omitempty"`
 	DependsOn     []string   `json:"dependsOn,omitempty"`
+	Babysit       string     `json:"babysit,omitempty"`
 }
 
 func (TaskDispatched) eventType() EventType { return EvtTaskDispatched }

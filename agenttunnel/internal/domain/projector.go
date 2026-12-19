@@ -250,6 +250,24 @@ func Project(s *ThreadState, e contracts.Event) error {
 		// A lead is dispatched again every turn under the same id: its harness
 		// session carries over, and the run decides whether to resume it.
 		prev := s.Agents[p.AgentID]
+		babysit := p.Babysit
+		if babysit == "" {
+			babysit = prev.Babysit
+		}
+		// A babysitter dispatched ahead of its executor names an agent that is
+		// not in state yet; when that agent arrives, pair it here instead.
+		if babysit == "" {
+			for _, id := range s.AgentOrder {
+				if id == p.AgentID {
+					continue
+				}
+				a, ok := s.Agents[id]
+				if ok && a.Role == contracts.RoleBabysitter && namesAgent(a.Babysit, p.Name, p.AgentID) {
+					babysit = agentRef(a)
+					break
+				}
+			}
+		}
 		s.Agents[p.AgentID] = contracts.Agent{
 			ID:            p.AgentID,
 			ParentAgentID: p.ParentAgentID,
@@ -261,6 +279,7 @@ func Project(s *ThreadState, e contracts.Event) error {
 			Model:         p.Model,
 			PipelineID:    p.PipelineID,
 			DependsOn:     p.DependsOn,
+			Babysit:       babysit,
 			Status:        contracts.AgentPending,
 			StartedAt:     e.At,
 
@@ -269,6 +288,15 @@ func Project(s *ThreadState, e contracts.Event) error {
 			SessionModel:      prev.SessionModel,
 			SessionStaticHash: prev.SessionStaticHash,
 			SessionCovers:     prev.SessionCovers,
+		}
+		// A babysitter's paired executor learns its babysitter as soon as the
+		// executor row exists, whichever order the two were dispatched in.
+		if p.Babysit != "" {
+			if id, ok := s.agentByRef(p.Babysit, p.AgentID); ok {
+				executor := s.Agents[id]
+				executor.Babysit = agentRef(s.Agents[p.AgentID])
+				s.Agents[id] = executor
+			}
 		}
 		if s.Turn > 0 {
 			turn := s.turnFor(s.Turn)
@@ -501,4 +529,42 @@ func reviewOff(s *ThreadState) {
 	if len(s.Checkouts) == 0 {
 		s.ReviewURL = ""
 	}
+}
+
+// agentRef is the label a paired agent resolves: its roster name, or its id
+// when the dispatch named it without one.
+func agentRef(a contracts.Agent) string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return string(a.ID)
+}
+
+// namesAgent reports whether a dispatch-time babysit value names the agent
+// dispatched under name and id.
+func namesAgent(ref, name string, id contracts.AgentID) bool {
+	return ref != "" && ((name != "" && ref == name) || ref == string(id))
+}
+
+// agentByRef resolves a dispatch-time babysit value to an agent already in
+// state, matching roster names first and agent ids second. skip is the agent
+// being dispatched, which never pairs with itself.
+func (s *ThreadState) agentByRef(ref string, skip contracts.AgentID) (contracts.AgentID, bool) {
+	if ref == "" {
+		return "", false
+	}
+	for _, id := range s.AgentOrder {
+		if id == skip {
+			continue
+		}
+		if a, ok := s.Agents[id]; ok && a.Name != "" && a.Name == ref {
+			return id, true
+		}
+	}
+	if id := contracts.AgentID(ref); id != skip {
+		if _, ok := s.Agents[id]; ok {
+			return id, true
+		}
+	}
+	return "", false
 }

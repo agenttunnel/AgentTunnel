@@ -33,7 +33,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		AutoModeSet{Enabled: true},
 		StatusPeriodSet{PeriodSeconds: 60},
 		PeerMailboxSet{Enabled: true},
-		TaskDispatched{AgentID: "a1", ParentAgentID: "orch", Name: "explore", Role: RolePlanner, Task: "map it", Model: "m", PipelineID: "p1"},
+		TaskDispatched{AgentID: "a1", ParentAgentID: "orch", Name: "explore", Role: RolePlanner, Task: "map it", Model: "m", PipelineID: "p1", Babysit: "explore"},
 		AgentStatusChanged{AgentID: "a1", Status: AgentRunning, Reason: "go"},
 		UsageRecorded{AgentID: "a1", Role: RoleExecutor, Usage: TokenUsage{InputTokens: 5, OutputTokens: 6, CostUSD: 0.25}},
 		SharedContextSet{Key: "k", Value: "v", AuthorID: "a1"},
