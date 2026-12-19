@@ -593,6 +593,9 @@ type turn struct {
 	// final marks the closing round: leads read the finished work and report,
 	// and nothing they print is dispatched.
 	final bool
+	// projectArtifacts is the project-artifacts section of the thread's first
+	// prompt; empty on later turns or when the project has none.
+	projectArtifacts string
 	// failed names the tasks the previous round's wave left failed, so the
 	// leads retry or route around them instead of reporting them.
 	failed []string
@@ -661,7 +664,8 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// The cycle's summary refines it once the turn lands.
 	retitle := o.startTitle(threadID, state.Title, userMessage)
 
-	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{}}
+	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{},
+		projectArtifacts: o.runner.projectArtifactsContext(state)}
 	seed := make([]contracts.DispatchTask, 0, len(t.leads))
 	for i := range t.leads {
 		t.leads[i] = leadAgentID(i)
@@ -1079,6 +1083,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 		History:              renderHistory(prior),
 		Inherited:            inherited,
 		Shared:               o.runner.sharedFor(t.threadID, nil),
+		ProjectArtifacts:     t.projectArtifacts,
 		Roster:               o.runner.Roster(state),
 		Final:                t.final,
 		Tasks:                renderTasks(state),

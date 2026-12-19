@@ -22,9 +22,16 @@ import (
 // readable copies into a thread's checkout, and recording what a turn was sent.
 
 // recordArtifact appends a to ledger and writes its readable copies into its
-// thread's checkout. The copies are best effort: a failure is audit-logged, and
-// the record stands because it is already in the ledger.
+// thread's checkout. An artifact whose thread belongs to a project is linked to
+// that project, so the project's artifacts can brief a new thread. The copies
+// are best effort: a failure is audit-logged, and the record stands because it
+// is already in the ledger.
 func (d *Dispatcher) recordArtifact(ctx context.Context, ledger string, a artifact.Artifact) (artifact.Artifact, error) {
+	if a.ProjectID == "" && a.ThreadID != "" {
+		if st, err := d.engine.State(ctx, contracts.ThreadID(a.ThreadID)); err == nil && st.Exists && !st.General {
+			a.ProjectID = st.ProjectID
+		}
+	}
 	rec, err := d.artifacts.Append(ledger, a)
 	if err != nil {
 		return artifact.Artifact{}, err

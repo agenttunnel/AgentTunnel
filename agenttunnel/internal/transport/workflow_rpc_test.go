@@ -38,7 +38,7 @@ func (f *wtFixture) withWorkflowScript(script string) {
 		Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs:  logstore.New(f.t.TempDir()), Ledger: usage.NewLedger(), Mailbox: contextstore.NewMailbox(),
 		Inherited: contextstore.NewInheritedContext(f.t.TempDir()), Settings: f.disp.settings,
-		Tools: toolbox.New(), Steering: steering.New(),
+		Tools: toolbox.New(), Steering: steering.New(), Artifacts: f.disp.artifacts,
 		Cfg: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp.runner, f.disp.orch, f.disp.steering = runner, orchestrator.New(runner), steering.New()

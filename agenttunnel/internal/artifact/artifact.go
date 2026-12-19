@@ -51,9 +51,12 @@ type Artifact struct {
 	Node     string `json:"node,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Revision int    `json:"revision"`
-	ThreadID string `json:"threadId"`
-	Turn     int    `json:"turn"`
-	Author   string `json:"author"`
+	// ProjectID is the project the artifact is linked to: the project of the
+	// thread that produced it. Empty for a General thread or a thread with none.
+	ProjectID string `json:"projectId,omitempty"`
+	ThreadID  string `json:"threadId"`
+	Turn      int    `json:"turn"`
+	Author    string `json:"author"`
 	// AgentID and Role name the agent that produced the reply, when a reply did.
 	AgentID       string                  `json:"agentId,omitempty"`
 	Role          string                  `json:"role,omitempty"`

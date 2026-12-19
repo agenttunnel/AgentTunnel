@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
+	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
@@ -117,6 +119,9 @@ func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
 		got, err := arts.Get(run.ID, aid)
 		if err != nil || got.Hash != ahash {
 			t.Fatalf("node %s artifact %s: %v (hash %q, want %q)", id, aid, err, got.Hash, ahash)
+		}
+		if got.ProjectID != f.projectID {
+			t.Fatalf("node %s artifact project = %q, want %q", id, got.ProjectID, f.projectID)
 		}
 	}
 
@@ -519,6 +524,65 @@ func TestWfInputsPassesThroughGatesAndLoneCandidates(t *testing.T) {
 	r.Nodes["c"].Winner = "a"
 	if got := wfInputs(r, "x"); !slices.Equal(got, []string{"ia"}) {
 		t.Fatalf("a check after a lone candidate is given %v, want the candidate's own output", got)
+	}
+}
+
+// An artifact linked to a project is fed to the orchestrator at the start of a
+// new thread in that project, and not on its later turns.
+func TestProjectArtifactBriefsANewThreadOnce(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.disp.artifacts = openArtifactStore(t)
+	rec, err := f.disp.artifacts.Append("run-old", artifact.Artifact{
+		Kind: artifact.KindDesign, Node: "design", Title: "Cache design", ThreadID: "th-old", Turn: 1,
+		Author: "agent", Body: "PRIOR-DESIGN-MARKER", ProjectID: f.projectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type seenPrompt struct {
+		thread contracts.ThreadID
+		text   string
+	}
+	var mu sync.Mutex
+	var seen []seenPrompt
+	f.withTurnsObserved(`printf '{"type":"text","text":"ok"}\n'`, func(spec providers.SessionSpec) {
+		mu.Lock()
+		seen = append(seen, seenPrompt{thread: spec.ThreadID, text: spec.Prompt})
+		mu.Unlock()
+	})
+
+	id := f.createThread("Fresh look", false)
+	turnPrompts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, s := range seen {
+			if s.thread == id {
+				out = append(out, s.text)
+			}
+		}
+		return out
+	}
+	f.mustCall("thread.turn.start", map[string]any{"threadId": id, "text": "look around"})
+	first := turnPrompts()
+	if len(first) == 0 {
+		t.Fatal("no prompt captured for the first turn")
+	}
+	for _, want := range []string{"## Project artifacts", "(design, revision 1)", rec.ID, "Cache design", "PRIOR-DESIGN-MARKER"} {
+		if !strings.Contains(first[0], want) {
+			t.Fatalf("first-turn prompt lacks %q:\n%s", want, first[0])
+		}
+	}
+
+	f.mustCall("thread.turn.start", map[string]any{"threadId": id, "text": "again"})
+	later := turnPrompts()[len(first):]
+	if len(later) == 0 {
+		t.Fatal("no prompt captured for the second turn")
+	}
+	for _, p := range later {
+		if strings.Contains(p, "## Project artifacts") || strings.Contains(p, "PRIOR-DESIGN-MARKER") {
+			t.Fatalf("the later turn repeated the project artifacts:\n%s", p)
+		}
 	}
 }
 

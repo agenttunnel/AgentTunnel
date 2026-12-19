@@ -118,6 +118,7 @@ func newWorkflowScheduleFixture(t *testing.T, stateDir string) *wsFixture {
 		Inherited: contextstore.NewInheritedContext(t.TempDir()),
 		Settings:  prefs,
 		Tools:     toolbox.New(),
+		Artifacts: arts,
 		Cfg:       orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp = NewDispatcher(DispatcherDeps{

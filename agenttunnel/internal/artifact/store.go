@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -45,12 +46,23 @@ type Store struct {
 	// built from the files on first use and kept current by every write; nil
 	// until then.
 	threads map[string]threadRef
+	// projects maps a project to the refs of the artifacts linked to it. It is
+	// built with threads on first use and kept current by every write.
+	projects map[string][]projectRef
 }
 
 // threadRef is where a thread's newest record is.
 type threadRef struct {
 	ledger string
 	at     time.Time
+}
+
+// projectRef locates one artifact linked to a project.
+type projectRef struct {
+	ledger string
+	id     string
+	at     time.Time
+	seq    int
 }
 
 // record is one line of a ledger file. Exactly one field is set.
@@ -301,9 +313,67 @@ func (s *Store) LedgerOf(threadID string) (string, bool) {
 	return ref.ledger, ok
 }
 
-// index returns the thread index, reading every ledger once on first use. A
-// directory that cannot be read gives an empty index and is retried next time.
-// Callers hold s.mu.
+// ProjectArtifacts returns the newest artifacts linked to projectID, up to
+// limit, oldest first so a briefing reads in the order the work was made. An
+// unknown project lists nothing.
+func (s *Store) ProjectArtifacts(projectID string, limit int) ([]Artifact, error) {
+	if projectID == "" || limit <= 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index()
+	refs := slices.Clone(s.projects[projectID])
+	slices.SortFunc(refs, func(a, b projectRef) int {
+		if c := b.at.Compare(a.at); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.seq, a.seq); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ledger, a.ledger)
+	})
+	if len(refs) > limit {
+		refs = refs[:limit]
+	}
+	// The most recent refs are not ordered by ledger, so read each ledger at most
+	// once and pick the artifacts by id.
+	byLedger := map[string]map[string]Artifact{}
+	out := make([]Artifact, 0, len(refs))
+	for _, ref := range refs {
+		arts, ok := byLedger[ref.ledger]
+		if !ok {
+			entries, _, err := s.entries(ref.ledger)
+			if err != nil {
+				return nil, err
+			}
+			arts = map[string]Artifact{}
+			for _, e := range entries {
+				if e.err == nil && e.rec.Artifact != nil {
+					arts[e.rec.Artifact.ID] = *e.rec.Artifact
+				}
+			}
+			byLedger[ref.ledger] = arts
+		}
+		if a, ok := arts[ref.id]; ok {
+			out = append(out, clone(a))
+		}
+	}
+	slices.SortFunc(out, func(a, b Artifact) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Ledger, b.Ledger)
+	})
+	return out, nil
+}
+
+// index returns the thread index, reading every ledger once on first use. The
+// project index is built in the same pass. A directory that cannot be read
+// gives an empty index and is retried next time. Callers hold s.mu.
 func (s *Store) index() map[string]threadRef {
 	if s.threads != nil {
 		return s.threads
@@ -313,6 +383,7 @@ func (s *Store) index() map[string]threadRef {
 		return map[string]threadRef{}
 	}
 	idx := map[string]threadRef{}
+	projects := map[string][]projectRef{}
 	for _, f := range files {
 		ledger, ok := strings.CutSuffix(f.Name(), ".jsonl")
 		if f.IsDir() || !ok || !idRe.MatchString(ledger) {
@@ -331,20 +402,34 @@ func (s *Store) index() map[string]threadRef {
 					idx[tid] = threadRef{ledger: ledger, at: at}
 				}
 			}
+			if a := e.rec.Artifact; a != nil && a.ProjectID != "" {
+				projects[a.ProjectID] = append(projects[a.ProjectID], projectRef{ledger: ledger, id: a.ID, at: a.CreatedAt, seq: a.Seq})
+			}
 		}
 	}
-	s.threads = idx
+	s.threads, s.projects = idx, projects
 	return idx
 }
 
-// note moves the thread index to a record just written to ledger. It is the
-// newest record in the store, so it always wins. Callers hold s.mu.
+// note moves the thread and project indexes to a record just written to ledger.
+// It is the newest record in the store, so it always wins. An index not built
+// yet is left alone: the first read builds it from disk, this record included.
+// Callers hold s.mu.
 func (s *Store) note(rec record, ledger string) {
-	tid, at := rec.thread()
-	if tid == "" {
+	if s.threads == nil {
 		return
 	}
-	s.index()[tid] = threadRef{ledger: ledger, at: at}
+	if tid, at := rec.thread(); tid != "" {
+		s.threads[tid] = threadRef{ledger: ledger, at: at}
+	}
+	a := rec.Artifact
+	if a == nil || a.ProjectID == "" {
+		return
+	}
+	if s.projects == nil {
+		s.projects = map[string][]projectRef{}
+	}
+	s.projects[a.ProjectID] = append(s.projects[a.ProjectID], projectRef{ledger: ledger, id: a.ID, at: a.CreatedAt, seq: a.Seq})
 }
 
 // Delivered returns the artifact ids of the latest delivery to threadID in

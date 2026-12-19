@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -433,5 +434,67 @@ func TestDeliverRejectsEmptyThreadBeforeTouchingDisk(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "run.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("ledger file created by a refused delivery: %v", err)
+	}
+}
+
+// ProjectArtifacts returns the newest artifacts linked to one project, oldest
+// first, across ledgers, without the artifacts that have no project link. The
+// index follows appends after its first read and survives a reload.
+func TestProjectArtifactsListsProjectHistory(t *testing.T) {
+	s, dir := openStore(t)
+	link := func(project string, a Artifact) Artifact {
+		a.ProjectID = project
+		return a
+	}
+	first := mustAppend(t, s, "run-1", link("p1", sample("design", "th-a", 1, "one")))
+	// A read before the other writes builds the index; later appends keep it current.
+	if got, err := s.ProjectArtifacts("p1", 10); err != nil || len(got) != 1 || got[0].ID != first.ID {
+		t.Fatalf("ProjectArtifacts after one write = %+v (%v), want [%s]", got, err, first.ID)
+	}
+	mustAppend(t, s, "run-1", link("p2", sample("design", "th-b", 1, "elsewhere")))
+	review := sample("review", "th-a", 1, "two")
+	review.Kind = KindReview
+	second := mustAppend(t, s, "run-2", link("p1", review))
+	third := mustAppend(t, s, "run-1", link("p1", sample("plan", "th-c", 1, "three")))
+	mustAppend(t, s, "run-1", sample("task", "th-d", 1, "no project"))
+
+	ids := func(arts []Artifact) []string {
+		out := make([]string, len(arts))
+		for i, a := range arts {
+			out[i] = a.ID
+		}
+		return out
+	}
+	got, err := s.ProjectArtifacts("p1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{first.ID, second.ID, third.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("ProjectArtifacts(p1) = %v, want %v oldest first", ids(got), want)
+	}
+	if got, err := s.ProjectArtifacts("p1", 2); err != nil || !slices.Equal(ids(got), []string{second.ID, third.ID}) {
+		t.Fatalf("ProjectArtifacts(p1, 2) = %v (%v), want the newest two oldest first", ids(got), err)
+	}
+	for _, p := range []string{"", "p9"} {
+		if got, err := s.ProjectArtifacts(p, 10); err != nil || len(got) != 0 {
+			t.Fatalf("ProjectArtifacts(%q) = %v (%v), want nothing", p, got, err)
+		}
+	}
+	if got, err := s.ProjectArtifacts("p1", 0); err != nil || len(got) != 0 {
+		t.Fatalf("ProjectArtifacts(limit 0) = %v (%v), want nothing", got, err)
+	}
+	mustVerifyOK(t, s, "run-1", nil)
+	mustVerifyOK(t, s, "run-2", nil)
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.ProjectArtifacts("p1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{first.ID, second.ID, third.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("ProjectArtifacts after reopen = %v, want %v", ids(got), want)
 	}
 }

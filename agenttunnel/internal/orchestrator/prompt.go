@@ -326,7 +326,11 @@ type OrchestratorPrompt struct {
 	History   string
 	Inherited string
 	Shared    string
-	Roster    string
+	// ProjectArtifacts renders the artifacts linked to the thread's project on
+	// its first turn, as the body of the "## Project artifacts" section. Empty
+	// renders no section.
+	ProjectArtifacts string
+	Roster           string
 	// Tasks is the thread's agreed task list, rendered by renderTasks. Empty
 	// renders no section.
 	Tasks         string
@@ -551,6 +555,10 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 	if strings.TrimSpace(in.Shared) != "" {
 		b.WriteString("\n\n")
 		b.WriteString(in.Shared)
+	}
+	if strings.TrimSpace(in.ProjectArtifacts) != "" {
+		section(&b, "Project artifacts")
+		b.WriteString(in.ProjectArtifacts)
 	}
 	if strings.TrimSpace(in.Roster) != "" {
 		section(&b, "Agents already dispatched")

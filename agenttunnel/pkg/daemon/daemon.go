@@ -188,6 +188,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Limits:    limits,
 		Catalog:   catalog,
 		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
+		Artifacts: artifacts,
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,
