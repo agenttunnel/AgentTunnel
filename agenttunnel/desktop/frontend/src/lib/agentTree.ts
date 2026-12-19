@@ -47,6 +47,36 @@ export const agentName = (a: Pick<TreeAgent, "name" | "role">, roleNames: Record
   a.name || roleNames[a.role] || a.role;
 
 /**
+ * A thread's agents keyed by both id and name, built once so pair and parent
+ * lookups are O(1) instead of a fresh scan per row. Ids are indexed first so
+ * an id always wins over another agent's name; within each kind the first
+ * agent wins, matching the scan this replaces.
+ */
+export function agentByRef<A extends TreeAgent>(agents: A[]): Map<string, A> {
+  const byRef = new Map<string, A>();
+  for (const a of agents) if (!byRef.has(a.id)) byRef.set(a.id, a);
+  for (const a of agents) if (a.name && !byRef.has(a.name)) byRef.set(a.name, a);
+  return byRef;
+}
+
+/**
+ * The babysitter-pair label for one agent: "watching X" on the babysitter,
+ * "babysat by X" on its executor. The pairing ref resolves by id or name to
+ * the other agent's display name, or shows the raw ref while that agent is
+ * not in the roster. Empty when the agent is unpaired.
+ */
+export function pairLabel<A extends TreeAgent>(
+  a: A,
+  byRef: ReadonlyMap<string, A>,
+  roleNames: Record<string, string>,
+): string {
+  if (!a.babysit) return "";
+  const other = byRef.get(a.babysit);
+  const label = other ? agentName(other, roleNames) : a.babysit;
+  return a.role === "babysitter" ? `watching ${label}` : `babysat by ${label}`;
+}
+
+/**
  * Resolves `dependsOn` names to agents the way the scheduler names tasks: a
  * dependency is another agent's name or task, and the latest match wins.
  * Unresolved names are skipped (the scheduler ignores them too).

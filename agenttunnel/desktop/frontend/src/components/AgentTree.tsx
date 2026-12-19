@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, type KeyboardEvent } from "react";
-import { agentName, agentTree, PHASE_LABEL, type TreeAgent, type TreeRow } from "../lib/agentTree";
+import { agentByRef, agentName, agentTree, pairLabel, PHASE_LABEL, type TreeAgent, type TreeRow } from "../lib/agentTree";
 import { setAgentFocus, useFocusedAgent, useLastAction } from "../lib/agentLive";
 import type { AgentQuestion } from "../lib/questions";
 import { fmtCost, fmtTokens, totalTokens, type TokenUsage } from "../lib/usage";
@@ -15,7 +15,7 @@ type RowProps = {
   row: TreeRow<TreeAgentFull>;
   name: string;
   roleName: string;
-  /** "watching X" or "babysat by X" when unpaired agents carry no pairing. */
+  /** Babysitter-pair label ("watching X" / "babysat by X"); shown only when the agent has a pairing. */
   pair?: string;
   usage?: TokenUsage;
   selected: boolean;
@@ -157,14 +157,10 @@ export function AgentTree({
   onStop: (id: string) => void;
 }) {
   const rows = useMemo(() => agentTree(agents, questions), [agents, questions]);
+  const byRef = useMemo(() => agentByRef(agents), [agents]);
   const pairOf = useCallback(
-    (a: TreeAgentFull): string => {
-      if (!a.babysit) return "";
-      const other = agents.find((x) => x.id === a.babysit || x.name === a.babysit);
-      const label = other ? agentName(other, roleNames) : a.babysit;
-      return a.role === "babysitter" ? `watching ${label}` : `babysat by ${label}`;
-    },
-    [agents, roleNames],
+    (a: TreeAgentFull): string => pairLabel(a, byRef, roleNames),
+    [byRef, roleNames],
   );
   const focused = useFocusedAgent(threadId);
   const selected = focused && rows.some((r) => r.agent.id === focused) ? focused : null;
