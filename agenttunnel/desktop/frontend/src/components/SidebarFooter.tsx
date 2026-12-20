@@ -1,7 +1,10 @@
 import { memo } from "react";
+import type { RemoteLink } from "../lib/remoteLink";
 import type { Rpc } from "../lib/rpc";
 import { LimitsMeter } from "./LimitsMeter";
+import { MonthlySummary } from "./MonthlySummary";
 import { Popover } from "./Popover";
+import { RemoteDaemon } from "./RemoteDaemon";
 import { RemoteSection } from "./RemoteSection";
 
 /**
@@ -9,7 +12,14 @@ import { RemoteSection } from "./RemoteSection";
  * popovers, so the thread list keeps the column. Each panel mounts (and polls)
  * only while it is open.
  */
-export const SidebarFooter = memo(function SidebarFooter({ rpc }: { rpc: Rpc | null }) {
+export const SidebarFooter = memo(function SidebarFooter({
+  rpc,
+  remoteLink,
+}: {
+  rpc: Rpc | null;
+  /** Null outside the desktop shell, which is the only host that can link. */
+  remoteLink: RemoteLink | null;
+}) {
   return (
     <div className="sidebar-foot nav-foot">
       <Popover
@@ -29,6 +39,7 @@ export const SidebarFooter = memo(function SidebarFooter({ rpc }: { rpc: Rpc | n
       >
         <div className="limits-pop">
           <LimitsMeter rpc={rpc} />
+          <MonthlySummary rpc={rpc} />
           <p className="hint">No harness reports subscription limits.</p>
         </div>
       </Popover>
@@ -36,7 +47,7 @@ export const SidebarFooter = memo(function SidebarFooter({ rpc }: { rpc: Rpc | n
         className="foot-pop"
         placement="above"
         align="start"
-        title="Reach this daemon from your phone or WhatsApp"
+        title="Use a daemon on another machine, or reach this one from your phone or WhatsApp"
         label="Remote access"
         trigger={
           <>
@@ -49,7 +60,14 @@ export const SidebarFooter = memo(function SidebarFooter({ rpc }: { rpc: Rpc | n
         }
       >
         <div className="remote-pop">
-          <RemoteSection rpc={rpc} />
+          {remoteLink && (
+            <div className="remote">
+              <div className="remote-title">This app uses</div>
+              <RemoteDaemon link={remoteLink} />
+            </div>
+          )}
+          {/* A paired daemon takes its own relay and WhatsApp settings only at its own machine. */}
+          {!remoteLink?.paired && <RemoteSection rpc={rpc} />}
         </div>
       </Popover>
     </div>

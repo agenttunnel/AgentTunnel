@@ -10,22 +10,22 @@ import { type CardOpen, DiagramCard, DrawSheet } from "./PlanDesign";
 export type DesignBoardProps = {
   rpc: Rpc;
   thread: ThreadState;
-  /** The designer is drawing: the design is about to be replaced, so edits wait. */
+  /** The designers are drawing: the design is about to be replaced, so edits wait. */
   working: boolean;
-  /** Sends a turn to the designer. */
+  /** Sends a turn to the designers. */
   onSend: (text: string) => void;
   onError: (message: string) => void;
 };
 
-const LABELS = { ask: "Ask designer", save: "Save to design" };
+const LABELS = { ask: "Ask designers", save: "Save to design" };
 
 /** What the board has open: one card's editor or ask box, or the new-diagram form. */
 type Open = (CardOpen & { index: number }) | { kind: "add"; id: string; text: string } | null;
 
 /**
- * A design thread's board. The designer's mermaid diagrams are the system's
+ * A design thread's board. The designers' mermaid diagrams are the system's
  * architecture: each can be redrawn by hand (saved back into the design the
- * next turn revises) or handed to the designer with a request. The Document
+ * next turn revises) or handed to the designers with a request. The Document
  * view holds the whole design text and can be edited as one.
  */
 export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoardProps) {
@@ -71,9 +71,9 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
         <div className="design-empty">
           <h2>No design yet</h2>
           <p>
-            Describe the system you want to build in the chat. The designer reads the repository and draws its
+            Describe the system you want to build in the chat. The designers read the repository and draw its
             architecture as diagrams: components, flows, data and states. They appear here to redraw by hand or to
-            change with the designer.
+            change with the designers.
           </p>
         </div>
       </div>
@@ -87,7 +87,7 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
           <h2>Design</h2>
           <p>
             {diagrams.length} {diagrams.length === 1 ? "diagram" : "diagrams"}
-            {edited && " · edited by you, the designer revises from your version"}
+            {edited && " · edited by you, the designers revise from your version"}
           </p>
         </div>
         <div className="design-tools">
@@ -111,7 +111,7 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
           <DesignExport text={design} threadTitle={thread.title} onError={onError} />
         </div>
       </header>
-      {working && <p className="design-note">The designer is revising the design. Editing unlocks when it finishes.</p>}
+      {working && <p className="design-note">The designers are revising the design. Editing unlocks when it finishes.</p>}
 
       {view === "document" ? (
         <div className="design-doc">
@@ -200,7 +200,7 @@ export function DesignBoard({ rpc, thread, working, onSend, onError }: DesignBoa
                       );
                     }}
                   >
-                    Ask designer
+                    Ask designers
                   </button>
                   <button
                     type="button"

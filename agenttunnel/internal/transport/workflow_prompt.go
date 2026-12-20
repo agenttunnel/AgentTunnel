@@ -2,7 +2,6 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,9 +26,6 @@ const wfClipBytes = 16 << 10
 // node writes to. It also returns the artifacts the text carries, which the
 // delivery records.
 func (d *Dispatcher) workflowTurn(ctx context.Context, r *workflow.Run, n *workflow.Node, feedback string) (string, []artifact.Artifact, error) {
-	if d.artifacts == nil {
-		return "", nil, errors.New("artifacts are unavailable")
-	}
 	var b strings.Builder
 	var carried []artifact.Artifact
 	b.WriteString(wfPrompt(r))
@@ -206,7 +202,7 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 	for _, up := range wfInputs(r, id) {
 		n := r.NodeDef(up)
 		nr := r.Nodes[up]
-		for _, aid := range wfNodeArtifacts(nr) {
+		for _, aid := range wfOwnIDs(nr) {
 			a, err := d.artifacts.Get(r.ID, aid)
 			if err != nil {
 				return "", nil, fmt.Errorf("the output of %s: %w", wfLabel(n), err)
@@ -230,7 +226,7 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 				}
 			case n.Kind == workflow.KindCompare:
 				fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)
-				if nr.Artifact == a.ID {
+				if nr.Decision == "" {
 					// No human pick: the compare's own artifact names the winner.
 					if nr.Winner != "" {
 						fmt.Fprintf(&b, "Winner: %s\n", nr.Winner)
@@ -266,34 +262,30 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 			b.WriteString("\n")
 			b.WriteString(clipText(a.Body, wfClipBytes))
 			b.WriteString("\n")
-			if len(a.Body) > wfClipBytes && recv != "" {
-				full, err := d.writeArtifactCopies(ctx, a, recv)
-				if err != nil {
-					d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": recv, "error": err.Error()})
-					fmt.Fprintf(&b, "(the full text could not be written: %v)\n", err)
-				} else {
-					fmt.Fprintf(&b, "Full text: %s\n", full)
-				}
+			if len(a.Body) > wfClipBytes {
+				b.WriteString(d.wfFullText(ctx, a, recv))
 			}
 		}
 	}
 	return b.String(), arts, nil
 }
 
-// wfNodeArtifacts lists the artifact ids a node hands on: the stage's own
-// artifact kept beside a human decision first, then the node's current artifact.
-func wfNodeArtifacts(nr *workflow.NodeRun) []string {
-	if nr == nil {
-		return nil
+// wfFullText names where a clipped artifact's full text is. The copy is written
+// into the receiving thread's deliverables folder; a receiver without a checkout
+// gets no copy, and the turn says so.
+func (d *Dispatcher) wfFullText(ctx context.Context, a artifact.Artifact, recv string) string {
+	if recv == "" {
+		return "(the full text is not written: the receiving thread has no checkout)\n"
 	}
-	var out []string
-	if nr.StageArtifact != "" && nr.StageArtifact != nr.Artifact {
-		out = append(out, nr.StageArtifact)
+	full, err := d.writeArtifactCopies(ctx, a, recv)
+	switch {
+	case err != nil:
+		d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": recv, "error": err.Error()})
+		return fmt.Sprintf("(the full text could not be written: %v)\n", err)
+	case full == "":
+		return "(the full text is not written: the receiving thread has no checkout)\n"
 	}
-	if nr.Artifact != "" {
-		out = append(out, nr.Artifact)
-	}
-	return out
+	return fmt.Sprintf("Full text: %s\n", full)
 }
 
 // wfInputs lists the nodes whose artifacts reach id, in the order id reads them.
@@ -323,19 +315,26 @@ func wfDeliverables(r *workflow.Run, id string) []string {
 	var out []string
 	switch n.Kind {
 	case workflow.KindCompare:
-		if len(wfNodeArtifacts(nr)) == 0 {
+		if len(wfOwnIDs(nr)) == 0 {
 			if w := r.NodeByKey(nr.Winner); w != nil && w.ID != id {
 				return wfDeliverables(r, w.ID)
 			}
 			return nil
 		}
-	case workflow.KindHuman, workflow.KindReview:
+	case workflow.KindHuman, workflow.KindAutopilot, workflow.KindReview:
 		out = wfInputs(r, id)
 	}
-	if len(wfNodeArtifacts(nr)) > 0 {
+	if len(wfOwnIDs(nr)) > 0 {
 		out = append(out, id)
 	}
 	return out
+}
+
+// wfOwnIDs are the artifacts a node hands on: its output, then the decision
+// made on it. The output is never replaced by the decision, so an approved
+// review still hands on the findings it signed off.
+func wfOwnIDs(nr *workflow.NodeRun) []string {
+	return wfAppendID(wfAppendID(nil, nr.Artifact), nr.Decision)
 }
 
 // wfLookingAt lists the artifacts a person deciding at id is looking at: what
@@ -343,12 +342,12 @@ func wfDeliverables(r *workflow.Run, id string) []string {
 func wfLookingAt(r *workflow.Run, id string) []string {
 	var ids []string
 	for _, n := range wfInputs(r, id) {
-		for _, aid := range wfNodeArtifacts(r.Nodes[n]) {
+		for _, aid := range wfOwnIDs(r.Nodes[n]) {
 			ids = wfAppendID(ids, aid)
 		}
 	}
 	if nr := r.Nodes[id]; nr != nil {
-		for _, aid := range wfNodeArtifacts(nr) {
+		for _, aid := range wfOwnIDs(nr) {
 			ids = wfAppendID(ids, aid)
 		}
 	}

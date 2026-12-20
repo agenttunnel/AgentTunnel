@@ -41,7 +41,7 @@ func TestMarkdownCarriesMetadataBodyAndFencedPatch(t *testing.T) {
 		"Did the thing.",
 		"| a\\|b.go | 3 | 1 |",
 		"SHA-256 of the full patch: patchsum",
-		"truncated to 256 KiB",
+		"the hash covers the full patch",
 		"````diff\n```go\nfmt.Println()\n```\n````\n",
 	} {
 		if !strings.Contains(out, want) {

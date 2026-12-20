@@ -149,11 +149,11 @@ func (d *Dispatcher) auditOf(ctx context.Context, ledger string) (artifact.Ledge
 				if nr.Artifact != "" {
 					anchors[nr.Artifact] = nr.ArtifactHash
 				}
-				if nr.StageArtifact != "" {
-					anchors[nr.StageArtifact] = nr.StageArtifactHash
+				if nr.Decision != "" {
+					anchors[nr.Decision] = nr.DecisionHash
 				}
 			}
-			head = run.ArtifactHead
+			head = run.LedgerHead
 		}
 	}
 	l, r, err := d.artifacts.Audit(ledger, anchors)
@@ -167,7 +167,7 @@ func (d *Dispatcher) auditOf(ctx context.Context, ledger string) (artifact.Ledge
 		if head != "" && !ledgerHasHash(l, head) {
 			r = artifact.Report{
 				Problem: fmt.Sprintf("anchor head %s is missing (the ledger was truncated or its last record removed)", head),
-				Head:    r.Head, Records: r.Records,
+				Head:    r.Head, Records: r.Records, Warning: r.Warning,
 			}
 		}
 		return l, r, nil
@@ -185,7 +185,7 @@ func (d *Dispatcher) auditOf(ctx context.Context, ledger string) (artifact.Ledge
 		}
 		r = artifact.Report{
 			Problem: fmt.Sprintf("anchor head %s is missing (the ledger was truncated or its last record removed)", st.ArtifactHead),
-			Head:    r.Head, Records: r.Records,
+			Head:    r.Head, Records: r.Records, Warning: r.Warning,
 		}
 		return l, r, nil
 	}
@@ -252,7 +252,7 @@ func (d *Dispatcher) artifactExport(ctx context.Context, ledger, id, format stri
 		if err != nil {
 			return nil, err
 		}
-		name, title, md = "ledger-"+ledger, "Ledger "+ledger, artifact.LedgerMarkdown(l, r)
+		name, title, md = "ledger-"+ledger, "Ledger "+ledger, artifact.LedgerDocument(l, r, artifact.AuditLimit)
 	}
 	if format == "md" {
 		return map[string]any{"name": name + ".md", "content": md}, nil

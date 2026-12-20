@@ -308,6 +308,44 @@ func compactJSON(t *testing.T, raw json.RawMessage) string {
 	return buf.String()
 }
 
+func TestUsageMonthlyRendersMonthRowsAndTotals(t *testing.T) {
+	env, out := newUsageTestEnv()
+	fake := &fakeCLICaller{results: map[string]string{
+		"stats.monthly": `[
+			{"month":"2026-11","harness":"commandcode","model":"typesafe/jev","usage":{"inputTokens":12000,"outputTokens":3000,"cachedTokens":0,"costUsd":0,"toolUses":40},"threads":2,"events":9},
+			{"month":"2026-12","harness":"claude","model":"opus","usage":{"inputTokens":500,"outputTokens":100,"cachedTokens":25,"costUsd":0.5,"toolUses":1},"threads":1,"events":1},
+			{"month":"2026-12","harness":"commandcode","model":"","usage":{"inputTokens":1500,"outputTokens":200,"cachedTokens":0,"costUsd":0,"toolUses":2},"threads":1,"events":3}
+		]`,
+	}}
+	if err := renderUsage(context.Background(), env, fake, usageOptions{monthly: true}); err != nil {
+		t.Fatalf("renderUsage: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"MONTHLY USAGE", "MONTH", "HARNESS", "MODEL", "INPUT", "OUTPUT", "CACHE", "TOOLS", "COST",
+		"2026-11", "commandcode", "typesafe/jev", "12.0k", "3.0k",
+		"2026-11 total", "2026-12 total",
+		"claude", "opus", "2.0k", "$0.5000", "(default)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("output missing %q:\n%s", want, got)
+		}
+	}
+	// Oldest month first, each total directly under its rows.
+	nov, dec := strings.Index(got, "2026-11 "), strings.Index(got, "2026-12 ")
+	if nov < 0 || dec < 0 || dec < nov {
+		t.Fatalf("months out of order:\n%s", got)
+	}
+	if len(fake.calls) != 1 || fake.calls[0] != "stats.monthly" {
+		t.Fatalf("calls = %v, want exactly stats.monthly", fake.calls)
+	}
+
+	opts, err := parseUsageArgs([]string{"--monthly"})
+	if err != nil || !opts.monthly {
+		t.Fatalf("parseUsageArgs(--monthly) = %+v, %v", opts, err)
+	}
+}
+
 func TestUsageRejectsThreadAndProjectTogether(t *testing.T) {
 	if _, err := parseUsageArgs([]string{"--thread", "th_1", "--project", "p1"}); err == nil {
 		t.Fatal("--thread with --project must be a usage error")

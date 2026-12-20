@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -125,13 +126,11 @@ func TestTamperIsReported(t *testing.T) {
 			lines := fileLines(t, dir, "run")
 			writeLines(t, dir, "run", []string{lines[1], lines[0], lines[2]})
 		}, "removed or reordered"},
-		{"torn last line", func(t *testing.T, dir string) {
+		{"unknown field in a record", func(t *testing.T, dir string) {
 			lines := fileLines(t, dir, "run")
-			body := strings.Join(lines, "\n") + "\n" + lines[2][:20]
-			if err := os.WriteFile(filepath.Join(dir, "run.jsonl"), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}, "unparsable"},
+			lines[1] = strings.Replace(lines[1], `"body":"second"`, `"body":"second","extra":true`, 1)
+			writeLines(t, dir, "run", lines)
+		}, "removed or reordered"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,15 +182,15 @@ func TestTornLineDoesNotStopAppendsButStaysReported(t *testing.T) {
 	}
 	f.Close()
 
-	if r := s.Verify("run", nil); r.OK || !strings.Contains(r.Problem, "line 2") {
-		t.Fatalf("torn Verify = %+v", r)
+	if r := s.Verify("run", nil); !r.OK || !strings.Contains(r.Warning, "line 2") {
+		t.Fatalf("torn Verify = %+v, want ok with a warning on line 2", r)
 	}
 	a2 := mustAppend(t, s, "run", sample("b", "t1", 1, "second"))
 	if a2.Seq != 2 || a2.PrevHash != a1.Hash {
 		t.Fatalf("append after a torn line chained from seq %d prev %q", a2.Seq, a2.PrevHash)
 	}
-	if r := s.Verify("run", nil); r.OK || !strings.Contains(r.Problem, "line 2") {
-		t.Fatalf("torn line must stay reported, got %+v", r)
+	if r := s.Verify("run", nil); !r.OK || !strings.Contains(r.Warning, "line 2") {
+		t.Fatalf("torn line must stay reported as a warning, got %+v", r)
 	}
 	list, err := s.List("run")
 	if err != nil || len(list.Artifacts) != 2 {
@@ -537,5 +536,67 @@ func TestAuditReturnsLedgerAndVerification(t *testing.T) {
 	_, missing, err := s.Audit("run", map[string]string{"art-missing": "hash"})
 	if err != nil || missing.OK || !strings.Contains(missing.Problem, "anchor art-missing is missing") {
 		t.Fatalf("Audit with a missing anchor = %+v, %v", missing, err)
+	}
+}
+
+// ProjectArtifacts returns the newest artifacts linked to one project, oldest
+// first, across ledgers, without the artifacts that have no project link. The
+// index follows appends after its first read and survives a reload.
+func TestProjectArtifactsListsProjectHistory(t *testing.T) {
+	s, dir := openStore(t)
+	link := func(project string, a Artifact) Artifact {
+		a.ProjectID = project
+		return a
+	}
+	first := mustAppend(t, s, "run-1", link("p1", sample("design", "th-a", 1, "one")))
+	// A read before the other writes builds the index; later appends keep it current.
+	if got, err := s.ProjectArtifacts("p1", 10); err != nil || len(got) != 1 || got[0].ID != first.ID {
+		t.Fatalf("ProjectArtifacts after one write = %+v (%v), want [%s]", got, err, first.ID)
+	}
+	mustAppend(t, s, "run-1", link("p2", sample("design", "th-b", 1, "elsewhere")))
+	review := sample("review", "th-a", 1, "two")
+	review.Kind = KindReview
+	second := mustAppend(t, s, "run-2", link("p1", review))
+	third := mustAppend(t, s, "run-1", link("p1", sample("plan", "th-c", 1, "three")))
+	mustAppend(t, s, "run-1", sample("task", "th-d", 1, "no project"))
+
+	ids := func(arts []Artifact) []string {
+		out := make([]string, len(arts))
+		for i, a := range arts {
+			out[i] = a.ID
+		}
+		return out
+	}
+	got, err := s.ProjectArtifacts("p1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{first.ID, second.ID, third.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("ProjectArtifacts(p1) = %v, want %v oldest first", ids(got), want)
+	}
+	if got, err := s.ProjectArtifacts("p1", 2); err != nil || !slices.Equal(ids(got), []string{second.ID, third.ID}) {
+		t.Fatalf("ProjectArtifacts(p1, 2) = %v (%v), want the newest two oldest first", ids(got), err)
+	}
+	for _, p := range []string{"", "p9"} {
+		if got, err := s.ProjectArtifacts(p, 10); err != nil || len(got) != 0 {
+			t.Fatalf("ProjectArtifacts(%q) = %v (%v), want nothing", p, got, err)
+		}
+	}
+	if got, err := s.ProjectArtifacts("p1", 0); err != nil || len(got) != 0 {
+		t.Fatalf("ProjectArtifacts(limit 0) = %v (%v), want nothing", got, err)
+	}
+	mustVerifyOK(t, s, "run-1", nil)
+	mustVerifyOK(t, s, "run-2", nil)
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.ProjectArtifacts("p1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{first.ID, second.ID, third.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("ProjectArtifacts after reopen = %v, want %v", ids(got), want)
 	}
 }

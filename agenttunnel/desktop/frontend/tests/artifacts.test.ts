@@ -2,6 +2,7 @@
 // scheduler the list uses. Run with: bun test tests
 import { expect, test } from "bun:test";
 import {
+  KIND_LABEL,
   artifactsForNode,
   changeTotals,
   isUnsupportedMethod,
@@ -9,6 +10,7 @@ import {
   receiversOf,
   runtimeLabel,
   scopeKey,
+  scopeParams,
   shortHash,
   sortNewestFirst,
   sortScopeNewestFirst,
@@ -133,13 +135,41 @@ test("changed files sum to totals; no changes is zero", () => {
 });
 
 test("a verified ledger has no problem text; an unverified one shows the problem", () => {
-  expect(verifyState({ ok: true, head: "h", records: 4 })).toEqual({ ok: true, label: "Verified", problem: "" });
+  expect(verifyState({ ok: true, head: "h", records: 4 })).toEqual({
+    ok: true,
+    tone: "ok",
+    label: "Verified",
+    problem: "",
+    warning: "",
+  });
   expect(verifyState({ ok: false, problem: "record 3 hash mismatch", head: "h", records: 4 })).toEqual({
     ok: false,
+    tone: "bad",
     label: "Not verified",
     problem: "record 3 hash mismatch",
+    warning: "",
   });
   expect(verifyState({ ok: false, head: "h", records: 0 }).problem).toBe("The ledger did not verify.");
+});
+
+test("a warning on a verified ledger is a warn tone, never a failure", () => {
+  const state = verifyState({ ok: true, warning: "line 9: torn tail", head: "h", records: 4 });
+  expect(state).toEqual({
+    ok: true,
+    tone: "warn",
+    label: "Verified",
+    problem: "",
+    warning: "line 9: torn tail",
+  });
+  // A failed check keeps its problem and tone, and still carries any note.
+  const failed = verifyState({ ok: false, problem: "seq 2, want 1", warning: "line 9: torn tail", head: "h", records: 1 });
+  expect(failed.tone).toBe("bad");
+  expect(failed.ok).toBe(false);
+  expect(failed.warning).toBe("line 9: torn tail");
+});
+
+test("an agent artifact is labelled Agent", () => {
+  expect(KIND_LABEL.agent).toBe("Agent");
 });
 
 test("only an unknown-method reply counts as an older daemon", () => {
@@ -150,6 +180,20 @@ test("only an unknown-method reply counts as an older daemon", () => {
 test("a run and a thread with the same id are different scopes", () => {
   expect(scopeKey({ runId: "x" })).not.toBe(scopeKey({ threadId: "x" }));
   expect(scopeKey({ runId: "x" })).toBe(scopeKey({ runId: "x" }));
+});
+
+test("a subagent's scope is its thread's scope narrowed by agent id", () => {
+  expect(scopeKey({ threadId: "t", agentId: "a" })).not.toBe(scopeKey({ threadId: "t" }));
+  expect(scopeKey({ threadId: "t", agentId: "a" })).not.toBe(scopeKey({ threadId: "t", agentId: "b" }));
+  expect(scopeKey({ threadId: "t" })).toBe(scopeKey({ threadId: "t" }));
+  expect(scopeParams({ threadId: "t", agentId: "a" })).toEqual({ threadId: "t", agentId: "a" });
+  expect(scopeParams({ threadId: "t" })).toEqual({ threadId: "t" });
+  expect(scopeParams({ runId: "r" })).toEqual({ runId: "r" });
+});
+
+test("artifacts with no files or patch hash still total to zero", () => {
+  const changes = { patchSha256: undefined, files: undefined };
+  expect(changeTotals(changes)).toEqual({ files: 0, added: 0, removed: 0 });
 });
 
 // Lets the scheduler's settle callbacks run: a fixed number of microtask turns, no timers.

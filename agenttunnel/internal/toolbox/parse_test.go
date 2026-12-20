@@ -138,6 +138,26 @@ func TestParseCommandLineApproveAndRejectRequireName(t *testing.T) {
 	}
 }
 
+func TestParseCommandLineDispatchBabysit(t *testing.T) {
+	call, ok := ParseCommandLine(`"$AT_TOOL" tool dispatch --role babysitter --name watcher --babysit implementer --model big-model --task "watch the implementer"`)
+	if !ok {
+		t.Fatal("expected a babysitter dispatch call")
+	}
+	if call.Kind != KindDispatch || call.Role != contracts.RoleBabysitter || call.Babysit != "implementer" || call.Model != "big-model" {
+		t.Fatalf("call = %+v", call)
+	}
+	if call.Task != "watch the implementer" || len(call.DependsOn) != 0 {
+		t.Fatalf("call = %+v", call)
+	}
+}
+
+func TestParseCommandLineInbox(t *testing.T) {
+	call, ok := ParseCommandLine(`"$AT_TOOL" tool inbox`)
+	if !ok || call.Kind != KindInbox {
+		t.Fatalf("call = %+v ok=%v", call, ok)
+	}
+}
+
 func TestParseCommandLineDispatchBrief(t *testing.T) {
 	call, ok := ParseCommandLine(`"$AT_TOOL" tool dispatch --role wildcard --name counter --brief "You count the Go files; report the number only." --task "count the files"`)
 	if !ok {

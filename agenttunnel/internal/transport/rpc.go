@@ -20,6 +20,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/deps"
@@ -94,6 +95,9 @@ type DispatcherDeps struct {
 	Checkpoints *checkpoint.Store
 	// Knowledge is the environment's knowledge graph; nil leaves it unavailable.
 	Knowledge *knowledge.Graph
+	// Clusters reads the user's Kubernetes clusters through the local
+	// kubectl/tsh CLIs; nil leaves the Clusters page and cluster tool unavailable.
+	Clusters *clusters.Service
 	// AutopilotServe runs the decision model when Autopilot asks for it; nil
 	// leaves serving unavailable.
 	AutopilotServe *autopilot.Server
@@ -200,6 +204,7 @@ type Dispatcher struct {
 	attach         *attachments.Store
 	checkpoints    *checkpoint.Store
 	knowledge      *knowledge.Graph
+	clusters       *clusters.Service
 	autopilotServe *autopilot.Server
 	workflows      *workflow.Store
 	artifacts      *artifact.Store
@@ -226,8 +231,7 @@ type Dispatcher struct {
 	statusTick StatusTicker
 
 	// turns gates one running turn per thread and lets clients stop it.
-	turnsMu sync.Mutex
-	turns   map[contracts.ThreadID]turnRun
+	turns turnSlots
 
 	// watch holds the reviews clients are showing; see review_watch.go.
 	watch reviewWatch
@@ -309,6 +313,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		attach:         d.Attachments,
 		checkpoints:    d.Checkpoints,
 		knowledge:      d.Knowledge,
+		clusters:       d.Clusters,
 		autopilotServe: d.AutopilotServe,
 		workflows:      d.Workflows,
 		artifacts:      d.Artifacts,
@@ -484,6 +489,9 @@ type ThreadSummary struct {
 	PlanRuntimes []contracts.LeadRuntime `json:"planRuntimes,omitempty"`
 	// DesignRuntime is the thread's designer; nil means not a design thread.
 	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
+	// Designers is how many designers a design thread wants; zero when the
+	// thread is not designing.
+	Designers int `json:"designers,omitempty"`
 
 	// Staleness is derived: a thread with running agents never goes stale.
 	RunningAgents     int  `json:"runningAgents"`
@@ -541,6 +549,15 @@ func fixOrigins(reviews []*domain.ThreadState) map[contracts.ThreadID][]ReviewFi
 		}
 	}
 	return out
+}
+
+// designerCount is how many designers a design thread wants, or zero when
+// the thread is not designing.
+func designerCount(st *domain.ThreadState) int {
+	if !st.Designing() {
+		return 0
+	}
+	return st.DesignerCount()
 }
 
 // soleHarness names the harness of a thread's only agent, or "" when the
@@ -612,6 +629,13 @@ type (
 		ThreadID contracts.ThreadID   `json:"threadId"`
 		Models   *map[string][]string `json:"models"`
 	}
+	// setAutopilotModelsParams replaces the models Autopilot may pick for one
+	// thread only — Settings' list stays as it is. An empty list clears it,
+	// so the thread inherits Settings' models again.
+	setAutopilotModelsParams struct {
+		ThreadID contracts.ThreadID          `json:"threadId"`
+		Models   *[]contracts.AutopilotModel `json:"models"`
+	}
 	setLeadRuntimeParams struct {
 		ThreadID contracts.ThreadID `json:"threadId"`
 		Index    int                `json:"index"`
@@ -640,6 +664,8 @@ type (
 		Harness  contracts.Harness  `json:"harness,omitempty"`
 		Model    string             `json:"model,omitempty"`
 		Variant  string             `json:"variant,omitempty"`
+		// Designers is nil when omitted, which keeps the thread's count.
+		Designers *int `json:"designers,omitempty"`
 	}
 	// setInterviewParams turns a solo thread's PR interview on or off.
 	setInterviewParams struct {
@@ -686,6 +712,19 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	if err != nil {
 		return nil, err
 	}
+	var ck *turnCheckpoint
+	finished := false
+	// Deferred before done, so it runs once the turn slot is free. The reply does
+	// not wait for it, and the caller's socket closing cannot cancel it.
+	defer func() {
+		if finished {
+			base := d.baseCtx
+			if base == nil {
+				base = context.WithoutCancel(ctx)
+			}
+			go ck.review(base, text)
+		}
+	}()
 	defer done()
 	// The turn-start gate runs before any agent: the thread's worktree must exist
 	// (cut on the first turn, restored if it vanished) or the turn does not run.
@@ -701,7 +740,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 	}
 	// The baseline is taken before the anchor is dispatched, so the turn's
 	// changes start from this snapshot.
-	ck := d.beginCheckpoint(ctx, threadID, &cmd)
+	ck = d.beginCheckpoint(ctx, threadID, &cmd)
 	if err := d.engine.Dispatch(ctx, cmd); err != nil {
 		ck.abandon(ctx)
 		return nil, err
@@ -721,6 +760,7 @@ func (d *Dispatcher) runTurn(ctx context.Context, threadID contracts.ThreadID, t
 		}
 		return nil, err
 	}
+	finished = true
 	return map[string]any{"ok": true}, nil
 }
 
@@ -801,12 +841,20 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 		return nil, err
 	}
 	go func() {
+		var ck *turnCheckpoint
+		finished := false
+		// Deferred before done, so it runs once the turn slot is free.
+		defer func() {
+			if finished {
+				ck.review(base, text)
+			}
+		}()
 		defer done()
 		if err := d.ensureWorktree(base, threadID, text); err != nil {
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
 			return
 		}
-		ck := d.beginCheckpoint(base, threadID, &cmd)
+		ck = d.beginCheckpoint(base, threadID, &cmd)
 		if err := d.engine.Dispatch(base, cmd); err != nil {
 			ck.abandon(base)
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
@@ -819,7 +867,9 @@ func (d *Dispatcher) startDetachedTurn(ctx context.Context, threadID contracts.T
 				return
 			}
 			d.auditLog("turn.detached.failed", map[string]any{"threadId": string(threadID), "error": err.Error()})
+			return
 		}
+		finished = true
 	}()
 	return map[string]any{"ok": true, "detached": true, "threadId": string(threadID)}, nil
 }
@@ -1017,39 +1067,26 @@ func (d *Dispatcher) promptWithAttachments(ctx context.Context, id contracts.Thr
 // turn is stopped. The second call for the same thread fails; turns are serial
 // per thread.
 func (d *Dispatcher) beginTurn(ctx context.Context, threadID contracts.ThreadID) (context.Context, func(), error) {
-	d.turnsMu.Lock()
-	defer d.turnsMu.Unlock()
-	if d.turns == nil {
-		d.turns = map[contracts.ThreadID]turnRun{}
-	}
-	if _, running := d.turns[threadID]; running {
+	turnCtx, cancel := context.WithCancel(ctx)
+	if !d.turns.Claim(threadID, turnCtx, cancel) {
+		cancel()
 		return nil, nil, fmt.Errorf("a turn is already running on thread %s", threadID)
 	}
-	turnCtx, cancel := context.WithCancel(ctx)
-	d.turns[threadID] = turnRun{ctx: turnCtx, cancel: cancel}
 	return turnCtx, func() {
 		cancel()
 		// Nothing is left to hear an answer once the turn is over.
 		d.closeOpenQuestions(threadID, "turn ended")
-		d.turnsMu.Lock()
-		defer d.turnsMu.Unlock()
 		// The slot is released only here, never in stopTurn: a stopped turn
 		// holds the slot until it actually exits, so a new turn cannot begin
 		// while the old one is winding down.
-		delete(d.turns, threadID)
+		d.turns.Release(threadID)
 	}, nil
 }
 
 // stopTurn cancels a running turn and reports whether one was found. The
 // thread's turn slot stays taken until the turn finishes unwinding.
 func (d *Dispatcher) stopTurn(threadID contracts.ThreadID) bool {
-	d.turnsMu.Lock()
-	run, running := d.turns[threadID]
-	d.turnsMu.Unlock()
-	if running {
-		run.cancel()
-	}
-	return running
+	return d.turns.Cancel(threadID)
 }
 
 // CancelStaleAgents ends every agent a previous daemon run left pending or
@@ -1088,13 +1125,6 @@ func (d *Dispatcher) CancelStaleAgents(ctx context.Context) error {
 	return nil
 }
 
-// turnRun is a thread's claimed turn slot: its context ends when the turn is
-// stopped or finishes, and cancel ends it.
-type turnRun struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-}
-
 // recordShell writes a finished command into the thread log, so the command and
 // its output show in the chat. Author "shell" keeps it from counting as a turn.
 func (d *Dispatcher) recordShell(ctx context.Context, threadID contracts.ThreadID, command string, res shellResult) error {
@@ -1111,11 +1141,9 @@ func (d *Dispatcher) recordShell(ctx context.Context, threadID contracts.ThreadI
 // no turn running on the thread, only the caller's disconnect ends it.
 func (d *Dispatcher) toolContext(reqCtx context.Context, threadID contracts.ThreadID) (context.Context, context.CancelFunc) {
 	base := reqCtx
-	d.turnsMu.Lock()
-	if run, running := d.turns[threadID]; running {
-		base = run.ctx
+	if turnCtx, running := d.turns.Context(threadID); running {
+		base = turnCtx
 	}
-	d.turnsMu.Unlock()
 	ctx, cancel := context.WithCancel(base)
 	stop := context.AfterFunc(reqCtx, cancel)
 	return ctx, func() {
@@ -1423,6 +1451,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 					Draft: st.Draft, Issue: st.Issue, SoloRuntime: st.SoloRuntime, PlanRuntimes: st.PlanRuntimes,
 					ReviewURL:     st.ReviewURL,
 					DesignRuntime: st.DesignRuntime,
+					Designers:     designerCount(st),
 					Waiting:       st.Waiting, TriggeredFrom: st.TriggeredFrom, ControlledBy: st.ControlledBy,
 					WorkflowRun:   st.WorkflowRun,
 					RunningAgents: running, StaleAfterSeconds: staleAfter, Stale: stale,
@@ -1497,12 +1526,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// A draft's first turn may omit the text: its title and description are
 		// the prompt, so every client starts a draft the same way.
@@ -1571,12 +1597,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		if st.SoloRuntime != nil {
 			return nil, errors.New("turn solo mode off to submit review comments")
@@ -1614,12 +1637,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if command == "" {
 			return nil, errors.New("command is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		_, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// The command takes the turn slot: it cannot interleave with agent work,
 		// and the Stop button cancels it through the same context.
@@ -1657,12 +1677,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if strings.TrimSpace(p.Topic) == "" {
 			return nil, errors.New("council topic is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		_, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		if d.orch == nil {
 			return nil, errors.New("orchestrator is unavailable")
@@ -1787,12 +1804,9 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if strings.TrimSpace(p.Text) == "" {
 			return nil, errors.New("steering text is required")
 		}
-		st, err := d.engine.State(ctx, p.ThreadID)
+		st, err := d.requireThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
-		}
-		if !st.Exists {
-			return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 		}
 		// Steering steers a running turn; a master conversation has none.
 		if err := refuseMasterConversation(st, p.ThreadID); err != nil {
@@ -2002,6 +2016,22 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setAutopilotModels":
+		var p setAutopilotModelsParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if p.Models == nil {
+			return nil, errors.New("models is required")
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdAutopilotModelsSet, ThreadID: p.ThreadID,
+			AutopilotModels: p.Models,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setArchived":
 		var p setBoolParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2072,6 +2102,18 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "thread.setAutopilot":
+		var p setBoolParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdAutopilotSet, ThreadID: p.ThreadID, Autopilot: &p.Enabled,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+
 	case "thread.setLeadRuntime":
 		var p setLeadRuntimeParams
 		if err := decode(req.Params, &p); err != nil {
@@ -2108,10 +2150,19 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		if err := decode(req.Params, &p); err != nil {
 			return nil, err
 		}
+		designers := 0
+		if p.Designers != nil {
+			designers = *p.Designers
+		} else if st, err := d.engine.State(ctx, p.ThreadID); err == nil {
+			// An omitted count keeps the thread's own: a caller that only
+			// changes the designer must not drop a panel back to one.
+			designers = designerCount(st)
+		}
 		if err := d.engine.Dispatch(ctx, contracts.Command{
 			ID: d.nextID(), Type: contracts.CmdDesignRuntimeSet, ThreadID: p.ThreadID,
 			DesignRuntime: &contracts.DesignRuntimeSet{
-				Runtime: contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
+				Runtime:   contracts.LeadRuntime{Harness: p.Harness, Model: p.Model, Variant: p.Variant},
+				Designers: designers,
 			},
 		}); err != nil {
 			return nil, err
@@ -2291,6 +2342,26 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.logs.AgentEntries(p.ThreadID, p.AgentID), nil
 
+	case "autopilot.logs":
+		// The served decision model's output. A client passes the seq it has,
+		// and gets the text again only when something was written since.
+		var p struct {
+			Since uint64 `json:"since"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		out := struct {
+			Seq  uint64 `json:"seq"`
+			Logs string `json:"logs,omitempty"`
+		}{Seq: p.Since}
+		if d.autopilotServe != nil {
+			if seq, text, changed := d.autopilotServe.Logs(p.Since); changed {
+				out.Seq, out.Logs = seq, text
+			}
+		}
+		return out, nil
+
 	case "usage.get":
 		return d.ledger.Snapshot(), nil
 
@@ -2346,6 +2417,17 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return d.engine.ModelStats(ctx, domain.HarnessScope{ThreadID: p.ThreadID, ProjectID: p.ProjectID})
+
+	case "stats.monthly":
+		// Same scope as stats.harnesses: no params is the environment.
+		var p struct {
+			ThreadID  contracts.ThreadID `json:"threadId"`
+			ProjectID string             `json:"projectId"`
+		}
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.engine.MonthlyStats(ctx, domain.HarnessScope{ThreadID: p.ThreadID, ProjectID: p.ProjectID})
 
 	case "update.check":
 		if d.updater == nil {
@@ -2439,7 +2521,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		return d.reviewFix(ctx, p)
 
 	case "workflow.list", "workflow.get", "workflow.save", "workflow.delete", "workflow.duplicate",
-		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop":
+		"workflow.run", "workflow.runs", "workflow.runGet", "workflow.decide", "workflow.stop", "workflow.ask":
 		return d.workflowRPC(ctx, req.Method, req.Params)
 
 	case "review.publish":
@@ -3004,11 +3086,7 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 	case "remote.status":
 		st := d.RemoteStatus()
 		if isRelayedSession(ctx) {
-			// A pairing QR is a secret: the phone that reaches this daemon
-			// through the relay must never be handed another surface's link.
-			for i := range st.Items {
-				st.Items[i].QR = ""
-			}
+			st = st.withoutQR()
 		}
 		return st, nil
 
@@ -3189,12 +3267,9 @@ func (d *Dispatcher) isGeneral(ctx context.Context, id contracts.ThreadID) bool 
 // thread is an error, never the daemon default. engine.State returns an empty
 // state rather than failing for an id it has never seen, so Exists is the test.
 func (d *Dispatcher) threadRoot(ctx context.Context, id contracts.ThreadID) (string, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return "", err
-	}
-	if !st.Exists {
-		return "", fmt.Errorf("thread %q does not exist", id)
 	}
 	return d.stateWorkdir(st), nil
 }
@@ -3292,7 +3367,7 @@ func (d *Dispatcher) prAction(ctx context.Context, req Request) (any, error) {
 // threadBusy reports whether a thread has a turn in flight or an agent that
 // has not finished. Both thread.delete and the lead's thread-delete refuse it.
 func (d *Dispatcher) threadBusy(id contracts.ThreadID, st *domain.ThreadState) bool {
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return true
 	}
 	for _, a := range st.Agents {
@@ -3330,12 +3405,9 @@ func (d *Dispatcher) setArchived(ctx context.Context, id contracts.ThreadID, arc
 }
 
 func (d *Dispatcher) deleteThread(ctx context.Context, id contracts.ThreadID, removeWorktree bool) error {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return err
-	}
-	if !st.Exists {
-		return fmt.Errorf("thread %q does not exist: %w", id, domain.ErrThreadNotFound)
 	}
 	if d.threadBusy(id, st) {
 		return fmt.Errorf("%w: thread %q is running; stop it first", domain.ErrInvalidCommand, id)
@@ -3403,12 +3475,9 @@ func (d *Dispatcher) forkThread(ctx context.Context, p forkThreadParams) (any, e
 	if p.MessageID == "" {
 		return nil, errors.New("messageId is required")
 	}
-	src, err := d.engine.State(ctx, p.ThreadID)
+	src, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !src.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", p.ThreadID)
 	}
 	// A fork copies a transcript into a fresh work thread; master
 	// conversations are chat history, not a branch source.

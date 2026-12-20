@@ -1,8 +1,10 @@
 import { memo } from "react";
 import type { Rpc } from "../lib/rpc";
 import { useModelStats } from "../lib/modelStats";
+import { useMonthlyStats } from "../lib/monthlyStats";
 import { useTeamStats } from "../lib/teamStats";
 import { HarnessStatsView } from "./HarnessStatsPanel";
+import { MonthlyUsagePanel } from "./MonthlyUsagePanel";
 import { ModelLeaderboard } from "./ModelLeaderboard";
 import { TaskTimeChart } from "./TaskTimeChart";
 import { TeamLeaderboard } from "./TeamLeaderboard";
@@ -16,8 +18,17 @@ import { TeamLeaderboard } from "./TeamLeaderboard";
 export const StatsPage = memo(function StatsPage({ rpc }: { rpc: Rpc | null }) {
   const models = useModelStats(rpc);
   const teams = useTeamStats(rpc);
+  const monthly = useMonthlyStats(rpc);
   return (
     <>
+      <div className="section stats-section">
+        <MonthlyUsagePanel
+          stats={monthly.stats}
+          loading={monthly.loading}
+          error={monthly.error}
+          onRefresh={monthly.refresh}
+        />
+      </div>
       <div className="section stats-section">
         <HarnessStatsView rpc={rpc} threadId={null} projectId={null} />
       </div>

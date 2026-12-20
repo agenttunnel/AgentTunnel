@@ -106,6 +106,7 @@ func newWorkflowScheduleFixture(t *testing.T, stateDir string) *wsFixture {
 	if err != nil {
 		t.Fatalf("workflow store: %v", err)
 	}
+	arts := openArtifactStore(t)
 	f.store = wfStore
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Engine:    eng,
@@ -117,13 +118,14 @@ func newWorkflowScheduleFixture(t *testing.T, stateDir string) *wsFixture {
 		Inherited: contextstore.NewInheritedContext(t.TempDir()),
 		Settings:  prefs,
 		Tools:     toolbox.New(),
+		Artifacts: arts,
 		Cfg:       orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp = NewDispatcher(DispatcherDeps{
 		Engine: eng, Runner: runner, Orchestrator: orchestrator.New(runner),
 		Registry: providers.NewRegistry(driver), Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs: logstore.New(t.TempDir()), Settings: prefs,
-		Workflows: wfStore, Artifacts: openArtifactStore(t), BaseCtx: ctx,
+		Workflows: wfStore, Artifacts: arts, BaseCtx: ctx,
 		Clock: f.clock.Now, StatusTick: f.ticker.statusTick,
 		Audit: func(kind string, _ map[string]any) {
 			if len(f.audit) < cap(f.audit) {

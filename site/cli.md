@@ -19,6 +19,7 @@ These go before the command name, for example `agenttunnel --json ps`.
 | --- | --- |
 | `--json` | print machine-readable JSON. Errors go to stderr as `{"error","code"}`. |
 | `--daemon <ws-url>` | use this daemon instead of the one in `<state>/daemon.json`. An explicit daemon is never auto-started. |
+| `--profile <name>` | use a saved remote daemon (`agenttunnel remote add`). Its URL and token are read from `<state>/remotes.json`; it is never auto-started. |
 | `--home-dir <dir>` | the daemon's state directory. Default `~/.agenttunnel`. |
 | `-h`, `--help` | show help. `agenttunnel help <command>` does the same. |
 | `--version` | print the version and exit. |
@@ -61,14 +62,14 @@ atd --port 7331 --workdir /path/to/a/repo
 | `--host` | `127.0.0.1` | interface to bind |
 | `--port` | `7331` | port to bind. `0` picks a free port. |
 | `--home-dir` | `~/.agenttunnel` | state directory |
-| `--token` | generated | auth token. Generated when empty. |
+| `--token` | generated | auth token. Generated when empty, then persisted to `<state>/daemon.token` and reused on every restart, so clients that saved it keep working. Delete the file to rotate it. Pass `--token` yourself for a per-run token instead. |
 | `--workdir` | `.` | working directory handed to agents |
 | `--max-passes` | `3` | orchestrator passes per turn |
 | `--concurrency` | `4` | maximum concurrent subagents |
 | `--relay` | none | enable the outbound relay at this `wss://` URL (or a loopback `ws://` URL). Saved to settings. |
 | `--log-file` | none | append logs to this file, rotated to `<file>.1` at 5 MB |
 
-A daemon bound to a non-loopback address does not print the pairing URL, so the token stays out of logs. Send the token as an `Authorization: Bearer` header.
+A daemon bound to a non-loopback address does not print the pairing URL, so the token stays out of logs. Clients send the token as an `Authorization: Bearer` header; read it from `<state>/daemon.token`, or set `--token` and send that.
 
 If a daemon already serves the same state directory, `atd` exits `0` without starting a second one.
 
@@ -197,11 +198,45 @@ Serve the web UI on `127.0.0.1` and open it in your browser. If a daemon is alre
 
 Pair WhatsApp by scanning a QR code shown in the terminal.
 
+## Remotes
+
+Saved remote daemons: named URL and token pairs for an `atd` that runs on another machine, driven from the terminal. See [Remote access](remote-access.html) for the full setup, including a Raspberry Pi walkthrough.
+
+### `agenttunnel remote add <name> <ws-url> [--token <t>]`
+
+Save a remote daemon. The token is the remote's `<state>/daemon.token`. Pass `--token`, or pipe it on stdin so it stays off your shell history (`ssh pi cat ~/.agenttunnel/daemon.token` style). Adding an existing name replaces it.
+
+### `agenttunnel remote ls`
+
+List the saved remotes: name, URL, and when each was added. With `--json`, the full records.
+
+### `agenttunnel remote rm <name>`
+
+Remove a saved remote.
+
+### `agenttunnel remote ping <name>`
+
+Dial a saved remote once and report whether it answered (with latency), rejected the saved token, or was unreachable. Useful for gating a setup script.
+
+Every other command takes `--profile <name>` to drive that remote: `agenttunnel --profile pi ps`, `… attach`, `… tui`. The profiles live in `<state>/remotes.json`, readable only by you.
+
 ## Relay
+
+### `agenttunnel pair [--relay <url>]`
+
+Print the relay address and a one-time code that pair another computer or a phone with this daemon. `--relay` turns the relay on at that address first, and the setting is saved. The code lasts five minutes. With `--json`, prints `relay`, `code` and `expires`.
+
+### `agenttunnel devices list`
+
+List the laptops and phones paired with this daemon: client id, name, and the date paired. With `--json`, prints the list.
+
+### `agenttunnel devices unpair <clientId>|--all`
+
+Revoke one paired device, or every device. The device's saved token stops working at once.
 
 ### `atrelay`
 
-Run the self-hosted relay that lets a phone reach a daemon with no inbound port. Run it on a host you control.
+Run the self-hosted relay that lets a phone or another computer reach a daemon with no inbound port. Run it on a host you control.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

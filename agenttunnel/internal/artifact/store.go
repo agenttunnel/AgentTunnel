@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -55,39 +56,52 @@ type Store struct {
 	ledgers      map[string]*ledgerCache
 	order        []string // cached ledger ids, least recently used first
 	threads      map[string]threadRef
+	projects     map[string][]projectRef
+	projectSeen  map[string]struct{}
 	threadsBuilt bool
 }
 
 type ledgerCache struct {
-	id        string
-	exists    bool
-	size      int64 // bytes consumed from the file
-	modTime   time.Time
-	newline   bool // the consumed file ends in a newline
-	entries   []entry
-	seq       int
-	prev      string
-	known     map[string]*Artifact
-	revisions map[artifactKey]int
-	latest    map[turnKey]*Artifact
-	delivered map[string][]string
-	verified  *Report
+	id           string
+	exists       bool
+	size         int64 // bytes consumed from the file
+	modTime      time.Time
+	newline      bool // the consumed file ends in a newline
+	entries      []entry
+	seq          int
+	prev         string
+	known        map[string]*Artifact
+	revisions    map[artifactKey]int
+	latest       map[turnKey]*Artifact
+	delivered    map[string][]string
+	lastDelivery map[string]*Delivery
+	verified     *Report
 }
 
 type artifactKey struct {
 	node   string
 	thread string
+	kind   Kind
 }
 
 type turnKey struct {
 	node   string
 	thread string
+	kind   Kind
 	turn   int
 }
 
 type threadRef struct {
 	ledger string
 	at     time.Time
+}
+
+// projectRef locates one artifact linked to a project.
+type projectRef struct {
+	ledger string
+	id     string
+	at     time.Time
+	seq    int
 }
 
 // record is one line of a ledger file. Exactly one field is set.
@@ -118,19 +132,22 @@ func Open(dir string) (*Store, error) {
 	}
 	return &Store{
 		dir: dir, now: time.Now,
-		ledgers: map[string]*ledgerCache{},
-		threads: map[string]threadRef{},
+		ledgers:     map[string]*ledgerCache{},
+		threads:     map[string]threadRef{},
+		projects:    map[string][]projectRef{},
+		projectSeen: map[string]struct{}{},
 	}, nil
 }
 
 func newLedgerCache(id string) *ledgerCache {
 	return &ledgerCache{
-		id:        id,
-		newline:   true,
-		known:     map[string]*Artifact{},
-		revisions: map[artifactKey]int{},
-		latest:    map[turnKey]*Artifact{},
-		delivered: map[string][]string{},
+		id:           id,
+		newline:      true,
+		known:        map[string]*Artifact{},
+		revisions:    map[artifactKey]int{},
+		latest:       map[turnKey]*Artifact{},
+		delivered:    map[string][]string{},
+		lastDelivery: map[string]*Delivery{},
 	}
 }
 
@@ -191,7 +208,7 @@ func (s *Store) Append(ledger string, a Artifact) (Artifact, error) {
 		return Artifact{}, err
 	}
 	if idempotentAppend(a) {
-		if newest := c.latest[turnKey{a.Node, a.ThreadID, a.Turn}]; newest != nil {
+		if newest := c.latest[turnKey{a.Node, a.ThreadID, a.Kind, a.Turn}]; newest != nil {
 			same, err := sameContent(*newest, a)
 			if err != nil {
 				return Artifact{}, err
@@ -203,7 +220,7 @@ func (s *Store) Append(ledger string, a Artifact) (Artifact, error) {
 	}
 
 	a.Seq = c.seq + 1
-	a.Revision = c.revisions[artifactKey{a.Node, a.ThreadID}] + 1
+	a.Revision = c.revisions[artifactKey{a.Node, a.ThreadID, a.Kind}] + 1
 	a.CreatedAt = s.now().UTC().Round(0)
 	a.PrevHash = c.prev
 	if a.Hash, err = artifactHash(a); err != nil {
@@ -258,6 +275,9 @@ func (s *Store) Deliver(ledger string, d Delivery) (Delivery, error) {
 	c, err := s.loadLedger(ledger)
 	if err != nil {
 		return Delivery{}, err
+	}
+	if latest := c.lastDelivery[d.ThreadID]; latest != nil && slices.Equal(latest.Artifacts, d.Artifacts) && latest.PromptSHA256 == d.PromptSHA256 {
+		return cloneDelivery(*latest), nil
 	}
 	for _, id := range d.Artifacts {
 		if c.known[id] == nil {
@@ -389,8 +409,66 @@ func (s *Store) LedgerOf(threadID string) (string, bool) {
 	return ref.ledger, true
 }
 
-// scanThreads builds the thread-to-ledger index once from the ledgers already
-// on disk. Later writes update the index directly.
+// ProjectArtifacts returns the newest artifacts linked to projectID, up to
+// limit, oldest first so a briefing reads in the order the work was made. An
+// unknown project lists nothing.
+func (s *Store) ProjectArtifacts(projectID string, limit int) ([]Artifact, error) {
+	if projectID == "" || limit <= 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.threadsBuilt {
+		s.scanThreads()
+	}
+	refs := slices.Clone(s.projects[projectID])
+	slices.SortFunc(refs, func(a, b projectRef) int {
+		if c := b.at.Compare(a.at); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.seq, a.seq); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ledger, a.ledger)
+	})
+	if len(refs) > limit {
+		refs = refs[:limit]
+	}
+	// The most recent refs are not ordered by ledger, so read each ledger at most
+	// once and pick the artifacts by id.
+	byLedger := map[string]map[string]Artifact{}
+	out := make([]Artifact, 0, len(refs))
+	for _, ref := range refs {
+		arts, ok := byLedger[ref.ledger]
+		if !ok {
+			c, err := s.loadLedger(ref.ledger)
+			if err != nil {
+				return nil, err
+			}
+			arts = map[string]Artifact{}
+			for id, a := range c.known {
+				arts[id] = *a
+			}
+			byLedger[ref.ledger] = arts
+		}
+		if a, ok := arts[ref.id]; ok {
+			out = append(out, clone(a))
+		}
+	}
+	slices.SortFunc(out, func(a, b Artifact) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Ledger, b.Ledger)
+	})
+	return out, nil
+}
+
+// scanThreads builds the thread and project indexes once from the ledgers
+// already on disk. Later writes update the indexes directly.
 func (s *Store) scanThreads() {
 	s.threadsBuilt = true
 	files, err := os.ReadDir(s.dir)
@@ -418,6 +496,24 @@ func (s *Store) noteThread(ledger, tid string, at time.Time) {
 	if !ok || at.After(best.at) {
 		s.threads[tid] = threadRef{ledger: ledger, at: at}
 	}
+}
+
+func (s *Store) noteProject(ledger string, a *Artifact) {
+	if a == nil || a.ProjectID == "" || a.ID == "" {
+		return
+	}
+	if s.projects == nil {
+		s.projects = map[string][]projectRef{}
+	}
+	if s.projectSeen == nil {
+		s.projectSeen = map[string]struct{}{}
+	}
+	// Re-reading an evicted ledger must not duplicate its entries in the index.
+	if _, seen := s.projectSeen[a.ID]; seen {
+		return
+	}
+	s.projectSeen[a.ID] = struct{}{}
+	s.projects[a.ProjectID] = append(s.projects[a.ProjectID], projectRef{ledger: ledger, id: a.ID, at: a.CreatedAt, seq: a.Seq})
 }
 
 // Delivered returns the artifact ids of the latest delivery to threadID in
@@ -465,9 +561,9 @@ func (s *Store) verifyLedger(c *ledgerCache, ledger string, anchors map[string]s
 		a, ok := c.known[id]
 		switch {
 		case !ok:
-			return Report{Problem: fmt.Sprintf("anchor %s is missing (the ledger was truncated or the artifact removed)", id), Head: base.Head, Records: base.Records}
+			return Report{Problem: fmt.Sprintf("anchor %s is missing (the ledger was truncated or the artifact removed)", id), Head: base.Head, Records: base.Records, Warning: base.Warning}
 		case a.Hash != anchors[id]:
-			return Report{Problem: fmt.Sprintf("anchor %s has hash %s, want %s", id, a.Hash, anchors[id]), Head: base.Head, Records: base.Records}
+			return Report{Problem: fmt.Sprintf("anchor %s has hash %s, want %s", id, a.Hash, anchors[id]), Head: base.Head, Records: base.Records, Warning: base.Warning}
 		}
 	}
 	return base
@@ -478,17 +574,21 @@ func (s *Store) verifyBase(c *ledgerCache, ledger string) Report {
 		return *c.verified
 	}
 	var (
-		seq  int
-		prev string
+		seq     int
+		prev    string
+		warning string
 	)
 	bad := func(format string, args ...any) Report {
-		rep := Report{Problem: fmt.Sprintf(format, args...), Head: prev, Records: seq}
+		rep := Report{Problem: fmt.Sprintf(format, args...), Head: prev, Records: seq, Warning: warning}
 		c.verified = &rep
 		return rep
 	}
 	for _, e := range c.entries {
 		if e.err != nil {
-			return bad("line %d: %v", e.line, e.err)
+			if warning == "" {
+				warning = fmt.Sprintf("line %d: %v", e.line, e.err)
+			}
+			continue
 		}
 		var (
 			lg, pv, h string
@@ -523,7 +623,7 @@ func (s *Store) verifyBase(c *ledgerCache, ledger string) Report {
 		}
 		seq, prev = n, h
 	}
-	rep := Report{OK: true, Head: prev, Records: seq}
+	rep := Report{OK: true, Head: prev, Records: seq, Warning: warning}
 	c.verified = &rep
 	return rep
 }
@@ -577,7 +677,15 @@ func (s *Store) loadLedgerTail(ledger string, c *ledgerCache, path string, fi os
 		return s.loadLedgerFull(ledger, path, fi)
 	}
 	newline := len(tail) == 0 || tail[len(tail)-1] == '\n'
-	s.addEntries(c, ledger, parseEntries(tail, len(c.entries)+1, newline))
+	entries := parseEntries(tail, len(c.entries)+1, newline)
+	for _, e := range entries {
+		if e.err != nil {
+			// A line before the consumed offset changed and the file grew; the
+			// bytes read as a tail are not appended records. Re-read the file.
+			return s.loadLedgerFull(ledger, path, fi)
+		}
+	}
+	s.addEntries(c, ledger, entries)
 	c.size += int64(len(tail))
 	c.newline = newline
 	if nfi, err := os.Stat(path); err == nil {
@@ -620,14 +728,16 @@ func (s *Store) addEntry(c *ledgerCache, ledger string, e entry) {
 	if a := e.rec.Artifact; a != nil {
 		c.seq, c.prev = a.Seq, a.Hash
 		c.known[a.ID] = a
-		c.revisions[artifactKey{a.Node, a.ThreadID}]++
-		c.latest[turnKey{a.Node, a.ThreadID, a.Turn}] = a
+		c.revisions[artifactKey{a.Node, a.ThreadID, a.Kind}]++
+		c.latest[turnKey{a.Node, a.ThreadID, a.Kind, a.Turn}] = a
 		s.noteThread(ledger, a.ThreadID, a.CreatedAt)
+		s.noteProject(ledger, a)
 		return
 	}
 	if d := e.rec.Delivery; d != nil {
 		c.seq, c.prev = d.Seq, d.Hash
 		c.delivered[d.ThreadID] = slices.Clone(d.Artifacts)
+		c.lastDelivery[d.ThreadID] = d
 		s.noteThread(ledger, d.ThreadID, d.CreatedAt)
 	}
 }
@@ -646,14 +756,28 @@ func parseEntries(raw []byte, startLine int, newline bool) []entry {
 	out := make([]entry, 0, len(lines))
 	for i, b := range lines {
 		e := entry{line: startLine + i}
-		if err := json.Unmarshal(b, &e.rec); err != nil {
-			e.err = fmt.Errorf("unparsable record (a torn write?): %w", err)
-		} else if (e.rec.Artifact == nil) == (e.rec.Delivery == nil) {
-			e.err = errors.New("record must hold exactly one of artifact or delivery")
-		}
+		e.rec, e.err = parseRecord(b)
 		out = append(out, e)
 	}
 	return out
+}
+
+// parseRecord reads one ledger line. Unknown fields are refused, and so is data
+// after the record, so a line holds exactly what the hash covers.
+func parseRecord(raw []byte) (record, error) {
+	var rec record
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		return record{}, fmt.Errorf("unparsable record (a torn write?): %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return record{}, errors.New("unparsable record (a torn write?): data after the record")
+	}
+	if (rec.Artifact == nil) == (rec.Delivery == nil) {
+		return record{}, errors.New("record must hold exactly one of artifact or delivery")
+	}
+	return rec, nil
 }
 
 // write appends one record as a line and syncs it. When the file ends in a torn

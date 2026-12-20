@@ -65,11 +65,11 @@ func (f *wtFixture) artifactOfKind(l artifact.Ledger, kind artifact.Kind) artifa
 	return found[0]
 }
 
-// plainPipelineFixture is a plan thread in a project that is not a git repository,
-// with the turn harness wired and an artifact store open.
-func plainPipelineFixture(t *testing.T) (*wtFixture, contracts.ThreadID) {
+// artifactPipelineFixture is a plan thread in a git project, with the turn
+// harness wired and an artifact store open.
+func artifactPipelineFixture(t *testing.T) (*wtFixture, contracts.ThreadID) {
 	t.Helper()
-	f := newPlainWorkflowFixture(t)
+	f := newWorktreeFixture(t)
 	f.withTurns()
 	f.disp.artifacts = openArtifactStore(t)
 	plan := f.createThread("Cache the index", false)
@@ -82,7 +82,7 @@ func plainPipelineFixture(t *testing.T) (*wtFixture, contracts.ThreadID) {
 // review sending a finding back: one ledger that verifies, each stage's inputs
 // are exactly what was delivered to it, and the handoff turns name what they carry.
 func TestPipelineHandoffsCarryVerifiedArtifacts(t *testing.T) {
-	f, plan := plainPipelineFixture(t)
+	f, plan := artifactPipelineFixture(t)
 	ledger := string(plan)
 
 	out := f.mustCall("pipeline.advance", map[string]any{"threadId": plan}).(map[string]any)
@@ -109,23 +109,30 @@ func TestPipelineHandoffsCarryVerifiedArtifacts(t *testing.T) {
 		t.Fatalf("the review's turn = %q, want the opener and the build's report", rt.Messages[0].Text)
 	}
 
-	// The review sends a finding back: that text is the review's output, delivered
-	// to the build.
-	f.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "cache.go: evict on write"})
-	back := f.received(build, "cache.go: evict on write")
+	// The review replies with its findings; sending them back also records the
+	// person's words as a decision. Both go to the build.
+	reviewReply := "cache.go: evict on write"
+	f.agentSays(review, reviewReply)
+	f.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "Fix the cache eviction"})
+	back := f.received(build, "Fix the cache eviction")
 	l := f.ledgerArtifacts(ledger)
 	reviewArt := f.artifactOfKind(l, artifact.KindReview)
-	if reviewArt.Author != "user" || !slices.Equal(reviewArt.Inputs, []string{buildArt.ID}) || reviewArt.Body != "cache.go: evict on write" {
-		t.Fatalf("review artifact = %+v, want the user's text with the build as its input", reviewArt)
+	if reviewArt.Author != "agent" || !slices.Equal(reviewArt.Inputs, []string{buildArt.ID}) || reviewArt.Body != reviewReply {
+		t.Fatalf("review artifact = %+v, want the review's reply with the build as its input", reviewArt)
 	}
-	if !strings.Contains(back.Messages[len(back.Messages)-1].Text, reviewArt.ID) {
-		t.Fatalf("the build's return turn does not name the review's artifact %s", reviewArt.ID)
+	decisionArt := f.artifactOfKind(l, artifact.KindDecision)
+	if decisionArt.Author != "user" || !slices.Equal(decisionArt.Inputs, []string{buildArt.ID}) || decisionArt.Body != "Fix the cache eviction" {
+		t.Fatalf("decision artifact = %+v, want the person's send-back text", decisionArt)
+	}
+	returned := back.Messages[len(back.Messages)-1].Text
+	if !strings.Contains(returned, reviewArt.ID) || !strings.Contains(returned, decisionArt.ID) {
+		t.Fatalf("the build's return turn does not name the review artifact %s and the decision %s: %q", reviewArt.ID, decisionArt.ID, returned)
 	}
 
-	// The chain holds: three artifacts, three deliveries, and each delivery went to
+	// The chain holds: four artifacts, three deliveries, and each delivery went to
 	// the thread that its next artifact came from.
-	if v := f.disp.artifacts.Verify(ledger, nil); !v.OK || v.Records != 6 {
-		t.Fatalf("verify = %+v, want six verified records", v)
+	if v := f.disp.artifacts.Verify(ledger, nil); !v.OK || v.Records != 7 {
+		t.Fatalf("verify = %+v, want seven verified records", v)
 	}
 	want := []struct {
 		thread contracts.ThreadID
@@ -133,7 +140,7 @@ func TestPipelineHandoffsCarryVerifiedArtifacts(t *testing.T) {
 	}{
 		{build, []string{planArt.ID}},
 		{review, []string{buildArt.ID}},
-		{build, []string{reviewArt.ID}},
+		{build, []string{reviewArt.ID, decisionArt.ID}},
 	}
 	if len(l.Deliveries) != len(want) {
 		t.Fatalf("deliveries = %+v, want %d", l.Deliveries, len(want))
@@ -151,7 +158,7 @@ func TestPipelineHandoffsCarryVerifiedArtifacts(t *testing.T) {
 		thread contracts.ThreadID
 		a      artifact.Artifact
 	}{{build, buildArt}, {review, reviewArt}} {
-		copy := filepath.Join(f.repo, ".deliverables", string(c.thread), artifactFileBase(c.a)+".md")
+		copy := f.copyPath(string(c.thread), c.a, "md")
 		if _, err := os.Stat(copy); err != nil {
 			t.Fatalf("no readable copy of %s in its thread's folder: %v", c.a.ID, err)
 		}
@@ -210,7 +217,7 @@ func TestArtifactRowDropsBodyAndPatch(t *testing.T) {
 // A build that left no reply and no changes hands nothing on: no review thread
 // is opened and no delivery is recorded.
 func TestPipelineEmptyStageHandsOffNothing(t *testing.T) {
-	f, _ := plainPipelineFixture(t)
+	f, _ := artifactPipelineFixture(t)
 	build := f.createThread("Cache", false)
 	if err := f.eng.Dispatch(f.ctx, contracts.Command{
 		ID: f.disp.nextID(), Type: contracts.CmdMessageAppend, ThreadID: build,
@@ -232,7 +239,7 @@ func TestPipelineEmptyStageHandsOffNothing(t *testing.T) {
 
 // Without an artifact store a handoff is refused before anything is created.
 func TestPipelineRefusedWithoutArtifacts(t *testing.T) {
-	f, plan := plainPipelineFixture(t)
+	f, plan := artifactPipelineFixture(t)
 	f.disp.artifacts = nil
 	if _, err := f.call("pipeline.advance", map[string]any{"threadId": plan}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
 		t.Fatalf("advance without an artifact store: err = %v", err)
@@ -246,7 +253,7 @@ func TestPipelineRefusedWithoutArtifacts(t *testing.T) {
 // artifact; export renders one artifact or the whole ledger in either format.
 // The ledger outlives the thread that started it.
 func TestArtifactRPCReadsLedger(t *testing.T) {
-	f, plan := plainPipelineFixture(t)
+	f, plan := artifactPipelineFixture(t)
 	out := f.mustCall("pipeline.advance", map[string]any{"threadId": plan}).(map[string]any)
 	build := out["threadId"].(contracts.ThreadID)
 	f.received(build, "1. Add the cache.")
@@ -438,7 +445,7 @@ func TestArtifactRPCAnchorsRunLedgerHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.Nodes["p"].Artifact, run.Nodes["p"].ArtifactHash = a.ID, a.Hash
-	run.ArtifactHead = del.Hash
+	run.LedgerHead = del.Hash
 	if err := store.SaveRun(run); err != nil {
 		t.Fatal(err)
 	}
@@ -461,6 +468,7 @@ func TestArtifactRPCAnchorsRunLedgerHead(t *testing.T) {
 		t.Fatalf("listing after dropping the delivery = %+v, want a missing head anchor", listing.Verify)
 	}
 }
+
 func TestArtifactRPCVerifiesRunAnchorsAndReportsTampering(t *testing.T) {
 	cases := []struct {
 		name   string

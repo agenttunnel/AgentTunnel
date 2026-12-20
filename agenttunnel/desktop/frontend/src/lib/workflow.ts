@@ -11,6 +11,7 @@ export type NodeKind =
   | "review"
   | "compare"
   | "human"
+  | "autopilot"
   | "context"
   | "output";
 
@@ -34,10 +35,29 @@ export type WfNode = {
   source?: Source;
   format?: "markdown" | "html";
   instructions?: string;
+  /** What an autopilot decision chooses between; none means continue or stop. */
+  options?: WfOption[];
 };
 
-/** when is a condition on the arrow (`design.risk == "high"`); the server parses it. */
-export type WfEdge = { from: string; to: string; revise?: boolean; when?: string };
+/** One answer an autopilot decision may give. Arrows branch on it with `key.verdict == "name"`. */
+export type WfOption = { name: string; meaning?: string };
+
+/** when is a condition on the arrow (`design.risk == "high"`); the server parses it.
+ * On a loop arrow it is the while-condition: the loop is taken while it holds,
+ * at most maxLoops times (0 or unset means DEFAULT_MAX_LOOPS) before a human decides. */
+export type WfEdge = { from: string; to: string; revise?: boolean; loop?: boolean; maxLoops?: number; when?: string };
+
+/** The three arrows a user can draw: ordinary, a revise back from a review or
+ * gate, and an explicit loop back to an earlier stage. */
+export type EdgeKind = "arrow" | "revise" | "loop";
+
+/** The loop cap a loop arrow takes when it names none. */
+export const DEFAULT_MAX_LOOPS = 3;
+
+/** edgeKind says which kind of arrow e is. */
+export function edgeKind(e: WfEdge): EdgeKind {
+  return e.revise ? "revise" : e.loop ? "loop" : "arrow";
+}
 
 export type WfInput = { name: string; label?: string; default?: string };
 
@@ -57,6 +77,8 @@ export type NodeRun = {
   threadId?: string;
   turn?: number;
   loops?: number;
+  /** Set while the node waits because its loop reached the cap. */
+  loopCap?: boolean;
   verdict?: string;
   winner?: string;
   vars?: Record<string, string>;
@@ -66,6 +88,9 @@ export type NodeRun = {
   /** The artifact this node produced, and its hash in the run's ledger. */
   artifact?: string;
   artifactHash?: string;
+  /** A human's decision on a gate, recorded as its own artifact; the node's artifact is unchanged. */
+  decision?: string;
+  decisionHash?: string;
 };
 
 export type RunStatus = "active" | "done" | "stopped";
@@ -84,7 +109,9 @@ export type WorkflowRun = {
 };
 
 const stageKinds: NodeKind[] = ["design", "plan", "implement", "review"];
-const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review", "compare", "human"];
+const loopSources: NodeKind[] = ["design", "plan", "implement", "compare", "autopilot"];
+const loopTargets: NodeKind[] = [...stageKinds, "compare"];
+const executable: NodeKind[] = ["prompt", "design", "plan", "implement", "review", "compare", "human", "autopilot"];
 
 /** Node sizes on the canvas; edges attach to the box edges. */
 export const NODE_W = 168;
@@ -139,7 +166,34 @@ function defaults(kind: NodeKind): Partial<WfNode> {
 }
 
 function defaultLabel(kind: NodeKind): string {
+  return kindLabel(kind);
+}
+
+/** kindLabel is how the canvas names a kind. */
+export function kindLabel(kind: NodeKind): string {
+  if (kind === "autopilot") return "AutoPilot Decision";
   return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+/** The answers an autopilot decision chooses between when it names none. */
+export const DEFAULT_OPTIONS: WfOption[] = [{ name: "continue" }, { name: "stop" }];
+
+/** decisionOptions are the answers an autopilot node chooses between. */
+export function decisionOptions(n: WfNode): WfOption[] {
+  return n.options && n.options.length > 0 ? n.options : DEFAULT_OPTIONS;
+}
+
+/** WaitingActions are the answers the run view offers a node: approve and
+ * revise, a compare's winner pick, or an autopilot's option pick. */
+export type WaitingActions = { approve: boolean; pick: "compare" | "autopilot" | null };
+
+/** waitingActions says which answers a waiting node takes. A node at its loop
+ * cap takes approve or revise, except an autopilot, which keeps its picks. */
+export function waitingActions(n: WfNode, nr: NodeRun): WaitingActions {
+  if (nr.status !== "waiting") return { approve: false, pick: null };
+  const pick = n.kind === "compare" || n.kind === "autopilot" ? n.kind : null;
+  const approve = n.kind === "human" || n.kind === "review" || (nr.loopCap === true && n.kind !== "autopilot");
+  return { approve, pick };
 }
 
 /** slugify turns a label into a key: lowercase letters, digits and dashes. */
@@ -166,6 +220,21 @@ export function setEdgeWhen(w: Workflow, index: number, when: string): Workflow 
   };
 }
 
+/** setEdgeMaxLoops returns w with the loop cap on edge index set, or cleared
+ * (back to DEFAULT_MAX_LOOPS) when undefined or not positive. */
+export function setEdgeMaxLoops(w: Workflow, index: number, max: number | undefined): Workflow {
+  return {
+    ...w,
+    edges: w.edges.map((e, i) => {
+      if (i !== index) return e;
+      const next: WfEdge = { ...e };
+      if (max !== undefined && max > 0) next.maxLoops = Math.floor(max);
+      else delete next.maxLoops;
+      return next;
+    }),
+  };
+}
+
 /** uniqueKey returns base, or base-2, base-3, … when w already uses it. Reserved
  * keys (task, input) are never handed out. */
 export function uniqueKey(w: Workflow, base: string): string {
@@ -178,18 +247,25 @@ export function uniqueKey(w: Workflow, base: string): string {
   }
 }
 
-/** connectionError says why an arrow from → to would be refused, or "" when it
- * is allowed. It mirrors the per-edge rules of workflow.Validate. */
-export function connectionError(w: Workflow, from: string, to: string, revise: boolean): string {
+/** connectionError says why an arrow of kind from → to would be refused, or ""
+ * when it is allowed. It mirrors the per-edge rules of workflow.Validate. */
+export function connectionError(w: Workflow, from: string, to: string, kind: EdgeKind): string {
   if (from === to) return "a node cannot point at itself";
   const src = w.nodes.find((n) => n.id === from);
   const dst = w.nodes.find((n) => n.id === to);
   if (!src || !dst) return "that node is gone";
-  if (w.edges.some((e) => e.from === from && e.to === to && !!e.revise === revise)) return "already connected";
-  if (revise) {
+  if (w.edges.some((e) => e.from === from && e.to === to && edgeKind(e) === kind)) return "already connected";
+  if (kind === "revise") {
     if (src.kind !== "review" && src.kind !== "human") return "only a review or a human gate can revise";
     if (!(stageKinds.includes(dst.kind) || dst.kind === "compare")) return "a revise must point at a stage or compare";
     if (w.edges.some((e) => e.revise && e.from === from)) return "this node already has a revise edge";
+    return "";
+  }
+  if (kind === "loop") {
+    if (!loopSources.includes(src.kind)) return "only a design, plan, implement, compare or autopilot node can loop";
+    if (!loopTargets.includes(dst.kind)) return "a loop must point back at a stage or compare";
+    if (w.edges.some((e) => e.loop && e.from === from)) return "this node already has a loop arrow";
+    if (!reaches(w, to, from)) return "a loop must point back at a node that leads here";
     return "";
   }
   if (dst.kind === "prompt") return "the prompt takes no arrows";
@@ -202,18 +278,23 @@ export function connectionError(w: Workflow, from: string, to: string, revise: b
     return "an output node takes arrows only from a stage or compare";
   }
   if (executable.includes(src.kind) && executable.includes(dst.kind) && reaches(w, to, from)) {
-    return "this arrow would close a loop; use a revise edge instead";
+    if (loopSources.includes(src.kind) && loopTargets.includes(dst.kind)) {
+      return "this arrow would close a loop; hold Alt to draw a loop arrow instead";
+    }
+    if (src.kind === "review" || src.kind === "human") return "this arrow would close a loop; hold Shift to draw a revise arrow instead";
+    return "this arrow would close a loop";
   }
   return "";
 }
 
 /** connect returns w with the arrow added, or w unchanged when the edge is refused. */
-export function connect(w: Workflow, from: string, to: string, revise: boolean): Workflow {
-  if (connectionError(w, from, to, revise) !== "") return w;
-  return { ...w, edges: [...w.edges, { from, to, ...(revise ? { revise: true } : {}) }] };
+export function connect(w: Workflow, from: string, to: string, kind: EdgeKind): Workflow {
+  if (connectionError(w, from, to, kind) !== "") return w;
+  const extra = kind === "revise" ? { revise: true } : kind === "loop" ? { loop: true } : {};
+  return { ...w, edges: [...w.edges, { from, to, ...extra }] };
 }
 
-/** reaches reports whether an ordinary arrow path leads from a to b. */
+/** reaches reports whether an ordinary arrow path (no revise, no loop) leads from a to b. */
 function reaches(w: Workflow, a: string, b: string): boolean {
   const seen = new Set<string>([a]);
   const queue = [a];
@@ -221,7 +302,7 @@ function reaches(w: Workflow, a: string, b: string): boolean {
     const cur = queue.shift() as string;
     if (cur === b) return true;
     for (const e of w.edges) {
-      if (e.revise || e.from !== cur || seen.has(e.to)) continue;
+      if (e.revise || e.loop || e.from !== cur || seen.has(e.to)) continue;
       seen.add(e.to);
       queue.push(e.to);
     }

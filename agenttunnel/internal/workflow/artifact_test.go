@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -49,8 +48,8 @@ func TestReviseClearsArtifactsAndCitesTheSender(t *testing.T) {
 	}
 }
 
-// Approving a gate records the decision as the gate's artifact, so the stages
-// after it receive the decision. A revision from the gate cites the decision.
+// Approving a gate records the decision on the gate, so the stages after it
+// receive the decision. A revision from the gate cites the decision.
 func TestGateDecisionIsTheGatesArtifact(t *testing.T) {
 	r := newTestRun(t, authExample())
 	Start(r)
@@ -62,8 +61,8 @@ func TestGateDecisionIsTheGatesArtifact(t *testing.T) {
 	if _, err := Decide(r, "h", Decision{Action: DecideApprove, Artifact: "art-dec", ArtifactHash: "hdec"}); err != nil {
 		t.Fatal(err)
 	}
-	if h := r.Nodes["h"]; h.Artifact != "art-dec" || h.ArtifactHash != "hdec" {
-		t.Fatalf("approved gate = %q/%q, want the decision", h.Artifact, h.ArtifactHash)
+	if h := r.Nodes["h"]; h.Decision != "art-dec" || h.DecisionHash != "hdec" || h.Artifact != "" {
+		t.Fatalf("approved gate = artifact %q, decision %q/%q; want the decision alone", h.Artifact, h.Decision, h.DecisionHash)
 	}
 	if ia := r.Nodes["ia"]; ia.Status != StatusRunning {
 		t.Fatalf("build after the gate = %s, want running", ia.Status)
@@ -93,59 +92,28 @@ func TestNodeRunArtifactFieldsUseWireNames(t *testing.T) {
 	}
 }
 
-// A human approving a capped review keeps the review's own artifact beside the
-// decision, so downstream stages still receive the findings.
-func TestHumanApprovalKeepsReviewArtifact(t *testing.T) {
-	def := designReview()
-	def.Nodes[2].MaxLoops = 1
-	r := newTestRun(t, def)
+// Approving a review keeps the review's report as its artifact and records the
+// decision beside it, so the next stage still reads the findings that were
+// signed off. A revision clears both.
+func TestApproveKeepsTheReviewOutput(t *testing.T) {
+	r := newTestRun(t, authExample())
 	Start(r)
-	StageDone(r, "d", Outcome{Report: "v1", Artifact: "art-d1", ArtifactHash: "hd1"})
-	StageDone(r, "r", Outcome{Report: "<verdict>REVISE</verdict>", Artifact: "art-r1", ArtifactHash: "hr1"})
-	StageDone(r, "d", Outcome{Report: "v2", Artifact: "art-d2", ArtifactHash: "hd2"})
-	StageDone(r, "r", Outcome{Report: "<verdict>REVISE</verdict>", Artifact: "art-r2", ArtifactHash: "hr2"})
-	if r.Nodes["r"].Status != StatusWaiting {
-		t.Fatalf("capped review = %s, want waiting for a human", r.Nodes["r"].Status)
+	StageDone(r, "d", Outcome{Report: "design", Artifact: "art-d1", ArtifactHash: "h1"})
+	StageDone(r, "r", Outcome{Report: "two findings", Artifact: "art-r1", ArtifactHash: "hr1"})
+	if rv := r.Nodes["r"]; rv.Status != StatusWaiting {
+		t.Fatalf("review = %s, want waiting for a decision", rv.Status)
 	}
 	if _, err := Decide(r, "r", Decision{Action: DecideApprove, Artifact: "art-dec", ArtifactHash: "hdec"}); err != nil {
 		t.Fatal(err)
 	}
-	nr := r.Nodes["r"]
-	if nr.Artifact != "art-dec" || nr.ArtifactHash != "hdec" {
-		t.Fatalf("approved review artifact = %q/%q, want the decision", nr.Artifact, nr.ArtifactHash)
+	rv := r.Nodes["r"]
+	if rv.Status != StatusDone || rv.Artifact != "art-r1" || rv.ArtifactHash != "hr1" {
+		t.Fatalf("approved review = %+v, want its report artifact kept", rv)
 	}
-	if nr.StageArtifact != "art-r2" || nr.StageArtifactHash != "hr2" {
-		t.Fatalf("approved review stage artifact = %q/%q, want the review's findings art-r2/hr2", nr.StageArtifact, nr.StageArtifactHash)
+	if rv.Decision != "art-dec" || rv.DecisionHash != "hdec" {
+		t.Fatalf("approved review decision = %q/%q, want art-dec/hdec", rv.Decision, rv.DecisionHash)
 	}
-}
-
-// A human picking a compare candidate keeps the compare's own rationale beside
-// the decision.
-func TestPickKeepsCompareArtifact(t *testing.T) {
-	def := Workflow{
-		Nodes: []Node{
-			node("p", KindPrompt), node("a", KindImplement), node("b", KindImplement),
-			node("c", KindCompare), node("x", KindImplement),
-		},
-		Edges: []Edge{
-			edge("p", "a"), edge("p", "b"), edge("a", "c"), edge("b", "c"), edge("c", "x"),
-		},
-	}
-	r := newTestRun(t, def)
-	Start(r)
-	StageDone(r, "a", Outcome{Report: "a", Artifact: "art-a", ArtifactHash: "ha"})
-	StageDone(r, "b", Outcome{Report: "b", Artifact: "art-b", ArtifactHash: "hb"})
-	if got := actionsOf(StageDone(r, "c", Outcome{Report: "both are close", Artifact: "art-c", ArtifactHash: "hc"})); !reflect.DeepEqual(got, []string{"pause:c"}) {
-		t.Fatalf("compare with no winner = %v, want a pause at the compare", got)
-	}
-	if _, err := Decide(r, "c", Decision{Action: DecidePick, Text: "a", Artifact: "art-pick", ArtifactHash: "hpick"}); err != nil {
-		t.Fatal(err)
-	}
-	nr := r.Nodes["c"]
-	if nr.Winner != "a" || nr.Artifact != "art-pick" || nr.ArtifactHash != "hpick" {
-		t.Fatalf("picked compare = %+v, want winner a and the decision", nr)
-	}
-	if nr.StageArtifact != "art-c" || nr.StageArtifactHash != "hc" {
-		t.Fatalf("picked compare stage artifact = %q/%q, want the compare's rationale art-c/hc", nr.StageArtifact, nr.StageArtifactHash)
+	if _, err := Decide(r, "r", Decision{Action: DecideRevise, Text: "again"}); err == nil {
+		t.Fatal("a done review should not take a revision")
 	}
 }

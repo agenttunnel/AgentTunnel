@@ -38,10 +38,19 @@
   background: var(--ok-soft);
   color: var(--ok);
 }
+.artifact-verify.warn {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
 .artifact-verify.bad {
   border-color: var(--err-line);
   background: var(--err-soft);
   color: var(--err);
+}
+/* A ledger note (a torn tail from a crash) reads as a note, not as the verdict. */
+.artifact-note {
+  color: var(--dim);
 }
 .artifact-rows {
   display: flex;

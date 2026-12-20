@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -15,8 +17,9 @@ import (
 // auto-run writes it; a context-manager dispatched by a lead writes result_*.
 const ContextKey = contextstore.ContextKey
 
-// contextCuratorInputEntries bounds what the curator reads: the last N notebook
-// entries (excluding the previous summary, which is always included).
+// contextCuratorInputEntries bounds what one curator run reads: the oldest N
+// notebook entries the previous summary does not cover. Any beyond them stay in
+// prompts as they are until the next run.
 const contextCuratorInputEntries = 20
 
 const contextCuratorTask = "Curate the shared context above into one concise, current summary of what is " +
@@ -132,9 +135,16 @@ func (r *Runner) curateOnce(ctx context.Context, threadID contracts.ThreadID) {
 }
 
 // curatorInput renders the notebook for the curator: the previous summary, then
-// the last contextCuratorInputEntries entries from every other key in notebook
-// order.
-func curatorInput(nb *contextstore.Notebook) string {
+// the entries written since, oldest first. It returns how far the new summary
+// will reach, which is the time it is stored under.
+func curatorInput(nb *contextstore.Notebook) (string, time.Time) {
+	reach := time.Now()
+	prev := nb.Get(ContextKey)
+	var since time.Time
+	if len(prev) > 0 {
+		since = prev[len(prev)-1].At
+		reach = since
+	}
 	type item struct {
 		key   string
 		entry contextstore.Entry
@@ -145,16 +155,22 @@ func curatorInput(nb *contextstore.Notebook) string {
 			continue
 		}
 		for _, e := range nb.Get(k) {
-			items = append(items, item{k, e})
+			if e.At.After(since) {
+				items = append(items, item{k, e})
+			}
 		}
 	}
+	slices.SortStableFunc(items, func(a, b item) int { return a.entry.At.Compare(b.entry.At) })
 	if len(items) > contextCuratorInputEntries {
-		items = items[len(items)-contextCuratorInputEntries:]
+		items = items[:contextCuratorInputEntries]
+	}
+	if len(items) > 0 {
+		reach = items[len(items)-1].entry.At
 	}
 
 	var b strings.Builder
 	b.WriteString("## Shared context\n")
-	if prev := nb.Get(ContextKey); len(prev) > 0 {
+	if len(prev) > 0 {
 		b.WriteString("\n### previous summary\n")
 		for _, e := range prev {
 			fmt.Fprintf(&b, "- [%s] %s\n", e.Author, e.Value)
@@ -164,5 +180,5 @@ func curatorInput(nb *contextstore.Notebook) string {
 	for _, it := range items {
 		fmt.Fprintf(&b, "- [%s] %s: %s\n", it.entry.Author, it.key, it.entry.Value)
 	}
-	return b.String()
+	return b.String(), reach
 }

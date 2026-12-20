@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
@@ -40,9 +41,9 @@ func TestTurnCardFilesDeliverablesButNotChat(t *testing.T) {
 	r.knowledge = knowledge.Open(filepath.Join(t.TempDir(), "g.jsonl"), nil)
 	beginTurn(t, eng, ctx, "turn", "fix the flake")
 
-	r.fileTurnCard(ctx, "t1", "fix the flake", "done")
+	r.fileTurnCard(ctx, "t1", "fix the flake", "done", time.Time{})
 	report := "Fixed the flake: " + strings.Repeat("the port is now picked by the kernel. ", 10)
-	r.fileTurnCard(ctx, "t1", "fix the flake", report)
+	r.fileTurnCard(ctx, "t1", "fix the flake", report, time.Time{})
 
 	nodes, _ := r.knowledge.Snapshot("")
 	if len(nodes) != 1 || nodes[0].Kind != knowledge.KindDeliverable {
@@ -51,6 +52,24 @@ func TestTurnCardFilesDeliverablesButNotChat(t *testing.T) {
 	n, _, _ := r.knowledge.Get(nodes[0].ID)
 	if n.Body != strings.TrimSpace(report) {
 		t.Fatalf("body = %q", n.Body)
+	}
+}
+
+// A deliverable starts at the report, not at what the agent said while working.
+func TestTurnCardLeavesOutWorkingNarration(t *testing.T) {
+	steps := []providers.Step{
+		{Text: "I'll read the code first.", Calls: []providers.Call{{Tool: "Read"}}},
+		{Text: "Now the fix.", Calls: []providers.Call{{Tool: "Edit"}}},
+		{Text: "ignored"},
+	}
+	report := strings.Repeat("The port is now picked by the kernel. ", 8)
+	if got := closingReport("I'll read the code first.\n\nNow the fix.\n\n"+report, steps); got != strings.TrimSpace(report) {
+		t.Fatalf("report = %q", got)
+	}
+	for _, whole := range []string{"I'll read the code first.\n\nNow the fix.\n\nDone.", "unrelated text"} {
+		if got := closingReport(whole, steps); got != whole {
+			t.Fatalf("a reply with no separate report was cut to %q", got)
+		}
 	}
 }
 

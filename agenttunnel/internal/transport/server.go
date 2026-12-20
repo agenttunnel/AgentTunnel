@@ -44,6 +44,8 @@ type Server struct {
 	attachments *attachments.Store
 	prefs       *prefs.Store
 
+	// conns are the clients NotifyAll reaches: every /ws socket, and each
+	// relayed session that asked for pushes (client.hello with push).
 	connMu sync.Mutex
 	conns  map[*conn]struct{}
 
@@ -224,6 +226,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindAgentLogs:
 		s.handleAgentLogsCall(w, r, req)
 		return
+	case toolbox.KindInbox:
+		s.handleInboxCall(w, r, req)
+		return
 	case toolbox.KindKnowledgeAdd, toolbox.KindKnowledgeLink, toolbox.KindKnowledgeSearch:
 		s.handleKnowledgeCall(w, r, req)
 		return
@@ -232,6 +237,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	case toolbox.KindImprove:
 		s.handleImproveCall(w, r, req)
+		return
+	case toolbox.KindCluster:
+		s.handleClusterCall(w, r, req)
 		return
 	}
 
@@ -290,6 +298,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 		Harness:   req.Harness,
 		Model:     req.Model,
 		DependsOn: req.DependsOn,
+		Babysit:   req.Babysit,
 		Text:      req.Text,
 		// The queued call keeps its target thread: thread-relaunch and
 		// thread-results ride it, and a call that lost it is refused by the
@@ -309,7 +318,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 
 // handleAttachments is the image surface: POST with raw image bytes stores
 // one under the thread and answers with its meta; GET fetches the bytes back
-// by id. Image data never rides the WebSocket.
+// by id. A client behind a relay has no HTTP and uses the attachment RPCs.
 func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -327,15 +336,6 @@ func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPost:
-		st, err := s.engine.State(r.Context(), threadID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if !st.Exists {
-			http.Error(w, "thread does not exist", http.StatusNotFound)
-			return
-		}
 		// One byte of headroom so an over-cap upload reads as too large
 		// rather than a connection error mid-body.
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, contracts.MaxImageBytes+1))
@@ -343,14 +343,11 @@ func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "image exceeds the size limit", http.StatusRequestEntityTooLarge)
 			return
 		}
-		ref, err := s.attachments.Save(threadID, r.URL.Query().Get("name"), body)
+		ref, err := s.saveAttachment(r.Context(), threadID, r.URL.Query().Get("name"), body)
 		if err != nil {
-			http.Error(w, err.Error(), badAttachmentStatus(err))
+			http.Error(w, err.Error(), statusOf(err))
 			return
 		}
-		s.disp.auditLog("attachment.save", map[string]any{
-			"threadId": string(threadID), "id": ref.ID, "mime": ref.Mime, "size": ref.Size,
-		})
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(ref)
 
@@ -403,7 +400,11 @@ type toolCallRequest struct {
 	Harness   string             `json:"harness"`
 	Model     string             `json:"model"`
 	DependsOn []string           `json:"dependsOn"`
-	Status    string             `json:"status"`
+	// Babysit names the executor a babysitter dispatch pairs with.
+	Babysit string `json:"babysit"`
+	// Since, for agent-logs, is the entry offset a poll resumes from.
+	Since  int    `json:"since"`
+	Status string `json:"status"`
 	// Text is the question for an ask; To names the agent that also hears the
 	// answer.
 	Text string `json:"text"`
@@ -441,6 +442,16 @@ type toolCallRequest struct {
 	NodeKind string   `json:"nodeKind"`
 	Node     string   `json:"node"`
 	Links    []string `json:"links"`
+	// Cluster, Action, Resource, Namespace, Container, Tail and AllNamespaces
+	// shape a cluster tool call; Name is the object name for describe/yaml/logs
+	// and TimeoutSec bounds the kubectl action.
+	Cluster       string `json:"cluster"`
+	Action        string `json:"action"`
+	Resource      string `json:"resource"`
+	Namespace     string `json:"namespace"`
+	Container     string `json:"container"`
+	Tail          int    `json:"tail"`
+	AllNamespaces bool   `json:"allNamespaces"`
 }
 
 // handleReviewCall applies a review-comment, review-reply or review-resolve call
@@ -723,7 +734,7 @@ func (s *Server) threadList(ctx context.Context) ([]toolThread, error) {
 	rows := make([]toolThread, 0, len(summaries))
 	for _, t := range summaries {
 		row := toolThread{ID: t.ID, Title: t.Title, Status: "idle", ProjectID: t.ProjectID, ParentThreadID: t.ParentThreadID}
-		if t.RunningAgents > 0 || s.disp.threadRunning(t.ID) {
+		if t.RunningAgents > 0 || s.disp.turnRunning(t.ID) {
 			row.Status = "running"
 		}
 		if t.Worktree != nil {
@@ -796,6 +807,20 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	c.serve(r.Context())
 }
 
+// addPushSession registers a relayed client for NotifyAll until it closes. ctx is
+// the session's: one already closed is not added back.
+func (s *Server) addPushSession(ctx context.Context, c *conn) {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	if s.conns == nil {
+		s.conns = map[*conn]struct{}{}
+	}
+	s.conns[c] = struct{}{}
+}
+
 // NotifyAll pushes a frame to every connected client, for cross-client
 // notifications like the desktop's open-thread handoff. Slow or closing
 // connections simply miss the frame: these are hints, not guarantees.
@@ -807,7 +832,11 @@ func (s *Server) NotifyAll(method string, params any) {
 	}
 	s.connMu.Unlock()
 	for _, c := range snapshot {
-		c.send(Response{Method: method, Params: params})
+		out := params
+		if st, ok := params.(RemoteStatus); ok && c.relayed() {
+			out = st.withoutQR()
+		}
+		c.send(Response{Method: method, Params: out})
 	}
 }
 
@@ -839,7 +868,13 @@ func (s *Server) handleAppOpen(c *conn, req Request) {
 			params["general"] = true
 		}
 	}
-	s.NotifyAll("app.open", params)
+	// A relayed caller is a laptop asking for its own window. Only that window
+	// comes forward: the Pi's local clients and other paired laptops stay put.
+	if c.relayed() {
+		c.send(Response{Method: "app.open", Params: params})
+	} else {
+		s.NotifyAll("app.open", params)
+	}
 	c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
 }
 
@@ -896,7 +931,15 @@ type conn struct {
 	subMu   sync.Mutex
 	// subs holds one engine subscription per thread this connection follows.
 	subs map[contracts.ThreadID]func()
+
+	// upload is the connection's unfinished attachment.put, if any.
+	uploadMu sync.Mutex
+	upload   *upload
 }
+
+// relayed reports whether this client reaches the daemon through a relay, so it
+// may be on another machine.
+func (c *conn) relayed() bool { return c.sink != nil }
 
 func (c *conn) send(resp Response) {
 	if c.sink != nil {
@@ -937,6 +980,10 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 		c.subscribe(ctx, req)
 		return
 	}
+	if req.Method == "thread.unsubscribe" {
+		c.unsubscribe(req)
+		return
+	}
 	if req.Method == "app.open" {
 		c.srv.handleAppOpen(c, req)
 		return
@@ -947,9 +994,20 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 		var p struct {
 			Shell    bool `json:"shell"`
 			Launcher bool `json:"launcher"`
+			Push     bool `json:"push"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		srv := c.srv
+		if c.relayed() {
+			// The launcher is a panel on this machine, so a relayed client never
+			// takes its presses. A remote desktop asks for the pushes a /ws
+			// client gets; a phone does not, and is not sent them.
+			if p.Push {
+				srv.addPushSession(ctx, c)
+			}
+			c.send(Response{ID: req.ID, Result: map[string]any{"ok": true}})
+			return
+		}
 		srv.launcherMu.Lock()
 		srv.connMu.Lock()
 		c.shell = c.shell || p.Shell || p.Launcher
@@ -974,13 +1032,26 @@ func (c *conn) handleFrame(ctx context.Context, data []byte) {
 		go c.disp.Shutdown()
 		return
 	}
+	if isResourceMethod(req.Method) {
+		go func() {
+			result, err := c.handleResource(ctx, req)
+			if err != nil {
+				c.send(Response{ID: req.ID, Error: &RPCError{Code: statusOf(err), Message: err.Error()}})
+				return
+			}
+			c.send(Response{ID: req.ID, Result: result})
+		}()
+		return
+	}
 	go func() {
 		result, err := c.disp.Handle(ctx, req)
 		if err != nil {
 			c.send(Response{ID: req.ID, Error: &RPCError{Code: 1, Message: err.Error()}})
 			return
 		}
-		if req.Method == "app.info" {
+		// A relayed client's loopback is another machine's, so it is told about
+		// neither the web page nor the launcher shortcut held here.
+		if req.Method == "app.info" && !c.relayed() {
 			result = c.srv.withWebURL(result)
 		}
 		c.send(Response{ID: req.ID, Result: result})
@@ -1015,6 +1086,21 @@ func (s *Server) withWebURL(result any) any {
 	return out
 }
 
+// unsubscribe stops following one thread. A thread this connection does not
+// follow is already unsubscribed, so the reply is the same either way.
+func (c *conn) unsubscribe(req Request) {
+	var p threadParams
+	_ = json.Unmarshal(req.Params, &p)
+	c.subMu.Lock()
+	u := c.subs[p.ThreadID]
+	delete(c.subs, p.ThreadID)
+	c.subMu.Unlock()
+	if u != nil {
+		u()
+	}
+	c.send(Response{ID: req.ID, Result: map[string]any{"unsubscribed": p.ThreadID}})
+}
+
 func (c *conn) unsubscribeAll() {
 	c.subMu.Lock()
 	subs := c.subs
@@ -1038,16 +1124,20 @@ func (c *conn) subscribe(ctx context.Context, req Request) {
 		return
 	}
 	events, unsub := c.engine.Subscribe(p.ThreadID)
+	stop := make(chan struct{})
 	if c.subs == nil {
 		c.subs = make(map[contracts.ThreadID]func())
 	}
-	c.subs[p.ThreadID] = unsub
+	// The engine's unsubscribe does not close events, so stop ends the forwarder.
+	c.subs[p.ThreadID] = func() { unsub(); close(stop) }
 	c.subMu.Unlock()
 	c.send(Response{ID: req.ID, Result: map[string]any{"subscribed": p.ThreadID}})
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-stop:
 				return
 			case ev, ok := <-events:
 				if !ok {

@@ -102,10 +102,10 @@ func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (
 	}
 
 	name := slug(text) + "-" + shortID(threadID)
-	branch, path := "agenttunnel/"+name, filepath.Join(Dir(repo), name)
+	branch, path := name, filepath.Join(Dir(repo), name)
 	for i := 2; exists(ctx, repo, branch) || pathExists(path); i++ {
-		branch = fmt.Sprintf("agenttunnel/%s-%d", name, i)
-		path = filepath.Join(Dir(repo), fmt.Sprintf("%s-%d", name, i))
+		branch = fmt.Sprintf("%s-%d", name, i)
+		path = filepath.Join(Dir(repo), branch)
 	}
 
 	if _, err := gitWorktree(ctx, repo, "add", "-b", branch, path, start); err != nil {
@@ -396,7 +396,14 @@ func snapshotBase(ctx context.Context, dir, branch string) (string, error) {
 			return strings.TrimSpace(out), nil
 		}
 	}
-	return "", ErrNoBase
+	// A repository whose default is neither main nor master (trunk, develop) has
+	// no base to measure against. HEAD is one: the snapshot then holds the work
+	// not yet committed, and the stage still completes.
+	out, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // parseNumstat reads `git diff --numstat -z`: each record is "added\tremoved\tpath"
@@ -744,12 +751,13 @@ func pathExists(p string) bool {
 const slugMax = 40
 
 // slug turns a thread's title or first prompt into a branch-safe fragment. A
-// cut at slugMax keeps only whole words, so the name never ends mid-word.
+// cut at slugMax keeps only whole words, so the name never ends mid-word. The
+// app's own name is left out: a branch says what the work is, not what made it.
 func slug(text string) string {
 	var b strings.Builder
 	dash := true
 	truncated := false
-	for _, r := range strings.ToLower(text) {
+	for _, r := range strings.ReplaceAll(strings.ToLower(text), "agenttunnel", "") {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			dash = false

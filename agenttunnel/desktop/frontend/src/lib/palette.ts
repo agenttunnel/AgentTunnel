@@ -51,8 +51,19 @@ export type PaletteActions<P extends string> = {
   togglePeerMailbox: () => void;
   toggleRalph: () => void;
   toggleCompact: () => void;
-  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Pull requests, Deliverables, Stats or Knowledge. */
-  goToPage: (page: "projects" | "inherited" | "orchestrator" | "worktrees" | "pulls" | "deliverables" | "stats" | "knowledge") => void;
+  /** Opens an environment page: Projects, Inherited context, Orchestrator, Worktrees, Clusters, Pull requests, Deliverables, Stats or Knowledge. */
+  goToPage: (
+    page:
+      | "projects"
+      | "inherited"
+      | "orchestrator"
+      | "worktrees"
+      | "clusters"
+      | "pulls"
+      | "deliverables"
+      | "stats"
+      | "knowledge",
+  ) => void;
   openHelp: () => void;
 };
 
@@ -71,6 +82,7 @@ const PAGES = [
   { page: "inherited", label: "Go to Inherited context" },
   { page: "orchestrator", label: "Go to Orchestrator" },
   { page: "worktrees", label: "Go to Worktrees" },
+  { page: "clusters", label: "Go to Clusters" },
   { page: "deliverables", label: "Go to Deliverables" },
   { page: "pulls", label: "Go to Pull requests" },
   { page: "stats", label: "Go to Stats" },

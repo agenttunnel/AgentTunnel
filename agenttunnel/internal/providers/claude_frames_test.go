@@ -23,7 +23,7 @@ const (
 )
 
 func TestTranslateClaudeAssistantText(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(claudeAssistantText)
+	evs := ClaudeTranslator{}.Translate(claudeAssistantText)
 	if len(evs) != 2 || evs[0].Kind != contracts.LogText || evs[0].Text != "ok" {
 		t.Fatalf("got %+v", evs)
 	}
@@ -38,7 +38,7 @@ func TestTranslateClaudeAssistantText(t *testing.T) {
 }
 
 func TestTranslateClaudeToolUse(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(claudeAssistantTool)
+	evs := ClaudeTranslator{}.Translate(claudeAssistantTool)
 	if len(evs) != 1 || evs[0].Kind != contracts.LogTool {
 		t.Fatalf("got %+v", evs)
 	}
@@ -48,7 +48,7 @@ func TestTranslateClaudeToolUse(t *testing.T) {
 }
 
 func TestTranslateClaudeToolResult(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(claudeUserToolResult)
+	evs := ClaudeTranslator{}.Translate(claudeUserToolResult)
 	if len(evs) != 1 || evs[0].Kind != contracts.LogRaw || evs[0].Text != "file.txt" {
 		t.Fatalf("got %+v", evs)
 	}
@@ -61,20 +61,20 @@ func TestTranslateClaudeUserTextIsHidden(t *testing.T) {
 		`{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x/skills/caveman\n\nRespond terse."}]}}`,
 		`{"type":"user","message":{"role":"user","content":"Base directory for this skill: /x/skills/caveman"}}`,
 	} {
-		if evs := visible(JSONLineTranslator{}.Translate(frame)); len(evs) != 0 {
+		if evs := visible(ClaudeTranslator{}.Translate(frame)); len(evs) != 0 {
 			t.Fatalf("user text leaked: %+v", evs)
 		}
 	}
 	// Tool results in the same frame still show.
 	mixed := `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x"},{"type":"tool_result","tool_use_id":"toolu_1","content":"file.txt"}]}}`
-	evs := JSONLineTranslator{}.Translate(mixed)
+	evs := ClaudeTranslator{}.Translate(mixed)
 	if len(evs) != 1 || evs[0].Text != "file.txt" {
 		t.Fatalf("got %+v", evs)
 	}
 }
 
 func TestTranslateClaudeResultUsage(t *testing.T) {
-	evs := visible(JSONLineTranslator{}.Translate(claudeResult))
+	evs := visible(ClaudeTranslator{}.Translate(claudeResult))
 	if len(evs) != 1 || evs[0].Kind != contracts.LogUsage || evs[0].Usage == nil {
 		t.Fatalf("got %+v", evs)
 	}
@@ -94,7 +94,7 @@ func TestTranslateClaudeResultUsage(t *testing.T) {
 }
 
 func TestTranslateClaudeErrorResult(t *testing.T) {
-	evs := JSONLineTranslator{}.Translate(claudeErrorResult)
+	evs := ClaudeTranslator{}.Translate(claudeErrorResult)
 	if len(evs) != 2 {
 		t.Fatalf("got %+v", evs)
 	}

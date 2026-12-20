@@ -13,6 +13,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -133,7 +134,13 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	modelService := models.NewService(opts.Registry, store)
+	// One model catalog, shared by the model lists and by pricing: it
+	// fills claude/codex lists (no listing command) and prices usage a
+	// harness reported at $0. Fetched bodies persist under the state dir,
+	// so restarts within the day-long TTL read prices from disk and this
+	// costs about one public read a day.
+	catalog := providers.NewModelCatalogProvider().WithCachePath(filepath.Join(opts.StateDir, "model-catalog.json"))
+	modelService := models.NewService(opts.Registry, store).WithCatalog(catalog)
 	harnessUpdates := providers.NewHarnessUpdater(providers.HarnessUpdaterOptions{})
 
 	// The tool inbox, the steering queue, and the address/path agents use.
@@ -173,13 +180,19 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: %w", err)
 	}
+	// Kubernetes clusters are read through the local tsh/kubectl CLIs; the
+	// daemon only keeps its own Teleport kubeconfig under the state dir.
+	clusterService := clusters.New(clusters.Options{StateDir: opts.StateDir})
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
-	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCommandCodeLimits())
+	limits := providers.NewLimitsProvider(providers.NewClaudeLimits(), providers.NewCodexLimits(), providers.NewCommandCodeLimits())
 
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Limits:    limits,
+		Catalog:   catalog,
+		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
+		Artifacts: artifacts,
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,
@@ -294,6 +307,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
 		Knowledge:      graph,
+		Clusters:       clusterService,
 		AutopilotServe: autopilotServe,
 		Workflows:      workflows,
 		Artifacts:      artifacts,

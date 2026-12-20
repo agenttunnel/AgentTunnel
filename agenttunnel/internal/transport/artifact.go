@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -21,9 +22,16 @@ import (
 // readable copies into a thread's checkout, and recording what a turn was sent.
 
 // recordArtifact appends a to ledger and writes its readable copies into its
-// thread's checkout. The copies are best effort: a failure is audit-logged, and
-// the record stands because it is already in the ledger.
+// thread's checkout. An artifact whose thread belongs to a project is linked to
+// that project, so the project's artifacts can brief a new thread. The copies
+// are best effort: a failure is audit-logged, and the record stands because it
+// is already in the ledger.
 func (d *Dispatcher) recordArtifact(ctx context.Context, ledger string, a artifact.Artifact) (artifact.Artifact, error) {
+	if a.ProjectID == "" && a.ThreadID != "" {
+		if st, err := d.engine.State(ctx, contracts.ThreadID(a.ThreadID)); err == nil && st.Exists && !st.General {
+			a.ProjectID = st.ProjectID
+		}
+	}
 	rec, err := d.artifacts.Append(ledger, a)
 	if err != nil {
 		return artifact.Artifact{}, err
@@ -37,26 +45,50 @@ func (d *Dispatcher) recordArtifact(ctx context.Context, ledger string, a artifa
 }
 
 // writeArtifactCopies writes a's markdown and HTML copies into threadID's
-// deliverables folder, where the Deliverables page lists them. It returns the
-// markdown path.
+// deliverables folder, where the Deliverables page lists them. Only a thread with
+// a declared worktree gets copies: any other folder is the user's own, and the
+// copies would land in their tree. It returns the markdown path, or "" when no
+// copy was written.
 func (d *Dispatcher) writeArtifactCopies(ctx context.Context, a artifact.Artifact, threadID string) (string, error) {
-	dir, err := d.threadDeliverablesDir(ctx, contracts.ThreadID(threadID))
+	st, err := d.engine.State(ctx, contracts.ThreadID(threadID))
 	if err != nil {
+		return "", err
+	}
+	if !st.Exists {
+		return "", fmt.Errorf("thread %s was deleted", threadID)
+	}
+	if st.Worktree == nil {
+		return "", nil
+	}
+	workdir := d.stateWorkdir(st)
+	if workdir == "" {
+		return "", fmt.Errorf("thread %s has no checkout", threadID)
+	}
+	root, err := os.OpenRoot(workdir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	dir := filepath.Join(files.DeliverablesDir, threadID)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := ensureDeliverablesIgnore(root); err != nil {
 		return "", err
 	}
 	md := artifact.Markdown(a)
 	base := artifactFileBase(a)
-	if err := writeFileIn(dir, base+".md", []byte(md)); err != nil {
+	if err := writeFileIn(root, dir, base+".md", []byte(md)); err != nil {
 		return "", err
 	}
 	title := a.Title
 	if title == "" {
 		title = a.ID
 	}
-	if err := writeFileIn(dir, base+".html", []byte(artifact.HTML(title, md))); err != nil {
+	if err := writeFileIn(root, dir, base+".html", []byte(artifact.HTML(title, md))); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, base+".md"), nil
+	return filepath.Join(workdir, dir, base+".md"), nil
 }
 
 // artifactFileBase names an artifact's copies: the node, the revision it is,
@@ -70,73 +102,56 @@ func artifactFileBase(a artifact.Artifact) string {
 	return fmt.Sprintf("artifact-%s-r%d-%s", node, a.Revision, a.ID)
 }
 
-// threadDeliverablesDir is the deliverables folder of a thread's checkout,
-// created when missing.
-func (d *Dispatcher) threadDeliverablesDir(ctx context.Context, tid contracts.ThreadID) (string, error) {
-	st, err := d.engine.State(ctx, tid)
-	if err != nil {
-		return "", err
+// ensureDeliverablesIgnore writes .deliverables/.gitignore holding "*" when it is
+// missing, so the copies never show up as changes in the user's repository. An
+// existing file, the user's own included, is left alone.
+func ensureDeliverablesIgnore(root *os.Root) error {
+	const name = files.DeliverablesDir + "/.gitignore"
+	_, err := root.Lstat(name)
+	switch {
+	case err == nil:
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
 	}
-	if !st.Exists {
-		return "", fmt.Errorf("thread %s was deleted", tid)
-	}
-	root := d.stateWorkdir(st)
-	if root == "" {
-		return "", fmt.Errorf("thread %s has no checkout", tid)
-	}
-	return ensureRealDir(root, files.DeliverablesDir, string(tid))
+	return writeFileIn(root, files.DeliverablesDir, ".gitignore", []byte("*\n"))
 }
 
-// ensureRealDir returns root joined with parts, creating each folder that is
-// missing. Every element must be a plain folder: a symlink the agent left in the
-// checkout is refused, never followed out of it.
-func ensureRealDir(root string, parts ...string) (string, error) {
-	dir := root
-	for _, p := range parts {
-		dir = filepath.Join(dir, p)
-		fi, err := os.Lstat(dir)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			if err := os.Mkdir(dir, 0o755); err != nil {
-				return "", err
-			}
-		case err != nil:
-			return "", err
-		case !fi.IsDir():
-			return "", fmt.Errorf("%s is not a folder inside the checkout", dir)
-		}
-	}
-	return dir, nil
-}
-
-// writeFileIn writes data as name inside dir, through a temporary file renamed
-// into place. Rename replaces whatever name holds, a symlink included, so the
-// bytes never pass through a link.
-func writeFileIn(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, ".artifact-*.tmp")
+// writeFileIn writes data as name inside dir of root, through a temporary file
+// renamed into place. Every step goes through the root, so a symlink the agent
+// left in the checkout can never send the write outside it, and rename replaces
+// whatever name holds, a symlink included, so the bytes never pass through a link.
+func writeFileIn(root *os.Root, dir, name string, data []byte) error {
+	tmp := filepath.Join(dir, ".artifact-"+randomHex()+".tmp")
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	err = tmp.Chmod(0o644)
-	if _, werr := tmp.Write(data); err == nil {
-		err = werr
-	}
-	if cerr := tmp.Close(); err == nil {
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmpName, filepath.Join(dir, name))
+		err = root.Rename(tmp, filepath.Join(dir, name))
 	}
 	if err != nil {
-		_ = os.Remove(tmpName)
+		_ = root.Remove(tmp)
 	}
 	return err
 }
 
+func randomHex() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err) // the system random source does not fail in practice
+	}
+	return hex.EncodeToString(b[:])
+}
+
 // recordDelivery records that arts went to threadID as the input of its turn,
-// whose text is text. An artifact no thread produced (a task, a decision) gets
-// its readable copies in the first thread that receives it.
+// whose text is text. It runs before the turn is sent, so a delivery that cannot
+// be recorded sends nothing. An artifact no thread produced (a task, a decision)
+// gets its readable copies in the first thread that receives it.
 func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) (artifact.Delivery, error) {
 	if d.artifacts == nil {
 		return artifact.Delivery{}, errors.New("artifacts are unavailable")

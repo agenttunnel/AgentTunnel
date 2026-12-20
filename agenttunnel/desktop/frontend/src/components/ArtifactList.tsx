@@ -21,7 +21,7 @@ import {
   type ArtifactScope,
   type SingleFlight,
 } from "../lib/artifacts";
-import { HtmlDocumentFrame } from "./FluidFrame";
+import { ArtifactHtmlFrame } from "./FluidFrame";
 import { Markdown } from "./Markdown";
 
 type ListState = { key: string; listing?: ArtifactListing; error?: string; unsupported?: boolean };
@@ -93,15 +93,17 @@ export type ArtifactListProps = {
   /** Refetch when this value changes, e.g. when a thread's turn ends. */
   reloadKey?: unknown;
   onOpenThread?: (threadId: string) => void;
+  onOpenAgent?: (agentId: string) => void;
 };
 
 /**
- * ArtifactList is a run's or a thread's stage artifacts, newest revision first. Each
- * row names what it was made from, who was sent it, its verdict and its changed
- * files. Opening one (or the audit) shows it as Markdown or HTML, and can save
- * either file. Older daemons without artifact.list show nothing.
+ * ArtifactList is a run's, a thread's, or one subagent's artifacts, newest revision
+ * first. Each row names what it was made from, who was sent it, its thread and
+ * subagent, its verdict and its changed files. Opening one (or the audit) shows it
+ * as Markdown or HTML, and can save either file. Older daemons without artifact.list
+ * show nothing. Callers mount it only while it is visible: it fetches on mount.
  */
-export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread }: ArtifactListProps) {
+export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread, onOpenAgent }: ArtifactListProps) {
   const key = scopeKey(scope);
   const state = useArtifactListing(rpc, scope, reloadKey);
   // null: nothing open. id null: the whole audit.
@@ -127,6 +129,7 @@ export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread }: Arti
       open={open}
       onOpen={setOpen}
       onOpenThread={onOpenThread}
+      onOpenAgent={onOpenAgent}
     />
   );
 }
@@ -139,6 +142,7 @@ function ArtifactListView({
   open,
   onOpen,
   onOpenThread,
+  onOpenAgent,
 }: {
   scopeKey: string;
   rpc: Rpc;
@@ -147,6 +151,7 @@ function ArtifactListView({
   open: { id: string | null } | null;
   onOpen: (v: { id: string | null } | null) => void;
   onOpenThread?: (threadId: string) => void;
+  onOpenAgent?: (agentId: string) => void;
 }) {
   const byId = useMemo(() => new Map(listing.artifacts.map((a) => [a.id, a])), [listing.artifacts]);
   const receivers = useMemo(() => receiversOf(listing.deliveries), [listing.deliveries]);
@@ -158,12 +163,13 @@ function ArtifactListView({
       <div className="artifacts-head">
         {node === undefined && (
           <div
-            className={`artifact-verify ${verdict.ok ? "ok" : "bad"}`}
+            className={`artifact-verify ${verdict.tone}`}
             role="status"
             title={`${listing.verify.records} records · head ${shortHash(listing.verify.head)}`}
           >
             <strong>{verdict.label}</strong>
             {verdict.problem && <span>{verdict.problem}</span>}
+            {verdict.warning && <span className="artifact-note">{verdict.warning}</span>}
           </div>
         )}
         <button type="button" className="ghost sm" onClick={() => onOpen({ id: null })}>
@@ -191,6 +197,7 @@ function ArtifactListView({
               receivers={receivers.get(a.id) ?? []}
               onOpen={(id) => onOpen({ id })}
               onOpenThread={onOpenThread}
+              onOpenAgent={onOpenAgent}
             />
           ))}
         </ol>
@@ -205,12 +212,14 @@ function ArtifactRow({
   receivers,
   onOpen,
   onOpenThread,
+  onOpenAgent,
 }: {
   artifact: Artifact;
   byId: Map<string, Artifact>;
   receivers: string[];
   onOpen: (id: string) => void;
   onOpenThread?: (threadId: string) => void;
+  onOpenAgent?: (agentId: string) => void;
 }) {
   const runtime = runtimeLabel(a.runtimes);
   const totals = changeTotals(a.changes);
@@ -233,6 +242,32 @@ function ArtifactRow({
         {runtime && <span>{runtime}</span>}
         {a.verdict && <span>Verdict: {a.verdict}</span>}
         {a.failed && <span className="artifact-failed">Failed</span>}
+      </div>
+      <div className="artifact-links">
+        <span className="hint">Thread</span>
+        {onOpenThread ? (
+          <button type="button" className="ghost sm artifact-id" title={a.threadId} onClick={() => onOpenThread(a.threadId)}>
+            {a.threadId}
+          </button>
+        ) : (
+          <code className="hint artifact-id" title={a.threadId}>
+            {a.threadId}
+          </code>
+        )}
+        {a.agentId && (
+          <>
+            <span className="hint">Agent</span>
+            {onOpenAgent ? (
+              <button type="button" className="ghost sm" title={a.agentId} onClick={() => onOpenAgent(a.agentId!)}>
+                {a.role || a.agentId}
+              </button>
+            ) : (
+              <code className="hint artifact-id" title={a.agentId}>
+                {a.role || a.agentId}
+              </code>
+            )}
+          </>
+        )}
       </div>
       {(a.inputs?.length ?? 0) > 0 && (
         <div className="artifact-links">
@@ -431,7 +466,7 @@ function ArtifactViewer({
         </div>
       ) : (
         <div className="artifact-html">
-          {docs.html ? <HtmlDocumentFrame html={docs.html.content} /> : <p className="hint">Loading…</p>}
+          {docs.html ? <ArtifactHtmlFrame html={docs.html.content} /> : <p className="hint">Loading…</p>}
         </div>
       )}
     </div>

@@ -34,6 +34,9 @@ func LedgerMarkdown(l Ledger, r Report) string {
 		fmt.Fprintf(&b, "**Verification failed.** %s\n\n", oneLine(r.Problem))
 		fmt.Fprintf(&b, "Records before the problem: %d.\n\n", r.Records)
 	}
+	if r.Warning != "" {
+		fmt.Fprintf(&b, "**Warning.** %s. The chain continues past it, so it is reported, not a failure.\n\n", oneLine(r.Warning))
+	}
 	fmt.Fprintf(&b, "Head: %s\n\n", code(r.Head))
 
 	type row struct {
@@ -153,6 +156,8 @@ func artifactMarkdown(a Artifact, h string) string {
 	row("Kind", string(a.Kind))
 	row("Revision", strconv.Itoa(a.Revision))
 	row("Author", a.Author)
+	row("Agent", a.AgentID)
+	row("Role", a.Role)
 	var rts []string
 	for _, rt := range a.Runtimes {
 		rts = append(rts, strings.TrimSpace(strings.Join(nonEmpty(string(rt.Harness), rt.Model, rt.Variant), " ")))
@@ -183,7 +188,7 @@ func artifactMarkdown(a Artifact, h string) string {
 		b.WriteString(strings.TrimRight(a.Body, "\n") + "\n\n")
 	}
 	if a.BodyTruncated {
-		b.WriteString("_The body was truncated to 1 MiB; the hash covers the stored text._\n\n")
+		b.WriteString("_The body was truncated; the hash covers the stored text._\n\n")
 	}
 
 	if c := a.Changes; c != nil {
@@ -205,7 +210,7 @@ func artifactMarkdown(a Artifact, h string) string {
 				fmt.Fprintf(&b, "SHA-256 of the full patch: %s\n\n", c.PatchSHA256)
 			}
 			if c.PatchTruncated {
-				b.WriteString("_The patch was truncated to 256 KiB; the hash covers the full patch._\n\n")
+				b.WriteString("_The patch was truncated; the hash covers the full patch._\n\n")
 			}
 			fence := fenceFor(c.Patch)
 			b.WriteString(fence + "diff\n" + strings.TrimRight(c.Patch, "\n") + "\n" + fence + "\n\n")
@@ -268,4 +273,47 @@ func nonEmpty(vals ...string) []string {
 		}
 	}
 	return out
+}
+
+// AuditLimit caps an audit document. Past it the document keeps less text; see
+// LedgerDocument.
+const AuditLimit = 2 << 20
+
+// LedgerDocument is LedgerMarkdown kept within maxBytes. A longer ledger loses
+// its patches first, then its bodies are clipped to ever smaller limits. The
+// document says what it left out, so an audit reader knows the text is partial.
+// Export a single artifact to get its full text.
+func LedgerDocument(l Ledger, r Report, maxBytes int) string {
+	md := LedgerMarkdown(l, r)
+	if len(md) <= maxBytes {
+		return md
+	}
+	lean := l
+	lean.Artifacts = make([]Artifact, len(l.Artifacts))
+	for i, a := range l.Artifacts {
+		a = clone(a)
+		if a.Changes != nil {
+			a.Changes.Patch = ""
+		}
+		lean.Artifacts[i] = a
+	}
+	notes := []string{"This audit document is capped at 2 MiB. Patches are left out. Export an artifact for its full change."}
+	md = LedgerMarkdown(lean, r)
+	for _, limit := range []int{64 << 10, 8 << 10, 1 << 10, 0} {
+		if len(md) <= maxBytes {
+			break
+		}
+		clipped := lean
+		clipped.Artifacts = make([]Artifact, len(lean.Artifacts))
+		for i, a := range lean.Artifacts {
+			if len(a.Body) > limit {
+				a.Body, a.BodyTruncated = capText(a.Body, limit, a.BodyTruncated)
+			}
+			clipped.Artifacts[i] = a
+		}
+		md = LedgerMarkdown(clipped, r)
+		notes = append(notes[:1], fmt.Sprintf("Bodies are clipped to %d bytes to fit. Export an artifact for its full text.", limit))
+	}
+	heading, rest, _ := strings.Cut(md, "\n\n")
+	return heading + "\n\n" + strings.Join(notes, "\n\n") + "\n\n" + rest
 }

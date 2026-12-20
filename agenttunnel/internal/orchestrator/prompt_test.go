@@ -164,7 +164,7 @@ func TestSubagentPromptCarriesUserRequest(t *testing.T) {
 
 	long := strings.Repeat("x", userRequestClip+500)
 	got = BuildSubagentPrompt(role, "task", long, "", "", "", false, nil, nil)
-	if strings.Contains(got, long) || !strings.Contains(got, strings.Repeat("x", userRequestClip)+"…[clipped, 2500 bytes total]") {
+	if strings.Contains(got, long) || !strings.Contains(got, "[… 500 bytes clipped …]") {
 		t.Fatalf("long request not clipped with a marker:\n%s", got)
 	}
 

@@ -38,10 +38,16 @@ type Command struct {
 type Env struct {
 	JSON      bool
 	DaemonURL string
-	HomeDir   string
-	Out       io.Writer
-	Err       io.Writer
-	Version   string
+	// Token is the bearer paired with DaemonURL. --profile fills it from the
+	// saved remote; AT_TOKEN still applies when --daemon is used directly.
+	Token   string
+	HomeDir string
+	// Profile is the --profile name, resolved into DaemonURL and Token by Run
+	// before any command runs.
+	Profile string
+	Out     io.Writer
+	Err     io.Writer
+	Version string
 }
 
 // StateDir is the daemon's state directory: --home-dir when given, else the
@@ -140,6 +146,20 @@ func Run(args []string, version string, out, errOut io.Writer) int {
 			printCommandHelp(env.Out, rest)
 		}
 		return 0
+	}
+	// A named remote resolves to a URL and token every later command uses.
+	if env.Profile != "" {
+		if env.DaemonURL != "" {
+			fmt.Fprintln(env.Err, "agenttunnel: --daemon and --profile cannot be combined")
+			return 2
+		}
+		p, err := lookupRemote(env, env.Profile)
+		if err != nil {
+			fmt.Fprintln(env.Err, "agenttunnel:", err)
+			return 2
+		}
+		env.DaemonURL = p.WSURL
+		env.Token = p.Token
 	}
 	if len(rest) == 0 {
 		printHelp(env.Out, nil)
@@ -245,6 +265,14 @@ func parseGlobal(args []string, env *Env) (rest []string, help bool, err error) 
 			}
 			i++
 			env.DaemonURL = args[i]
+		case strings.HasPrefix(arg, "--profile="):
+			env.Profile = strings.TrimPrefix(arg, "--profile=")
+		case arg == "--profile":
+			if i+1 >= len(args) {
+				return nil, help, errors.New("--profile requires a remote name")
+			}
+			i++
+			env.Profile = args[i]
 		case strings.HasPrefix(arg, "--home-dir="):
 			env.HomeDir = strings.TrimPrefix(arg, "--home-dir=")
 		case arg == "--home-dir":
@@ -291,6 +319,7 @@ func printHelp(w io.Writer, cmd *Command) {
 	fmt.Fprintln(w, "Global flags:")
 	fmt.Fprintln(w, "  --json                 Print machine-readable JSON")
 	fmt.Fprintln(w, "  --daemon <ws-url>      Talk to this daemon instead of <state>/daemon.json")
+	fmt.Fprintln(w, "  --profile <name>       Talk to a saved remote (see `agenttunnel remote`)")
 	fmt.Fprintln(w, "  --home-dir <dir>       Daemon state directory (default ~/.agenttunnel)")
 	fmt.Fprintln(w, "  -h, --help             Show this help")
 }

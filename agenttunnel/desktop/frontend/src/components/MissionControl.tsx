@@ -272,7 +272,7 @@ export function MissionControl({
             </button>
           </span>
         ))}
-        <button type="button" className="mc-chip mc-chip-add" aria-label="Add project" title="Add project" onClick={onAddProject}>
+        <button type="button" className="mc-chip" aria-label="Add project" title="Add project" onClick={onAddProject}>
           +
         </button>
       </div>

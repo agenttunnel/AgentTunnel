@@ -1,18 +1,20 @@
 // Stage artifacts: the wire shapes of the artifact ledger and the pure helpers the
 // list and viewer use. Nothing here touches React or the wire.
 
-export type ArtifactKind = "task" | "design" | "plan" | "implement" | "review" | "compare" | "decision";
+/** agent is a dispatched subagent's output; its node is the task name. */
+export type ArtifactKind = "task" | "design" | "plan" | "implement" | "review" | "compare" | "decision" | "agent";
 
 export type ArtifactRuntime = { harness: string; model?: string; variant?: string };
 
 export type ChangedFile = { path: string; added: number; removed: number };
 
+/** The daemon omits files and patchSha256 when they are empty. */
 export type ArtifactChanges = {
   branch?: string;
   head?: string;
   base?: string;
   files?: ChangedFile[];
-  patchSha256: string;
+  patchSha256?: string;
   patchTruncated?: boolean;
 };
 
@@ -21,11 +23,15 @@ export type Artifact = {
   ledger: string;
   seq: number;
   kind: ArtifactKind;
-  /** The workflow node's key that produced it; empty for pipeline artifacts. */
+  /** The workflow node's key that produced it, when a workflow stage made it. */
   node?: string;
   title: string;
   revision: number;
+  /** Always set: the thread the artifact belongs to. */
   threadId: string;
+  /** The subagent that made it, when one did. */
+  agentId?: string;
+  role?: string;
   turn: number;
   author: "agent" | "user";
   runtimes?: ArtifactRuntime[];
@@ -53,7 +59,8 @@ export type Delivery = {
   hash: string;
 };
 
-export type LedgerVerify = { ok: boolean; problem?: string; head: string; records: number };
+/** warning is a note on a ledger that still verifies, such as a torn tail line from a crash. It is not a failure. */
+export type LedgerVerify = { ok: boolean; problem?: string; warning?: string; head: string; records: number };
 
 /** artifact.list: the ledger's artifacts and deliveries, plus whether its chain verifies. */
 export type ArtifactListing = {
@@ -72,16 +79,18 @@ export type ArtifactDetail = Omit<Artifact, "changes"> & {
 /** artifact.export: a named file, Markdown or HTML, for one artifact or the whole audit. */
 export type ArtifactExport = { name: string; content: string };
 
-/** A run's artifacts, or a thread's. */
-export type ArtifactScope = { runId: string } | { threadId: string };
+/** A run's artifacts, or a thread's, or one subagent's within a thread. */
+export type ArtifactScope = { runId: string } | { threadId: string; agentId?: string };
 
-export function scopeParams(scope: ArtifactScope): ArtifactScope {
-  return "runId" in scope ? { runId: scope.runId } : { threadId: scope.threadId };
+export function scopeParams(scope: ArtifactScope): Record<string, string> {
+  if ("runId" in scope) return { runId: scope.runId };
+  return scope.agentId ? { threadId: scope.threadId, agentId: scope.agentId } : { threadId: scope.threadId };
 }
 
-/** scopeKey names a scope for comparing two selections: a run and a thread never collide. */
+/** scopeKey names a scope for comparing two selections: a run, a thread and a subagent never collide. */
 export function scopeKey(scope: ArtifactScope): string {
-  return "runId" in scope ? `run:${scope.runId}` : `thread:${scope.threadId}`;
+  if ("runId" in scope) return `run:${scope.runId}`;
+  return scope.agentId ? `thread:${scope.threadId}/agent:${scope.agentId}` : `thread:${scope.threadId}`;
 }
 
 export const KIND_LABEL: Record<ArtifactKind, string> = {
@@ -92,9 +101,10 @@ export const KIND_LABEL: Record<ArtifactKind, string> = {
   review: "Review",
   compare: "Compare",
   decision: "Decision",
+  agent: "Agent",
 };
 
-/** sortNewestFirst orders one node's artifacts by revision, newest first; within a revision, the latest record first. Returns a new array. */
+/** sortNewestFirst orders by revision, newest first; within a revision, the latest record first. Returns a new array. */
 export function sortNewestFirst(artifacts: Artifact[]): Artifact[] {
   return [...artifacts].sort((a, b) => b.revision - a.revision || b.seq - a.seq);
 }
@@ -145,12 +155,23 @@ export function changeTotals(changes?: ArtifactChanges): { files: number; added:
   };
 }
 
-export type VerifyState = { ok: boolean; label: string; problem: string };
+/**
+ * tone is the badge colour: "bad" is a failed check, "warn" a verified ledger with a
+ * note (shown in its own colour, never as a failure), "ok" a clean verify.
+ */
+export type VerifyState = { ok: boolean; tone: "ok" | "warn" | "bad"; label: string; problem: string; warning: string };
 
 /** verifyState turns the ledger's check into the badge: a verified ledger has no problem text. */
 export function verifyState(verify: LedgerVerify): VerifyState {
-  if (verify.ok) return { ok: true, label: "Verified", problem: "" };
-  return { ok: false, label: "Not verified", problem: verify.problem || "The ledger did not verify." };
+  const warning = verify.warning ?? "";
+  if (verify.ok) return { ok: true, tone: warning ? "warn" : "ok", label: "Verified", problem: "", warning };
+  return {
+    ok: false,
+    tone: "bad",
+    label: "Not verified",
+    problem: verify.problem || "The ledger did not verify.",
+    warning,
+  };
 }
 
 /** isUnsupportedMethod is true when the daemon does not know the method: an older daemon, which should show nothing. */

@@ -13,6 +13,7 @@ import "./styles/overlay.css";
 import "./styles/home-art.css";
 import "./styles/island.css";
 import "./styles/pullrequests.css";
+import "./styles/clusters.css";
 import { inDesktopShell, installExternalLinks } from "./lib/rpc";
 
 installExternalLinks();

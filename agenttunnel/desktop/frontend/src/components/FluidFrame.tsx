@@ -86,9 +86,9 @@ export function FluidFrame({ source }: { source: string }) {
 
 const DOCTYPE = /^\s*<!doctype[^>]*>/i;
 
-/** htmlWithCsp puts the CSP meta into a document right after its doctype, or first when there is none. */
-export function htmlWithCsp(html: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}">`;
+/** htmlWithCsp puts the CSP meta, and any extra head markup, into a document right after its doctype, or first when there is none. */
+export function htmlWithCsp(html: string, csp: string = CSP, extra = ""): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">${extra}`;
   const doctype = DOCTYPE.exec(html)?.[0] ?? "";
   return doctype + meta + html.slice(doctype.length);
 }
@@ -101,4 +101,24 @@ export function htmlWithCsp(html: string): string {
  */
 export function HtmlDocumentFrame({ html }: { html: string }) {
   return <iframe className="md-fluid dv-html" title="Deliverable" sandbox="allow-scripts" srcDoc={htmlWithCsp(html)} />;
+}
+
+/** ARTIFACT_CSP allows styles and images inline, and nothing that runs or loads over the network. */
+export const ARTIFACT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
+
+/**
+ * ArtifactHtmlFrame shows an artifact's HTML view. The frame has an empty sandbox, so
+ * scripts never run and the page cannot navigate the app, open windows, or read
+ * anything. Links target a new window, which an empty sandbox blocks, so a click
+ * does nothing. The script-enabled frames above are for agent pages and deliverables only.
+ */
+export function ArtifactHtmlFrame({ html }: { html: string }) {
+  return (
+    <iframe
+      className="md-fluid dv-html"
+      title="Artifact"
+      sandbox=""
+      srcDoc={htmlWithCsp(html, ARTIFACT_CSP, '<base target="_blank">')}
+    />
+  );
 }

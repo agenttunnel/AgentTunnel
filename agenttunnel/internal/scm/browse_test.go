@@ -3,10 +3,12 @@ package scm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scripted answers by command prefix, for calls whose argument list is long (a
@@ -191,5 +193,274 @@ func TestMergeRequestRefusesBadInputWithoutRunning(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("calls = %v, want none", *calls)
+	}
+}
+
+func TestListRequestsCarriesAssignees(t *testing.T) {
+	row := `{"number":1,"state":"OPEN","assignees":{"nodes":[{"login":"ann"},{"login":"bob"}]}}`
+	gh, calls := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh api graphql": {stdout: `{"data":{"repository":{"pullRequests":{"nodes":[` + row + `]}}}}`},
+	})
+	got := gh.ListRequests(context.Background(), "/repo", ListOpen)
+	if len(got.Requests) != 1 || !slices.Equal(got.Requests[0].Assignees, []string{"ann", "bob"}) {
+		t.Fatalf("github rows = %+v", got.Requests)
+	}
+	if !strings.Contains((*calls)[0], "assignees(first:10){nodes{login}}") {
+		t.Fatalf("query = %s", (*calls)[0])
+	}
+
+	gl, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr list": {stdout: `[{"iid":2,"state":"opened","assignees":[{"username":"ann"},{"username":"bob"}]}]`},
+	})
+	got = gl.ListRequests(context.Background(), "/repo", ListOpen)
+	if len(got.Requests) != 1 || !slices.Equal(got.Requests[0].Assignees, []string{"ann", "bob"}) {
+		t.Fatalf("gitlab rows = %+v", got.Requests)
+	}
+}
+
+const ghThreadsPrefix = "gh api graphql --hostname github.com"
+
+func TestViewRequestReadsGitHubThreads(t *testing.T) {
+	view := `{"number":7,"assignees":[{"login":"ann"}],"comments":[{"author":{"login":"ann"},"body":"general","createdAt":"2026-12-04T00:00:00Z"}]}`
+	long := strings.Repeat("x", maxBodyRunes+5)
+	threads := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+	{"path":"b.go","line":9,"originalLine":8,"comments":{"nodes":[{"author":{"login":"cy"},"body":"` + long + `","url":"u2","createdAt":"2026-12-03T00:00:00Z"}]}},
+	{"path":"a.go","line":null,"originalLine":4,"isResolved":true,"isOutdated":true,"comments":{"nodes":[
+		{"author":{"login":"bob"},"body":"why","url":"u1","createdAt":"2026-12-02T00:00:00Z"},
+		{"author":{"login":"ann"},"body":"because","url":"u1b","createdAt":"2026-12-05T00:00:00Z"},
+		{"author":{"login":"me"},"body":"draft","state":"PENDING","createdAt":"2026-12-06T00:00:00Z"}]}}]}}}}}`
+	c, calls := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh pr view 7":  {stdout: view},
+		ghThreadsPrefix: {stdout: threads},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if !slices.Equal(got.Assignees, []string{"ann"}) {
+		t.Fatalf("assignees = %v", got.Assignees)
+	}
+	if len(got.Threads) != 2 || len(got.Events) != 1 || got.Events[0].Body != "general" {
+		t.Fatalf("threads = %+v, events = %+v", got.Threads, got.Events)
+	}
+	if got.ThreadsClipped || got.ThreadsError != "" {
+		t.Fatalf("clipped = %v, error = %q, want neither", got.ThreadsClipped, got.ThreadsError)
+	}
+	// Threads are ranked by their newest comment: a.go's reply on the 5th
+	// outranks b.go's lone comment on the 3rd.
+	first, second := got.Threads[0], got.Threads[1]
+	if first.Path != "b.go" || first.Line != 9 || len([]rune(first.Comments[0].Body)) != maxBodyRunes+1 {
+		t.Fatalf("older thread = %+v", first)
+	}
+	if second.Path != "a.go" || second.Line != 4 || !second.Resolved || !second.Outdated || second.URL != "u1" ||
+		len(second.Comments) != 2 || second.Comments[1].Author != "ann" {
+		t.Fatalf("newest thread = %+v", second)
+	}
+	if want := "-f owner=o -f name=r -F number=7"; !strings.HasSuffix((*calls)[1], want) {
+		t.Fatalf("threads call = %s, want variables %q", (*calls)[1], want)
+	}
+	if q := (*calls)[1]; !strings.Contains(q, "reviewThreads(last:100)") || !strings.Contains(q, "comments(last:50)") {
+		t.Fatalf("threads call = %s, want the newest window (last:)", q)
+	}
+}
+
+func TestViewRequestSurvivesFailedThreads(t *testing.T) {
+	c, _ := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh pr view 7":  {stdout: `{"number":7,"title":"t"}`},
+		ghThreadsPrefix: {stderr: "HTTP 502", err: errors.New("exit 1")},
+	})
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil || got.Title != "t" || got.Threads != nil || got.ThreadsError == "" || got.ThreadsClipped {
+		t.Fatalf("detail = %+v, err %v, want the failed read reported without clipping", got, err)
+	}
+
+	gl, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"title":"t","assignees":[{"username":"ann"}]}`},
+	})
+	got, err = gl.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil || got.Title != "t" || got.Threads != nil || got.ThreadsError == "" || got.ThreadsClipped ||
+		!slices.Equal(got.Assignees, []string{"ann"}) {
+		t.Fatalf("detail = %+v, err %v, want the failed read reported without clipping", got, err)
+	}
+}
+
+func TestViewRequestSplitsGitLabDiscussions(t *testing.T) {
+	page := []string{
+		`{"notes":[{"id":1,"body":"added 1 commit","system":true}]}`,
+		`{"notes":[{"id":2,"body":"general","author":{"username":"ann"},"created_at":"2026-12-01T00:00:00Z"}]}`,
+		`{"notes":[{"id":3,"body":"why","author":{"username":"bob"},"created_at":"2026-12-02T00:00:00Z","resolved":true,` +
+			`"position":{"new_path":"a.go","old_path":"old.go","new_line":null,"old_line":12}},` +
+			`{"id":4,"body":"because","author":{"username":"ann"},"created_at":"2026-12-03T00:00:00Z","resolved":true}]}`,
+	}
+	for len(page) < 100 {
+		page = append(page, `{"notes":[{"id":1,"system":true}]}`)
+	}
+	base := "glab api projects/g%2Fp/merge_requests/7/discussions?per_page=100&page="
+	c, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"web_url":"https://gitlab.com/g/p/-/merge_requests/7"}`},
+		base + "1":       {stdout: "[" + strings.Join(page, ",") + "]"},
+		base + "2": {stdout: `[{"notes":[{"id":5,"body":"newest","author":{"username":"cy"},"created_at":"2026-12-09T00:00:00Z",` +
+			`"position":{"new_path":"b.go","new_line":3}}]}]`},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if len(got.Events) != 1 || got.Events[0].Body != "general" || !strings.HasSuffix(got.Events[0].URL, "/7#note_2") {
+		t.Fatalf("events = %+v", got.Events)
+	}
+	if len(got.Threads) != 2 {
+		t.Fatalf("threads = %+v", got.Threads)
+	}
+	first := got.Threads[0]
+	if first.Path != "a.go" || first.Line != 12 || !first.Resolved || !strings.HasSuffix(first.URL, "#note_3") ||
+		len(first.Comments) != 2 || first.Comments[1].Body != "because" {
+		t.Fatalf("first thread = %+v", first)
+	}
+	if got.Threads[1].Path != "b.go" || got.Threads[1].Resolved {
+		t.Fatalf("second thread = %+v", got.Threads[1])
+	}
+	if got.ThreadsClipped || got.ThreadsError != "" {
+		t.Fatalf("clipped = %v, error = %q, want neither", got.ThreadsClipped, got.ThreadsError)
+	}
+}
+
+// The newest window is what the thread read asks for, and a busy request whose
+// threads or per-thread comments run past it says it clipped.
+func TestViewRequestReportsClippedGitHubThreads(t *testing.T) {
+	view := `{"number":7,"title":"t"}`
+	threads := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"totalCount":120,"nodes":[` +
+		`{"path":"a.go","line":1,"comments":{"totalCount":3,"nodes":[` +
+		`{"author":{"login":"ann"},"body":"kept","createdAt":"2026-12-02T00:00:00Z"}]}}]}}}}}`
+	c, _ := scripted("git@github.com:o/r.git", map[string]reply{
+		"gh pr view 7":  {stdout: view},
+		ghThreadsPrefix: {stdout: threads},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if len(got.Threads) != 1 || got.Threads[0].Comments[0].Body != "kept" {
+		t.Fatalf("threads = %+v", got.Threads)
+	}
+	if !got.ThreadsClipped || got.ThreadsError != "" {
+		t.Fatalf("clipped = %v, error = %q, want the unread threads reported", got.ThreadsClipped, got.ThreadsError)
+	}
+}
+
+// The discussion walk keeps going until a page runs dry, so the newest comments
+// of a busy request are read; at the page cap it stops and says it clipped.
+func TestViewRequestGitLabWalksToTheNewestDiscussions(t *testing.T) {
+	base := "glab api projects/g%2Fp/merge_requests/7/discussions?per_page=100&page="
+	replies := map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"web_url":"https://gitlab.com/g/p/-/merge_requests/7"}`},
+	}
+	page := make([]string, 100)
+	for i := range page {
+		page[i] = `{"notes":[{"id":90000,"system":true}]}`
+	}
+	for p := 1; p < maxDiscussionPages; p++ {
+		replies[fmt.Sprintf("%s%d", base, p)] = reply{stdout: "[" + strings.Join(page, ",") + "]"}
+	}
+	// The last page the walk reads is full, and its newest entry is the
+	// request's newest discussion.
+	newest := `{"notes":[{"id":5,"body":"newest","author":{"username":"cy"},"created_at":"2026-12-09T00:00:00Z",` +
+		`"position":{"new_path":"b.go","new_line":3}}]}`
+	last := append(slices.Clone(page[:99]), newest)
+	replies[base+fmt.Sprint(maxDiscussionPages)] = reply{stdout: "[" + strings.Join(last, ",") + "]"}
+	c, calls := scripted("git@gitlab.com:g/p.git", replies)
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if !got.ThreadsClipped || got.ThreadsError != "" {
+		t.Fatalf("clipped = %v, error = %q, want the page cap reported without an error", got.ThreadsClipped, got.ThreadsError)
+	}
+	if len(got.Threads) != 1 || got.Threads[0].Path != "b.go" || got.Threads[0].Comments[0].Body != "newest" {
+		t.Fatalf("threads = %+v, want the newest discussion kept", got.Threads)
+	}
+	var pages []string
+	for _, line := range *calls {
+		if strings.Contains(line, "discussions?") {
+			pages = append(pages, line)
+		}
+	}
+	if len(pages) != maxDiscussionPages {
+		t.Fatalf("read %d discussion pages, want the walk capped at %d", len(pages), maxDiscussionPages)
+	}
+}
+
+// A failed discussion page reports an error while the view keeps what was read;
+// it is never shown as an empty comment list.
+func TestViewRequestGitLabReportsAFailedDiscussionPage(t *testing.T) {
+	base := "glab api projects/g%2Fp/merge_requests/7/discussions?per_page=100&page="
+	thread := `{"notes":[{"id":3,"body":"why","author":{"username":"bob"},"created_at":"2026-12-02T00:00:00Z",` +
+		`"position":{"new_path":"a.go","old_path":"old.go","new_line":null,"old_line":12}}]}`
+	page := make([]string, 100)
+	for i := range page {
+		page[i] = `{"notes":[{"id":90000,"system":true}]}`
+	}
+	page[0] = thread
+	c, _ := scripted("git@gitlab.com:g/p.git", map[string]reply{
+		"glab mr view 7": {stdout: `{"iid":7,"web_url":"https://gitlab.com/g/p/-/merge_requests/7"}`},
+		base + "1":       {stdout: "[" + strings.Join(page, ",") + "]"},
+		base + "2":       {stderr: "HTTP 502", err: errors.New("exit 1")},
+	})
+
+	got, err := c.ViewRequest(context.Background(), "/repo", 7)
+	if err != nil {
+		t.Fatalf("ViewRequest: %v", err)
+	}
+	if len(got.Threads) != 1 || got.Threads[0].Path != "a.go" {
+		t.Fatalf("threads = %+v, want what the first page read", got.Threads)
+	}
+	if got.ThreadsClipped || !strings.Contains(got.ThreadsError, "page 2") || !strings.Contains(got.ThreadsError, "HTTP 502") {
+		t.Fatalf("clipped = %v, error = %q, want the failed page reported", got.ThreadsClipped, got.ThreadsError)
+	}
+}
+
+// The cap counts comments across threads and keeps the newest.
+func TestReviewThreadsAreCapped(t *testing.T) {
+	thread := func(path string, day, n int) ReviewThread {
+		out := ReviewThread{Path: path}
+		for range n {
+			out.Comments = append(out.Comments, ReviewComment{At: time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)})
+		}
+		return out
+	}
+	got, clipped := reviewThreads([]ReviewThread{thread("new", 3, maxEvents-1), thread("old", 1, 2), thread("mid", 2, 2), thread("empty", 4, 0)})
+	if len(got) != 2 || got[0].Path != "mid" || len(got[0].Comments) != 1 || got[1].Path != "new" || !clipped {
+		t.Fatalf("threads = %+v, clipped = %v, want the newest kept and the rest reported", got, clipped)
+	}
+}
+
+// The cap ranks threads by their newest comment, so an old thread with a fresh
+// reply survives over a later thread whose comments are all older.
+func TestReviewThreadsRankByNewestReply(t *testing.T) {
+	at := func(day int) time.Time { return time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC) }
+	thread := func(path string, day, n int, lastDay int) ReviewThread {
+		t := ReviewThread{Path: path}
+		for range n - 1 {
+			t.Comments = append(t.Comments, ReviewComment{At: at(day)})
+		}
+		t.Comments = append(t.Comments, ReviewComment{At: at(lastDay)})
+		return t
+	}
+	// "old" opened first but its newest reply is the most recent of all, so it
+	// survives; "mid" carries the oldest activity, so it is what gets dropped.
+	got, clipped := reviewThreads([]ReviewThread{
+		thread("mid", 3, 3, 3),
+		thread("newer", 4, maxEvents-2, 5),
+		thread("old", 1, 2, 9),
+	})
+	if len(got) != 2 || got[0].Path != "newer" || got[1].Path != "old" || !clipped {
+		t.Fatalf("threads = %+v, clipped = %v, want mid dropped and the rest newest-first", got, clipped)
+	}
+	if len(got[1].Comments) != 2 || !got[1].Comments[1].At.Equal(at(9)) {
+		t.Fatalf("old thread = %+v, want its fresh reply kept", got[1])
 	}
 }

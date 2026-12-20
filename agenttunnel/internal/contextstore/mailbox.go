@@ -21,6 +21,11 @@ type Mailbox struct {
 	mu      sync.RWMutex
 	enabled bool
 	inboxes map[inboxKey][]contracts.MailboxPosted
+	// read is how many messages of each inbox an agent has already read via
+	// the mid-run inbox tool. A read advances the cursor so a polling agent
+	// sees only what is new; the messages themselves stay until Drain, so a
+	// run that never polls still receives them at its next prompt.
+	read map[inboxKey]int
 }
 
 // inboxKey partitions a runtime inbox by thread and agent. Agent ids repeat
@@ -34,7 +39,10 @@ type inboxKey struct {
 
 // NewMailbox returns a disabled mailbox.
 func NewMailbox() *Mailbox {
-	return &Mailbox{inboxes: map[inboxKey][]contracts.MailboxPosted{}}
+	return &Mailbox{
+		inboxes: map[inboxKey][]contracts.MailboxPosted{},
+		read:    map[inboxKey]int{},
+	}
 }
 
 // SetEnabled turns peer messaging on or off.
@@ -70,13 +78,38 @@ func (m *Mailbox) Inbox(thread contracts.ThreadID, agent contracts.AgentID) []co
 	return append([]contracts.MailboxPosted(nil), m.inboxes[inboxKey{thread: thread, agent: agent}]...)
 }
 
-// Drain returns the messages addressed to an agent in a thread and clears that
-// inbox, so a prompt never re-delivers what a previous pass already saw.
+// ReadInbox returns the messages an agent has not yet read via the mid-run
+// inbox tool and advances its read cursor past them, so a polling agent sees
+// only what is new. The messages themselves stay in the inbox until Drain —
+// a read is not a delivery. What was already read mid-run is not redelivered
+// at the next prompt: Drain returns only the unread tail.
+func (m *Mailbox) ReadInbox(thread contracts.ThreadID, agent contracts.AgentID) []contracts.MailboxPosted {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := inboxKey{thread: thread, agent: agent}
+	msgs := m.inboxes[key]
+	seen := m.read[key]
+	if seen > len(msgs) {
+		seen = len(msgs)
+	}
+	m.read[key] = len(msgs)
+	return append([]contracts.MailboxPosted(nil), msgs[seen:]...)
+}
+
+// Drain returns the messages addressed to an agent in a thread that it has
+// not already read via the mid-run inbox tool, and clears that inbox, so a
+// prompt never re-delivers what a previous pass already saw — neither what
+// was drained nor what was read mid-run.
 func (m *Mailbox) Drain(thread contracts.ThreadID, agent contracts.AgentID) []contracts.MailboxPosted {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := inboxKey{thread: thread, agent: agent}
 	msgs := m.inboxes[key]
+	seen := m.read[key]
+	if seen > len(msgs) {
+		seen = len(msgs)
+	}
 	delete(m.inboxes, key)
-	return msgs
+	delete(m.read, key)
+	return append([]contracts.MailboxPosted(nil), msgs[seen:]...)
 }

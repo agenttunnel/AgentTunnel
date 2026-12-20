@@ -11,6 +11,7 @@ export type PipelineThread = {
   pipelineFrom?: string;
   mode?: Mode;
   designRuntime?: unknown;
+  designers?: number;
   planRuntimes?: unknown[];
   interview?: boolean;
   archived?: boolean;

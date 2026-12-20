@@ -1,18 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import type { LeadRuntimeView, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { getPref, setPref } from "../lib/prefs";
-import { MAX_REVIEW_REQUESTS, parseReviewLinks } from "../lib/reviewBatch";
+import { MAX_REVIEW_REQUESTS, parseReviewLinks, reviewRun } from "../lib/reviewBatch";
+import { useStoreField } from "../lib/store";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import {
+  DesignersStepper,
   firstHarness,
   ModeCards,
   PlanPickers,
   RuntimePickers,
+  ScheduleButton,
   ScheduleSection,
   setupSummary,
   StatusReportsSection,
   TeamSettings,
+  ThreadAutopilotModels,
   threadModeHarness,
+  useSchedule,
   type ModeCard,
   type ThreadSetupProps,
 } from "./ThreadSetup";
@@ -24,9 +29,13 @@ export type ThreadWizardProps = ThreadSetupProps & {
   startLabel: string;
   /** Turns the PR interview on or off, and sets its reviewer count; it needs solo mode on to turn on. */
   setInterview: (on: boolean, agents?: number) => Promise<void>;
+  /** Turns Autopilot on or off for this thread alone; off keeps the picked runtime. */
+  setAutopilot: (on: boolean) => Promise<void>;
   /** Fetches one or more pull or merge request links, each into a review's own
    * worktree. Rejects with the reason when a link cannot be opened. */
   openReview: (urls: string[]) => Promise<void>;
+  /** Shows every project's open requests to pick from, as another way to fill this review. */
+  onBrowse: () => void;
   /** Experimental saved workflows. The pick runs the next message as that
    * workflow's task, the same as the composer's pick. Absent while the
    * workflows setting is off. */
@@ -51,6 +60,11 @@ export function loadLastSolo(): LeadRuntimeView | null {
   }
 }
 
+/** Keeps the started mode for the next new thread. */
+export function rememberMode(solo: LeadRuntimeView | undefined): void {
+  setPref(LAST_MODE_KEY, JSON.stringify(solo ?? "team"));
+}
+
 /** A thread is configured once a runtime is picked or a schedule waits: its own
  * choices then win over the remembered mode. */
 function isConfigured(thread: ThreadState | null, summary: ThreadSummary | null): boolean {
@@ -67,8 +81,11 @@ const seeded = new Set<string>();
 /** The pre-run setup for a new thread: one page of three numbered sections, What
  * (the mode), Who (the runtime), and When (optional). Start sits in the footer
  * with the summary of what it will run. Rendered with key={thread id}. */
-export function ThreadWizard({ onStart, startLabel, setInterview, openReview, workflows, ...setup }: ThreadWizardProps) {
+export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, openReview, onBrowse, workflows, ...setup }: ThreadWizardProps) {
   const { settings, thread, summary } = setup;
+  // A thread starts on Autopilot; it follows the environment setting until opted out.
+  const autopilotMode = settings?.autopilot?.mode ?? "off";
+  const autopilotOn = !thread?.autopilotOff;
   const designOn = !!thread?.designRuntime;
   const planOn = !!thread?.planRuntimes?.length;
   const interviewOn = !!thread?.interview;
@@ -76,10 +93,20 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
   const [reviewText, setReviewText] = useState("");
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
-  // The optional section starts closed. A waiting schedule opens it, and
-  // cancelling that schedule leaves it open where the user was.
-  const [whenOpen, setWhenOpen] = useState(!!summary?.waiting);
+  // When sits beside the choices on wide windows, so it starts open; the user can
+  // fold it away and the choice sticks.
+  const [whenOpen, setWhenOpen] = useState(true);
+  // The schedule's picks, prompt and single action, shown in the footer.
+  const sched = useSchedule({
+    summary,
+    candidates: setup.scheduleCandidates,
+    schedule: setup.schedule,
+    unschedule: setup.unschedule,
+  });
   const linkRef = useRef<HTMLTextAreaElement>(null);
+  // Requests picked from the list are being checked out onto this thread.
+  const run = useStoreField(reviewRun, "run");
+  const filling = !!thread && run.filling === thread.id;
   // PR review needs a project's branch; a General thread has none.
   const general = !!(thread?.general || summary?.general);
   const reviewLinks = parseReviewLinks(reviewText);
@@ -120,7 +147,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
   }, [openError]);
 
   const start = async () => {
-    if (reviewTooMany) return;
+    if (reviewTooMany || filling) return;
     // A review opened on a link must have the request's head checked out before
     // the first pass reads it; a link that cannot be opened keeps the wizard here.
     if (reviewPending) {
@@ -135,7 +162,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
         setOpening(false);
       }
     }
-    setPref(LAST_MODE_KEY, thread?.soloRuntime ? JSON.stringify(thread.soloRuntime) : JSON.stringify("team"));
+    rememberMode(thread?.soloRuntime);
     onStart();
   };
 
@@ -145,7 +172,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
       id: "design",
       title: "Design",
       sub: defaultHarness
-        ? "A designer draws the system as diagrams you can edit on a canvas. Nothing is changed."
+        ? "Designers draw the system as diagrams you can edit on a canvas. Nothing is changed."
         : "Needs a provider CLI — none detected yet.",
       disabled: !defaultHarness,
     },
@@ -186,8 +213,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
       setRuntime={setRuntime}
       refreshModels={setup.refreshModels}
       addModel={setup.addModel}
-      modelOptions={setup.modelOptions}
-      harnessOptionsFor={setup.harnessOptionsFor}
+      harnessInfo={setup.harnessInfo}
     />
   );
 
@@ -228,7 +254,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
               <textarea
                 ref={linkRef}
                 value={openedLinks ? openedLinks.join("\n") : reviewText}
-                disabled={opening || !!thread?.reviewUrl}
+                disabled={opening || filling || !!thread?.reviewUrl}
                 rows={Math.min(Math.max(openedLinks?.length ?? reviewLinks.length, 1), 4)}
                 placeholder={`https://github.com/owner/repo/pull/123\nOne link per line, up to ${MAX_REVIEW_REQUESTS}`}
                 spellCheck={false}
@@ -260,6 +286,11 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
                 </span>
               )}
             </label>
+            <div className="wizard-browse">
+              <button type="button" onClick={onBrowse} disabled={opening || (!!thread?.reviewUrl && !filling)}>
+                Browse open requests
+              </button>
+            </div>
             <div className="wizard-reviewers">
               <span className="wizard-reviewers-label">Reviewers</span>
               <div className="view-toggle" role="group" aria-label="Reviewers">
@@ -326,25 +357,75 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
                   persistRole={setup.persistRole}
                   refreshModels={setup.refreshModels}
                   addModel={setup.addModel}
-                  modelOptions={setup.modelOptions}
-                  harnessOptionsFor={setup.harnessOptionsFor}
                   toggleRoleEnabled={setup.toggleRoleEnabled}
                 />
               )}
+            <div className="wizard-autopilot">
+              <span className="wizard-reviewers-label">AutoPilot</span>
+              {autopilotMode === "off" ? (
+                <p className="hint">AutoPilot is off in Settings. Turn it on under Settings → Autopilot to let it pick for this thread.</p>
+              ) : (
+                <>
+                  <div className="view-toggle" role="group" aria-label="AutoPilot">
+                    <button
+                      type="button"
+                      className={autopilotOn ? "primary" : undefined}
+                      aria-pressed={autopilotOn}
+                      disabled={!thread}
+                      onClick={() => !autopilotOn && void setAutopilot(true)}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      className={autopilotOn ? undefined : "primary"}
+                      aria-pressed={!autopilotOn}
+                      disabled={!thread}
+                      onClick={() => autopilotOn && void setAutopilot(false)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                  <p className="hint">
+                    {!autopilotOn
+                      ? "This thread runs on the runtime you pick, every turn."
+                      : autopilotMode === "shadow"
+                        ? "AutoPilot only notes what it would pick for this thread."
+                        : "AutoPilot picks the flow and model for this thread's turns."}
+                  </p>
+                </>
+              )}
+            </div>
           </>
         )}
-        {settings && designOn && runtimePickers("Designer", thread?.designRuntime, setup.setDesign)}
+        {settings && designOn && (
+          <>
+            {runtimePickers("Designer", thread?.designRuntime, (rt) =>
+              setup.setDesign(rt, thread?.designers),
+            )}
+            <DesignersStepper
+              count={thread?.designers ?? 1}
+              disabled={!thread}
+              onCount={(n) => thread?.designRuntime && void setup.setDesign(thread.designRuntime, n)}
+            />
+          </>
+        )}
         {settings && planOn && (
           <PlanPickers
             thread={thread}
             setPlan={setup.setPlan}
             refreshModels={setup.refreshModels}
             addModel={setup.addModel}
-            modelOptions={setup.modelOptions}
-            harnessOptionsFor={setup.harnessOptionsFor}
+            harnessInfo={setup.harnessInfo}
           />
         )}
         {settings && interviewOn && runtimePickers("Solo", thread?.soloRuntime, setup.setSolo)}
+        <ThreadAutopilotModels
+          settings={settings}
+          thread={thread}
+          setThreadAutopilotModels={setup.setThreadAutopilotModels}
+          harnessInfo={setup.harnessInfo}
+        />
       </section>
 
       <details
@@ -360,13 +441,7 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
           <>
             <StatusReportsSection thread={thread} setStatusPeriod={setup.setStatusPeriod} />
             {summary && !summary.parentThreadId ? (
-              <ScheduleSection
-                summary={summary}
-                candidates={setup.scheduleCandidates}
-                threadTitle={setup.threadTitle}
-                schedule={setup.schedule}
-                unschedule={setup.unschedule}
-              />
+              <ScheduleSection summary={summary} threadTitle={setup.threadTitle} draft={sched} />
             ) : (
               <p className="hint">Subthreads run when their parent dispatches them — they can't be scheduled.</p>
             )}
@@ -374,15 +449,23 @@ export function ThreadWizard({ onStart, startLabel, setInterview, openReview, wo
         )}
       </details>
 
+      {/* One footer button: it starts the thread, or it is the schedule's action
+       * while threads are picked or a schedule waits. */}
       <div className="wizard-foot">
         <span className="wizard-summary">
-          {workflows?.pick
-            ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
-            : setupSummary(thread)}
+          {sched.action?.primary
+            ? `Starts after ${sched.chosen.length} running ${sched.chosen.length === 1 ? "thread" : "threads"}`
+            : workflows?.pick
+              ? `Workflow · ${workflows.options.find((o) => o.value === workflows.pick)?.label ?? ""}`
+              : setupSummary(thread)}
         </span>
-        <button type="button" className="primary wizard-start" disabled={opening} onClick={() => void start()}>
-          {opening ? "Fetching the request..." : startLabel}
-        </button>
+        {sched.action && !filling ? (
+          <ScheduleButton action={sched.action} className="wizard-start" />
+        ) : (
+          <button type="button" className="primary wizard-start" disabled={opening || filling} onClick={() => void start()}>
+            {opening || filling ? "Fetching the request..." : startLabel}
+          </button>
+        )}
       </div>
     </div>
   );

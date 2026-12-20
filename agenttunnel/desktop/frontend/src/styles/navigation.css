@@ -514,6 +514,28 @@
   flex: none;
   padding: 7px 16px;
 }
+/* Wide windows: the choices fill the left column and When (the schedule) sits
+ * beside them, so its picker and prompt get the height the page has to spare. */
+@media (min-width: 1100px) {
+  .setup-view {
+    max-width: min(1240px, 100%);
+  }
+  .wizard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 48px;
+    align-items: start;
+  }
+  .wizard-head,
+  .wizard-foot {
+    grid-column: 1 / -1;
+  }
+  .wizard-when {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    margin-top: 22px;
+  }
+}
 @media (max-width: 560px) {
   .setup-mode-cards {
     grid-auto-flow: row;
@@ -521,7 +543,7 @@
   }
 }
 
-/* --- empty chat: starters and the first keys ----------------------------- */
+/* --- empty chat: the first keys ----------------------------------------- */
 /* How the thread is set up, with the way back to the setup on the same line. */
 .empty-setup {
   display: flex;
@@ -538,25 +560,6 @@
   color: var(--muted);
   background: transparent;
   border-color: var(--border-soft);
-}
-.empty-chat .starters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 8px;
-  width: min(560px, 100%);
-  margin-top: 10px;
-}
-.starter {
-  text-align: left;
-  padding: 10px 12px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--muted);
-  background: var(--panel);
-  border-color: var(--border-soft);
-}
-.starter:hover:not(:disabled) {
-  color: var(--text);
 }
 .empty-keys {
   display: flex;
@@ -658,9 +661,14 @@
   resize: vertical;
   font-family: inherit;
 }
-/* The reviewer count and the workflow pick: one labelled row each, with its hint beneath. */
+/* The pull-request picker's entry point, under its link box. */
+.wizard-browse {
+  margin-top: var(--sp-2);
+}
+/* The reviewer count, the workflow pick and AutoPilot: one labelled row each, with its hint beneath. */
 .wizard-reviewers,
-.wizard-workflow {
+.wizard-workflow,
+.wizard-autopilot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -670,7 +678,8 @@
   color: var(--muted);
 }
 .wizard-reviewers .hint,
-.wizard-workflow .hint {
+.wizard-workflow .hint,
+.wizard-autopilot .hint {
   flex-basis: 100%;
   margin: 0;
 }

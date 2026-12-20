@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type {
+  AutopilotModelView,
   HarnessInfo,
   LeadRuntimeView,
   RoleConfigView,
@@ -7,11 +8,12 @@ import type {
   ThreadState,
   ThreadSummary,
 } from "../lib/appTypes";
-import { LEADS_HINT, planHint } from "../lib/launch";
+import { LEADS_HINT, MAX_DESIGNERS, designHint, planHint } from "../lib/launch";
 import { switchProps } from "../lib/switchProps";
 import { ApprovedModelsPicker } from "./ApprovedModelsPicker";
+import { ModelPicker } from "./ModelPicker";
+import { AutopilotModelsPicker } from "./AutopilotModelsPicker";
 import { Dropdown, type DropdownOption } from "./Dropdown";
-import { ThinkingPicker } from "./ThinkingPicker";
 
 export type ThreadSetupProps = {
   settings: SettingsView | null;
@@ -23,17 +25,19 @@ export type ThreadSetupProps = {
   setSolo: (rt: LeadRuntimeView | null) => Promise<void>;
   /** Turns plan mode on with this panel of planners, or off with null. */
   setPlan: (rts: LeadRuntimeView[] | null) => Promise<void>;
-  /** Turns design mode on with this runtime, or off with null. */
-  setDesign: (rt: LeadRuntimeView | null) => Promise<void>;
+  /** Turns design mode on with this runtime and designer count, or off with null. */
+  setDesign: (rt: LeadRuntimeView | null, designers?: number) => Promise<void>;
   /** Replaces this thread's auto-mode allowlist; empty inherits the environment's. */
   setAutoApprovedModels: (models: Record<string, string[]>) => Promise<void>;
+  /** Replaces the models Autopilot may pick on this thread; the environment's
+   * setup in Settings stays as it is. Empty inherits Settings' list. */
+  setThreadAutopilotModels: (models: AutopilotModelView[]) => Promise<void>;
   /** Discovered models per harness, for the per-thread auto-mode picker. */
   harnessInfo: HarnessInfo;
   updateRole: (id: string, patch: Partial<RoleConfigView>) => void;
   persistRole: (row: RoleConfigView) => Promise<void>;
   refreshModels: (harness: string) => Promise<void>;
   addModel: (harness: string, model: string) => Promise<void>;
-  modelOptions: (harness: string, current: string) => DropdownOption[];
   harnessOptionsFor: (current: string) => DropdownOption[];
   toggleRoleEnabled: (row: RoleConfigView, enabled: boolean) => Promise<void>;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
@@ -90,8 +94,12 @@ export function setupSummary(thread: ThreadState | null): string {
       const n = thread.planRuntimes?.length ?? 0;
       return `Plan · ${n} ${n === 1 ? "planner" : "planners"}`;
     }
-    case "design":
-      return `Design · ${runtimeLabel(thread.designRuntime)}`;
+    case "design": {
+      const n = thread.designers && thread.designers > 1 ? thread.designers : 1;
+      return n > 1
+        ? `Design · ${n} designers`
+        : `Design · ${runtimeLabel(thread.designRuntime)}`;
+    }
     default:
       return thread.autoMode ? "Multi-model · auto" : "Multi-model";
   }
@@ -169,79 +177,108 @@ function AutoModelsPicker({
   );
 }
 
-/** The pickers every runtime row needs: harness, model and thinking, plus the
- * callbacks that discover and add models. */
-export type RuntimePickerProps = Pick<
-  ThreadSetupProps,
-  "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
-> & {
+/** The models Autopilot may pick for this thread. It starts from Settings'
+ * list; changes stay on this thread and never touch the environment's
+ * defaults. Autopilot's own note in the thread still carries its picks. */
+export function ThreadAutopilotModels({
+  settings,
+  thread,
+  setThreadAutopilotModels,
+  harnessInfo,
+}: Pick<ThreadSetupProps, "settings" | "thread" | "setThreadAutopilotModels" | "harnessInfo">) {
+  const autopilot = settings?.autopilot;
+  if (!autopilot || autopilot.mode === "off" || !thread) return null;
+  return (
+    <div className="field" style={{ marginTop: 12 }}>
+      <span>Autopilot models for this thread</span>
+      <AutopilotModelsPicker
+        value={thread.autopilotModels ?? autopilot.models}
+        onChange={(next) => setThreadAutopilotModels(next).catch(() => undefined)}
+        models={harnessInfo.models}
+        harnessOrder={harnessInfo.all}
+      />
+      <p className="hint">
+        {thread.autopilotModels
+          ? "This thread picks from its own list; the environment's setup is untouched."
+          : "Same models as Settings' Autopilot. Changing them here applies to this thread only."}
+      </p>
+      {thread.autopilotModels && (
+        <button
+          type="button"
+          className="sm"
+          onClick={() => setThreadAutopilotModels([]).catch(() => undefined)}
+        >
+          Use Settings' models
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The pickers every runtime row needs: the harnesses and models the picker
+ * offers, and the callbacks that discover and add models. */
+export type RuntimePickerProps = Pick<ThreadSetupProps, "refreshModels" | "addModel" | "harnessInfo"> & {
   disabled?: boolean;
 };
 
-/** One runtime's harness, model and thinking pickers. Every mode's row is this
- * triple, so solo, plan and design all share it. */
+/** One runtime's harness, model and reasoning level, picked in the composer's
+ * picker. Every row that pins a runtime is this, so they all share one picker. */
+export function RuntimeModelPicker({
+  runtime,
+  onPick,
+  disabled,
+  harnessInfo,
+  refreshModels,
+  addModel,
+  teamLabel,
+  inherit,
+}: RuntimePickerProps & {
+  runtime?: LeadRuntimeView;
+  onPick: (rt: Required<LeadRuntimeView>) => void;
+  /** Shown while no harness is pinned, such as a lead that follows the orchestrator. */
+  teamLabel?: string;
+  /** Offers a way back to following another row, such as a lead's orchestrator. */
+  inherit?: { label: string; onPick: () => void };
+}) {
+  return (
+    <ModelPicker
+      inline
+      harness={runtime?.harness ?? ""}
+      model={runtime?.model ?? ""}
+      variant={runtime?.variant ?? ""}
+      teamLabel={teamLabel ?? "Pick a harness"}
+      harnesses={harnessInfo.enabled ?? harnessInfo.all}
+      models={harnessInfo.models}
+      forks={false}
+      disabled={disabled}
+      inherit={inherit}
+      onPick={(harness, model, variant) => onPick({ harness, model, variant })}
+      onRefresh={(harness) => refreshModels(harness).catch(() => undefined)}
+      onAdd={(harness, model) => addModel(harness, model)}
+    />
+  );
+}
+
+/** One runtime row: its name, then the runtime's picker. Solo, plan, design and
+ * launch rows are all this. */
 export function RuntimeRow({
   label,
   runtime,
   setRuntime,
-  disabled,
-  refreshModels,
-  addModel,
-  modelOptions,
-  harnessOptionsFor,
-  harnessLabel,
-  inheritedHarness,
   onRemove,
+  ...pickers
 }: RuntimePickerProps & {
   /** The row's name, such as "Solo" or "Designer". */
   label: string;
   runtime?: LeadRuntimeView;
   setRuntime: (rt: LeadRuntimeView) => void;
-  /** Replaces the default harness options, such as the lead's inherit row. */
-  harnessLabel?: (current: string) => DropdownOption[];
-  /** The harness an empty row inherits, used to discover its models; the
-   * lead rows inherit the Orchestrator role. */
-  inheritedHarness?: string;
-  /** Adds a remove button after the pickers; a plan row uses it. */
+  /** Adds a remove button after the picker; a plan row uses it. */
   onRemove?: () => void;
 }) {
-  const harness = runtime?.harness ?? "";
-  const effective = harness || inheritedHarness || "";
-  const model = runtime?.model ?? "";
-  const variant = runtime?.variant ?? "";
-  const patch = (next: Partial<LeadRuntimeView>) =>
-    setRuntime({ harness, model, variant, ...next });
   return (
     <div className={`role-edit${onRemove ? " has-remove" : ""}`}>
       <span className="rn">{label}</span>
-      <Dropdown
-        value={harness}
-        options={harnessLabel ? harnessLabel(harness) : harnessOptionsFor(harness)}
-        disabled={disabled}
-        // A model and a thinking level both belong to one harness.
-        onChange={(v) => setRuntime({ harness: v, model: "", variant: "" })}
-      />
-      <Dropdown
-        value={model}
-        options={modelOptions(effective, model)}
-        searchable
-        placeholder="model (default)"
-        disabled={disabled}
-        onRefresh={() => refreshModels(effective).catch(() => undefined)}
-        addLabel="Add model"
-        onAdd={(m) => {
-          addModel(effective, m)
-            .then(() => patch({ model: m }))
-            .catch(() => undefined);
-        }}
-        onChange={(v) => patch({ model: v })}
-      />
-      <ThinkingPicker
-        harness={effective}
-        value={variant}
-        disabled={disabled}
-        onChange={(v) => patch({ variant: v })}
-      />
+      <RuntimeModelPicker {...pickers} runtime={runtime} onPick={setRuntime} />
       {onRemove && (
         <button type="button" className="row-remove" aria-label={`Remove ${label}`} title="Remove" onClick={onRemove}>
           −
@@ -291,72 +328,38 @@ export function threadModeHarness(thread: ThreadState | null): string {
 
 /** The plan panel: one row per planner. A single planner is a solo plan; more
  * draft independently and the first one merges their drafts. */
-export type PlanPickersProps = Pick<
-  ThreadSetupProps,
-  "thread" | "setPlan" | "refreshModels" | "addModel" | "modelOptions" | "harnessOptionsFor"
->;
+export type PlanPickersProps = Pick<ThreadSetupProps, "thread" | "setPlan" | "refreshModels" | "addModel" | "harnessInfo">;
 
-export function PlanPickers({
-  thread,
-  setPlan,
-  refreshModels,
-  addModel,
-  modelOptions,
-  harnessOptionsFor,
-}: PlanPickersProps) {
+export function PlanPickers({ thread, setPlan, refreshModels, addModel, harnessInfo }: PlanPickersProps) {
   const panel = thread?.planRuntimes ?? [];
   const patch = (i: number, next: LeadRuntimeView) =>
     setPlan(panel.map((rt, j) => (j === i ? next : rt)));
   return (
     <div className="plan-panel">
-      {panel.map((rt, i) => {
-        const harness = rt.harness ?? "";
-        const model = rt.model ?? "";
-        const variant = rt.variant ?? "";
-        return (
-          <div className={`role-edit${panel.length > 1 ? " has-switch" : ""}`} key={i}>
-            <span className="rn">{panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}</span>
-            <Dropdown
-              value={harness}
-              options={harnessOptionsFor(harness)}
-              disabled={!thread}
-              onChange={(v) => patch(i, { harness: v })}
-            />
-            <Dropdown
-              value={model}
-              options={modelOptions(harness, model)}
-              searchable
-              placeholder="model (default)"
-              disabled={!thread}
-              onRefresh={() => refreshModels(harness).catch(() => undefined)}
-              addLabel="Add model"
-              onAdd={(m) => {
-                addModel(harness, m)
-                  .then(() => patch(i, { harness, model: m, variant }))
-                  .catch(() => undefined);
-              }}
-              onChange={(v) => patch(i, { harness, model: v, variant })}
-            />
-            <ThinkingPicker
-              harness={harness}
-              value={variant}
-              disabled={!thread}
-              onChange={(v) => patch(i, { harness, model, variant: v })}
-            />
-            {panel.length > 1 && (
-              <button
-                type="button"
-                className="lead-add"
-                aria-label={`Remove planner ${i + 1}`}
-                title="Remove planner"
-                onClick={() => setPlan(panel.filter((_, j) => j !== i))}
-              >
-                −
-              </button>
-            )}
-          </div>
-        );
-      })}
+      {panel.map((rt, i) => (
+        <div className={`role-edit${panel.length > 1 ? " has-switch" : ""}`} key={i}>
+          <span className="rn">{panel.length > 1 && i === 0 ? "Planner 1 · merges" : `Planner ${i + 1}`}</span>
+          <RuntimeModelPicker
+            runtime={rt}
+            disabled={!thread}
+            harnessInfo={harnessInfo}
+            refreshModels={refreshModels}
+            addModel={addModel}
+            onPick={(next) => patch(i, next)}
+          />
+          {panel.length > 1 && (
+            <button
+              type="button"
+              className="lead-add"
+              aria-label={`Remove planner ${i + 1}`}
+              title="Remove planner"
+              onClick={() => setPlan(panel.filter((_, j) => j !== i))}
+            >
+              −
+            </button>
+          )}
+        </div>
+      ))}
       <button
         type="button"
         className="lead-add"
@@ -372,6 +375,43 @@ export function PlanPickers({
   );
 }
 
+/** How many designers AutoPilot elects, as a segmented 1..MAX_DESIGNERS choice.
+ * Shared by the setup design block, the wizard and the launcher so the count
+ * reads the same everywhere. */
+export function DesignersStepper({
+  count,
+  onCount,
+  disabled,
+}: {
+  count: number;
+  onCount: (n: number) => void;
+  disabled?: boolean;
+}) {
+  const n = Math.min(Math.max(count || 1, 1), MAX_DESIGNERS);
+  return (
+    <>
+      <div className="role-edit">
+        <span className="rn">Designers</span>
+        <div className="view-toggle" role="group" aria-label="Designers">
+          {Array.from({ length: MAX_DESIGNERS }, (_, i) => i + 1).map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={n === v ? "primary" : undefined}
+              aria-pressed={n === v}
+              disabled={disabled}
+              onClick={() => n !== v && onCount(v)}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="hint">{designHint(n)}</p>
+    </>
+  );
+}
+
 /** The one-line explanation of what auto mode changes about the roles below. */
 function ModeHint({ thread }: Pick<ThreadSetupProps, "thread">) {
   return (
@@ -383,7 +423,7 @@ function ModeHint({ thread }: Pick<ThreadSetupProps, "thread">) {
   );
 }
 
-/** The global role table: one row per role with harness, model and on/off. */
+/** The global role table: one row per role with its model picker and on/off. */
 function RoleTable({
   settings,
   thread,
@@ -391,8 +431,7 @@ function RoleTable({
   persistRole,
   refreshModels,
   addModel,
-  modelOptions,
-  harnessOptionsFor,
+  harnessInfo,
   toggleRoleEnabled,
 }: Pick<
   ThreadSetupProps,
@@ -401,17 +440,14 @@ function RoleTable({
   | "persistRole"
   | "refreshModels"
   | "addModel"
-  | "modelOptions"
-  | "harnessOptionsFor"
+  | "harnessInfo"
   | "toggleRoleEnabled"
 > & { settings: SettingsView }) {
   return (
     <>
       <div className="role-edit setup-role-head has-switch" aria-hidden="true">
         <span>Role</span>
-        <span>Harness</span>
         <span>Model</span>
-        <span>Thinking</span>
         <span>On</span>
       </div>
       {settings.roles.map((r) => {
@@ -426,50 +462,17 @@ function RoleTable({
               {r.name}
               {r.experimental && <span className="badge experimental">Experimental</span>}
             </span>
-            <Dropdown
-              value={r.harness}
-              options={harnessOptionsFor(r.harness)}
+            <RuntimeModelPicker
+              runtime={{ harness: r.harness, model: r.model, variant: r.variant }}
               disabled={parked}
-              onChange={(v) => {
-                // A thinking level belongs to one harness; a new harness starts at its default.
-                const row = { ...r, harness: v, variant: "" };
-                updateRole(r.id, { harness: v, variant: "" });
-                persistRole(row).catch(() => undefined);
-                refreshModels(v).catch(() => undefined);
-              }}
-            />
-            <Dropdown
-              value={r.model}
-              options={modelOptions(r.harness, r.model)}
-              searchable
-              align="end"
-              placeholder="model (default)"
-              disabled={parked}
-              onRefresh={() => refreshModels(r.harness).catch(() => undefined)}
-              addLabel="Add model"
-              onAdd={(m) => {
-                addModel(r.harness, m)
-                  .then(() => {
-                    const row = { ...r, model: m };
-                    updateRole(r.id, { model: m });
-                    persistRole(row).catch(() => undefined);
-                  })
-                  .catch(() => undefined);
-              }}
-              onChange={(v) => {
-                const row = { ...r, model: v };
-                updateRole(r.id, { model: v });
-                persistRole(row).catch(() => undefined);
-              }}
-            />
-            <ThinkingPicker
-              harness={r.harness}
-              value={r.variant}
-              disabled={parked}
-              onChange={(v) => {
-                const row = { ...r, variant: v };
-                updateRole(r.id, { variant: v });
-                persistRole(row).catch(() => undefined);
+              harnessInfo={harnessInfo}
+              refreshModels={refreshModels}
+              addModel={addModel}
+              onPick={(rt) => {
+                updateRole(r.id, rt);
+                persistRole({ ...r, ...rt }).catch(() => undefined);
+                // Another harness has its own model list.
+                if (rt.harness !== r.harness) refreshModels(rt.harness).catch(() => undefined);
               }}
             />
             <div
@@ -497,69 +500,34 @@ function LeadsBlock({
   setLeadRuntime,
   refreshModels,
   addModel,
-  modelOptions,
-  harnessOptionsFor,
+  harnessInfo,
 }: Pick<
   ThreadSetupProps,
-  | "thread"
-  | "addLead"
-  | "addingLead"
-  | "setLeadRuntime"
-  | "refreshModels"
-  | "addModel"
-  | "modelOptions"
-  | "harnessOptionsFor"
+  "thread" | "addLead" | "addingLead" | "setLeadRuntime" | "refreshModels" | "addModel" | "harnessInfo"
 > & { settings: SettingsView }) {
   const count = leadCount(thread);
+  const orch = settings.roles.find((r) => r.id === "orchestrator");
   return (
     <div className="lead-block">
       <div className="lead-head">
         <span className="rn">Leads</span>
       </div>
       <p className="hint">{LEADS_HINT} Changes apply to the next turn.</p>
-      {Array.from({ length: count }, (_, i) => {
-        const ov: LeadRuntimeView = thread?.leadRuntimes?.[i] ?? {};
-        const harness = ov.harness ?? "";
-        const model = ov.model ?? "";
-        const variant = ov.variant ?? "";
-        const orch = settings.roles.find((r) => r.id === "orchestrator");
-        const effective = harness || orch?.harness || "";
-        return (
-          <div className="role-edit" key={i}>
-            <span className="rn">Lead {i + 1}</span>
-            <Dropdown
-              value={harness}
-              options={[
-                { value: "", label: `Orchestrator (${orch?.harness ?? "default"})` },
-                ...harnessOptionsFor(harness),
-              ]}
-              disabled={!thread}
-              onChange={(v) => setLeadRuntime(i, { harness: v })}
-            />
-            <Dropdown
-              value={model}
-              options={modelOptions(effective, model)}
-              searchable
-              placeholder="model (default)"
-              disabled={!thread}
-              onRefresh={() => refreshModels(effective).catch(() => undefined)}
-              addLabel="Add model"
-              onAdd={(m) => {
-                addModel(effective, m)
-                  .then(() => setLeadRuntime(i, { harness, model: m, variant }))
-                  .catch(() => undefined);
-              }}
-              onChange={(v) => setLeadRuntime(i, { harness, model: v, variant })}
-            />
-            <ThinkingPicker
-              harness={effective}
-              value={variant}
-              disabled={!thread}
-              onChange={(v) => setLeadRuntime(i, { harness, model, variant: v })}
-            />
-          </div>
-        );
-      })}
+      {Array.from({ length: count }, (_, i) => (
+        <div className="role-edit" key={i}>
+          <span className="rn">Lead {i + 1}</span>
+          <RuntimeModelPicker
+            runtime={thread?.leadRuntimes?.[i]}
+            disabled={!thread}
+            harnessInfo={harnessInfo}
+            refreshModels={refreshModels}
+            addModel={addModel}
+            teamLabel={`Orchestrator (${orch?.harness ?? "default"})`}
+            inherit={{ label: "Follow the orchestrator", onPick: () => void setLeadRuntime(i, { harness: "" }) }}
+            onPick={(rt) => void setLeadRuntime(i, rt)}
+          />
+        </div>
+      ))}
       <button
         type="button"
         className="lead-add"
@@ -611,12 +579,12 @@ export function ThreadSetup({
   setPlan,
   setDesign,
   setAutoApprovedModels,
+  setThreadAutopilotModels,
   harnessInfo,
   updateRole,
   persistRole,
   refreshModels,
   addModel,
-  modelOptions,
   harnessOptionsFor,
   toggleRoleEnabled,
   setStatusPeriod,
@@ -644,6 +612,7 @@ export function ThreadSetup({
       void setDesign({ harness });
     }
   };
+  const sched = useSchedule({ summary, candidates: scheduleCandidates, schedule, unschedule });
   const cards: ModeCard[] = [
     { id: "team", title: "Multi-model", sub: "An orchestrator dispatches a team", disabled: !thread },
     { id: "solo", title: "Solo", sub: "One agent runs the whole turn", disabled: !thread || !harness },
@@ -664,8 +633,7 @@ export function ThreadSetup({
           setRuntime={setSolo}
           refreshModels={refreshModels}
           addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
+          harnessInfo={harnessInfo}
         />
       )}
       {settings && mode === "plan" && (
@@ -674,21 +642,28 @@ export function ThreadSetup({
           setPlan={setPlan}
           refreshModels={refreshModels}
           addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
+          harnessInfo={harnessInfo}
         />
       )}
       {settings && mode === "design" && (
-        <RuntimePickers
-          label="Designer"
-          disabled={!thread}
-          runtime={thread?.designRuntime}
-          setRuntime={setDesign}
-          refreshModels={refreshModels}
-          addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
-        />
+        <>
+          <RuntimePickers
+            label="Designer"
+            disabled={!thread}
+            runtime={thread?.designRuntime}
+            setRuntime={(rt) => setDesign(rt, thread?.designers)}
+            refreshModels={refreshModels}
+            addModel={addModel}
+            harnessInfo={harnessInfo}
+          />
+          <DesignersStepper
+            count={thread?.designers ?? 1}
+            disabled={!thread}
+            onCount={(n) =>
+              thread?.designRuntime && void setDesign(thread.designRuntime, n)
+            }
+          />
+        </>
       )}
       {settings && mode === "team" && (
         <TeamSettings
@@ -704,23 +679,23 @@ export function ThreadSetup({
           persistRole={persistRole}
           refreshModels={refreshModels}
           addModel={addModel}
-          modelOptions={modelOptions}
-          harnessOptionsFor={harnessOptionsFor}
           toggleRoleEnabled={toggleRoleEnabled}
         />
       )}
+      <ThreadAutopilotModels
+        settings={settings}
+        thread={thread}
+        setThreadAutopilotModels={setThreadAutopilotModels}
+        harnessInfo={harnessInfo}
+      />
       {settings && (
         <>
           <StatusReportsSection thread={thread} setStatusPeriod={setStatusPeriod} />
-          {/* Subthreads cannot be scheduled: their parent owns when they run. */}
           {summary && !summary.parentThreadId && (
-            <ScheduleSection
-              summary={summary}
-              candidates={scheduleCandidates}
-              threadTitle={threadTitle}
-              schedule={schedule}
-              unschedule={unschedule}
-            />
+            <>
+              <ScheduleSection summary={summary} threadTitle={threadTitle} draft={sched} />
+              {sched.action && <ScheduleButton action={sched.action} />}
+            </>
           )}
         </>
       )}
@@ -743,8 +718,6 @@ export type TeamSettingsProps = Pick<
   | "persistRole"
   | "refreshModels"
   | "addModel"
-  | "modelOptions"
-  | "harnessOptionsFor"
   | "toggleRoleEnabled"
 > & {
   settings: SettingsView;
@@ -763,8 +736,6 @@ export function TeamSettings({
   persistRole,
   refreshModels,
   addModel,
-  modelOptions,
-  harnessOptionsFor,
   toggleRoleEnabled,
 }: TeamSettingsProps) {
   return (
@@ -783,8 +754,7 @@ export function TeamSettings({
         persistRole={persistRole}
         refreshModels={refreshModels}
         addModel={addModel}
-        modelOptions={modelOptions}
-        harnessOptionsFor={harnessOptionsFor}
+        harnessInfo={harnessInfo}
         toggleRoleEnabled={toggleRoleEnabled}
       />
       <LeadsBlock
@@ -795,8 +765,7 @@ export function TeamSettings({
         setLeadRuntime={setLeadRuntime}
         refreshModels={refreshModels}
         addModel={addModel}
-        modelOptions={modelOptions}
-        harnessOptionsFor={harnessOptionsFor}
+        harnessInfo={harnessInfo}
       />
       <PeerMessaging thread={thread} toggle={toggle} />
     </>
@@ -838,8 +807,8 @@ export function StatusReportsSection({ thread, setStatusPeriod }: StatusReportsS
 }
 
 /** Rows in the flow diagram: one per waited-on thread, so the wires line up with the pills. */
-const FLOW_ROW = 24;
-const FLOW_WIRE = 48;
+const FLOW_ROW = 36;
+const FLOW_WIRE = 64;
 
 /** A thread the schedule waits on, drawn as a pill feeding the scheduled thread. */
 type FlowSource = { id: string; label: string };
@@ -880,19 +849,19 @@ function ScheduleFlow({ sources, target }: { sources: FlowSource[]; target: stri
   );
 }
 
-/** The thread's schedule: pick the running threads and subthreads it waits on,
- * see them wire into this thread, and set the prompt to run when they finish —
- * or cancel the schedule while it waits. */
-export function ScheduleSection({
+/** The schedule's one action, which the footer shows in place of Start: Schedule
+ * while running threads are picked, Cancel schedule while one waits. */
+export type ScheduleAction = { label: string; disabled: boolean; primary: boolean; run: () => void };
+
+/** The schedule's draft: the threads picked, the prompt, and the single action. */
+export function useSchedule({
   summary,
   candidates,
-  threadTitle,
   schedule,
   unschedule,
 }: {
-  summary: ThreadSummary;
+  summary: ThreadSummary | null;
   candidates: ThreadSummary[];
-  threadTitle: (id: string) => string;
   schedule: (dependsOn: string[], prompt: string) => Promise<void>;
   unschedule: () => Promise<void>;
 }) {
@@ -901,16 +870,82 @@ export function ScheduleSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Subthreads cannot be scheduled: their parent owns when they run.
+  const canSchedule = !!summary && !summary.parentThreadId;
+  const waiting = canSchedule ? summary?.waiting : undefined;
+  // Only candidates that are still running count: one that stopped while it was
+  // selected drops out of both the wires and the submitted dependencies.
+  const chosen = candidates.filter((c) => selected.has(c.id));
+
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const cancel = () => {
     setBusy(true);
     setError(null);
-    unschedule()
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+    unschedule().catch(fail).finally(() => setBusy(false));
+  };
+  const submit = () => {
+    setBusy(true);
+    setError(null);
+    schedule(
+      chosen.map((c) => c.id),
+      prompt,
+    )
+      .then(() => {
+        setSelected(new Set());
+        setPrompt("");
+      })
+      .catch(fail)
       .finally(() => setBusy(false));
   };
 
-  if (summary.waiting) {
-    const waiting = summary.waiting;
+  let action: ScheduleAction | null = null;
+  if (waiting) {
+    action = { label: busy ? "Cancelling…" : "Cancel schedule", disabled: busy, primary: false, run: cancel };
+  } else if (canSchedule && chosen.length > 0) {
+    action = {
+      label: busy ? "Scheduling…" : "Schedule",
+      disabled: busy || prompt.trim() === "",
+      primary: true,
+      run: submit,
+    };
+  }
+
+  return { waiting, candidates, chosen, selected, toggle, prompt, setPrompt, error, action };
+}
+export type ScheduleDraft = ReturnType<typeof useSchedule>;
+
+/** The schedule's action as a button, for whichever footer holds it. */
+export function ScheduleButton({ action, className }: { action: ScheduleAction; className?: string }) {
+  const cls = [action.primary ? "primary" : "", className ?? ""].join(" ").trim();
+  return (
+    <button type="button" className={cls || undefined} disabled={action.disabled} onClick={action.run}>
+      {action.label}
+    </button>
+  );
+}
+
+/** The thread's schedule: pick the running threads and subthreads it waits on and
+ * see them wire into this thread, with the prompt to run when they finish. The
+ * action button lives in the caller's footer. */
+export function ScheduleSection({
+  summary,
+  threadTitle,
+  draft,
+}: {
+  summary: ThreadSummary;
+  threadTitle: (id: string) => string;
+  draft: ScheduleDraft;
+}) {
+  const { waiting, candidates, chosen, selected, toggle, prompt, setPrompt, error } = draft;
+
+  if (waiting) {
     return (
       <div className="lead-block">
         <div className="lead-head">
@@ -924,39 +959,10 @@ export function ScheduleSection({
         <div className="setup-waiting-prompt" title={waiting.prompt}>
           {waiting.prompt}
         </div>
-        <button type="button" disabled={busy} onClick={cancel}>
-          {busy ? "Cancelling…" : "Cancel schedule"}
-        </button>
         {error && <p className="hint err-text">{error}</p>}
       </div>
     );
   }
-
-  // Only candidates that are still running count: one that stopped while it was
-  // selected drops out of both the wires and the submitted dependencies.
-  const chosen = candidates.filter((c) => selected.has(c.id));
-
-  const toggle = (id: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const submit = () => {
-    setBusy(true);
-    setError(null);
-    schedule(
-      chosen.map((c) => c.id),
-      prompt,
-    )
-      .then(() => {
-        setSelected(new Set());
-        setPrompt("");
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false));
-  };
 
   return (
     <div className="lead-block">
@@ -998,22 +1004,12 @@ export function ScheduleSection({
       />
       <textarea
         className="schedule-prompt-input"
-        rows={3}
+        rows={5}
         placeholder="Prompt to run when the threads finish…"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
       />
-      <div className="schedule-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || chosen.length === 0 || prompt.trim() === ""}
-          onClick={submit}
-        >
-          {busy ? "Scheduling…" : "Schedule"}
-        </button>
-        {error && <span className="err-text">{error}</span>}
-      </div>
+      {error && <p className="hint err-text">{error}</p>}
     </div>
   );
 }

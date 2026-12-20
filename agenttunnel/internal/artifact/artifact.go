@@ -44,16 +44,22 @@ type Changes struct {
 // Artifact is one stage output. The store assigns Ledger, Seq, Revision,
 // CreatedAt, PrevHash, Hash and ID on Append; callers set the rest.
 type Artifact struct {
-	ID            string                  `json:"id"`
-	Ledger        string                  `json:"ledger"`
-	Seq           int                     `json:"seq"`
-	Kind          Kind                    `json:"kind"`
-	Node          string                  `json:"node,omitempty"`
-	Title         string                  `json:"title,omitempty"`
-	Revision      int                     `json:"revision"`
-	ThreadID      string                  `json:"threadId"`
-	Turn          int                     `json:"turn"`
-	Author        string                  `json:"author"`
+	ID       string `json:"id"`
+	Ledger   string `json:"ledger"`
+	Seq      int    `json:"seq"`
+	Kind     Kind   `json:"kind"`
+	Node     string `json:"node,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Revision int    `json:"revision"`
+	// ProjectID is the project the artifact is linked to: the project of the
+	// thread that produced it. Empty for a General thread or a thread with none.
+	ProjectID string `json:"projectId,omitempty"`
+	ThreadID  string `json:"threadId"`
+	Turn      int    `json:"turn"`
+	Author    string `json:"author"`
+	// AgentID and Role name the agent that produced the reply, when a reply did.
+	AgentID       string                  `json:"agentId,omitempty"`
+	Role          string                  `json:"role,omitempty"`
 	Runtimes      []contracts.LeadRuntime `json:"runtimes,omitempty"`
 	Body          string                  `json:"body"`
 	BodyTruncated bool                    `json:"bodyTruncated,omitempty"`
@@ -90,10 +96,13 @@ type Ledger struct {
 }
 
 // Report is the result of Verify. Head is the hash of the last record that
-// checked out; Records counts the records that did.
+// checked out; Records counts the records that did. Warning is set when a line
+// does not parse but the chain continues past it cleanly, as after a crash that
+// tore a write; the chain still verifies.
 type Report struct {
 	OK      bool   `json:"ok"`
 	Problem string `json:"problem,omitempty"`
+	Warning string `json:"warning,omitempty"`
 	Head    string `json:"head"`
 	Records int    `json:"records"`
 }

@@ -2,18 +2,18 @@ package transport
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
-	"github.com/agenttunnel/agenttunnel-go/internal/logstore"
+	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 	"github.com/agenttunnel/agenttunnel-go/internal/settings"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
@@ -28,28 +28,14 @@ func openArtifactStore(t *testing.T) *artifact.Store {
 	return s
 }
 
-// newPlainWorkflowFixture is newWorktreeFixture over a project that is not a git
-// repository. No worktree can be cut, so each stage runs in the project folder
-// and records no git changes. The artifact chain is the same as in a repository,
-// and these tests run without git.
-func newPlainWorkflowFixture(t *testing.T) *wtFixture {
-	t.Helper()
-	ctx := context.Background()
-	dir := t.TempDir()
-	store := domain.NewMemoryStore()
-	eng := domain.NewEngine(store, nil)
-	eng.Start(ctx)
-	t.Cleanup(eng.Close)
-
-	st := settings.New(t.TempDir())
-	st.AddProject(settings.Project{ID: "p1", Name: "proj", Path: dir})
-	disp := NewDispatcher(DispatcherDeps{Engine: eng, Logs: logstore.New(t.TempDir()), Settings: st})
-	return &wtFixture{t: t, ctx: ctx, eng: eng, store: store, disp: disp, projectID: "p1", repo: dir}
-}
-
-// copyPath is where a thread's readable copy of a lands in the project folder.
+// copyPath is where a thread's readable copy of a lands: in its own worktree
+// when it has one, else in the project folder.
 func (f *wtFixture) copyPath(thread string, a artifact.Artifact, ext string) string {
-	return filepath.Join(f.repo, ".deliverables", thread, fmt.Sprintf("artifact-%s-r%d-%s.%s", a.Node, a.Revision, a.ID, ext))
+	root := f.repo
+	if st := f.state(contracts.ThreadID(thread)); st.Worktree != nil && st.Worktree.Path != "" {
+		root = st.Worktree.Path
+	}
+	return filepath.Join(root, ".deliverables", thread, artifactFileBase(a)+"."+ext)
 }
 
 // userTexts is the text of each turn sent to a thread, in order.
@@ -86,16 +72,16 @@ func artifactsByNode(led artifact.Ledger) map[string][]artifact.Artifact {
 	return out
 }
 
-// anchorsOf maps every node's recorded artifact to its hash, the anchors a
-// verification checks the ledger against.
+// anchorsOf maps every node's recorded artifact and decision to its hash, the
+// anchors a verification checks the ledger against.
 func anchorsOf(r *workflow.Run) map[string]string {
 	out := map[string]string{}
 	for _, nr := range r.Nodes {
 		if nr.Artifact != "" {
 			out[nr.Artifact] = nr.ArtifactHash
 		}
-		if nr.StageArtifact != "" {
-			out[nr.StageArtifact] = nr.StageArtifactHash
+		if nr.Decision != "" {
+			out[nr.Decision] = nr.DecisionHash
 		}
 	}
 	return out
@@ -106,7 +92,7 @@ func anchorsOf(r *workflow.Run) map[string]string {
 // exactly what was delivered to it; the ledger verifies; and the readable copies
 // exist in the threads' folders.
 func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
-	f := newPlainWorkflowFixture(t)
+	f := newWorktreeFixture(t)
 	f.withWorkflowScript(workflowScript(t.TempDir()))
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
@@ -127,23 +113,31 @@ func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
 		t.Fatalf("approve: %v", err)
 	}
 	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
-	if gated.Nodes["h"].Artifact != "" {
-		t.Fatalf("the gate has a decision before it was decided: %q", gated.Nodes["h"].Artifact)
+	if gated.Nodes["h"].Decision != "" {
+		t.Fatalf("the gate has a decision before it was decided: %q", gated.Nodes["h"].Decision)
 	}
 
 	// Every completed stage has its artifact on its node, and the record matches.
+	// A human gate's record is its decision, not an output.
 	led, err := arts.List(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"p", "d", "r", "h", "ia", "ib"} {
 		nr := done.Nodes[id]
-		if nr.Artifact == "" {
+		aid, ahash := nr.Artifact, nr.ArtifactHash
+		if id == "h" {
+			aid, ahash = nr.Decision, nr.DecisionHash
+		}
+		if aid == "" {
 			t.Fatalf("node %s completed without an artifact", id)
 		}
-		got, err := arts.Get(run.ID, nr.Artifact)
-		if err != nil || got.Hash != nr.ArtifactHash {
-			t.Fatalf("node %s artifact %s: %v (hash %q, want %q)", id, nr.Artifact, err, got.Hash, nr.ArtifactHash)
+		got, err := arts.Get(run.ID, aid)
+		if err != nil || got.Hash != ahash {
+			t.Fatalf("node %s artifact %s: %v (hash %q, want %q)", id, aid, err, got.Hash, ahash)
+		}
+		if got.ProjectID != f.projectID {
+			t.Fatalf("node %s artifact project = %q, want %q", id, got.ProjectID, f.projectID)
 		}
 	}
 
@@ -157,7 +151,7 @@ func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
 		t.Fatalf("review artifacts = %+v, want a REVISE then an APPROVE", reviews)
 	}
 	decision := by["gate"]
-	if len(decision) != 1 || decision[0].Kind != artifact.KindDecision || done.Nodes["h"].Artifact != decision[0].ID {
+	if len(decision) != 1 || decision[0].Kind != artifact.KindDecision || done.Nodes["h"].Decision != decision[0].ID {
 		t.Fatalf("gate artifacts = %+v, want its one decision on the gate node", decision)
 	}
 	if !slices.Equal(decision[0].Inputs, []string{designs[1].ID, reviews[1].ID}) {
@@ -218,8 +212,9 @@ func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
 		t.Fatalf("Verify = %+v", rep)
 	}
 
-	// Readable copies: each produced artifact in its thread's folder, and the
-	// task and the decision in the first thread that received them.
+	// Readable copies: each produced artifact in its thread's folder; the task
+	// sits on the first stage's thread and the gate's decision on the stage
+	// before it.
 	for _, a := range led.Artifacts {
 		if a.ThreadID == "" {
 			continue
@@ -230,18 +225,14 @@ func TestWorkflowStagesLeaveArtifactsAndPassThemDown(t *testing.T) {
 			}
 		}
 	}
-	taskThread := string(designThread)
-	if _, err := os.Stat(f.copyPath(taskThread, task, "md")); err != nil {
+	if _, err := os.Stat(f.copyPath(string(designThread), task, "md")); err != nil {
 		t.Fatalf("the task's copy is not in the design's folder, its first receiver: %v", err)
 	}
-	decisionCopied := false
-	for _, id := range []string{string(done.Nodes["ia"].ThreadID), string(done.Nodes["ib"].ThreadID)} {
-		if _, err := os.Stat(f.copyPath(id, decision[0], "md")); err == nil {
-			decisionCopied = true
-		}
+	if decision[0].ThreadID != done.Nodes["r"].ThreadID {
+		t.Fatalf("the gate's decision is recorded on thread %s, want the stage before it %s", decision[0].ThreadID, done.Nodes["r"].ThreadID)
 	}
-	if !decisionCopied {
-		t.Fatal("the decision was not copied into the first build's folder")
+	if _, err := os.Stat(f.copyPath(decision[0].ThreadID, decision[0], "md")); err != nil {
+		t.Fatalf("the decision's copy is not in the review stage's folder: %v", err)
 	}
 }
 
@@ -390,7 +381,7 @@ func TestWorkflowRestartDoesNotDuplicateArtifacts(t *testing.T) {
 // A stage whose reply is larger than a turn carries hands on its full text as a
 // file in the receiving thread's folder, and the turn names that file.
 func TestWorkflowClippedArtifactNamesItsFullText(t *testing.T) {
-	f := newPlainWorkflowFixture(t)
+	f := newWorktreeFixture(t)
 	f.withWorkflowScript(`case "$0" in
 *ROLE:REVIEW*) printf '%s\n' '{"type":"text","text":"Fine. <verdict>APPROVE</verdict>"}' ;;
 *ROLE:DESIGN*)
@@ -462,14 +453,19 @@ func TestArtifactFileBaseNamesEachRevision(t *testing.T) {
 
 // A symlink the agent left in the checkout is never followed: the deliverables
 // folder is refused rather than created outside the checkout.
-func TestEnsureRealDirRefusesALinkOutOfTheCheckout(t *testing.T) {
+func TestDeliverablesDirRefusesALinkOutOfTheCheckout(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(root, ".deliverables")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := ensureRealDir(root, ".deliverables", "t1"); err == nil {
-		t.Fatal("ensureRealDir followed a symlink out of the checkout")
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.MkdirAll(filepath.Join(".deliverables", "t1"), 0o755); err == nil {
+		t.Fatal("the deliverables folder followed a symlink out of the checkout")
 	}
 	if _, err := os.Stat(filepath.Join(outside, "t1")); err == nil {
 		t.Fatal("a folder was created outside the checkout")
@@ -486,7 +482,12 @@ func TestWriteFileInDoesNotWriteThroughASymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "copy.md")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := writeFileIn(dir, "copy.md", []byte("new")); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := writeFileIn(root, ".", "copy.md", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(outside); string(got) != "keep" {
@@ -543,6 +544,65 @@ func TestWfInputsPassesThroughGatesAndLoneCandidates(t *testing.T) {
 	r.Nodes["c"].Winner = "a"
 	if got := wfInputs(r, "x"); !slices.Equal(got, []string{"ia"}) {
 		t.Fatalf("a check after a lone candidate is given %v, want the candidate's own output", got)
+	}
+}
+
+// An artifact linked to a project is fed to the orchestrator at the start of a
+// new thread in that project, and not on its later turns.
+func TestProjectArtifactBriefsANewThreadOnce(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.disp.artifacts = openArtifactStore(t)
+	rec, err := f.disp.artifacts.Append("run-old", artifact.Artifact{
+		Kind: artifact.KindDesign, Node: "design", Title: "Cache design", ThreadID: "th-old", Turn: 1,
+		Author: "agent", Body: "PRIOR-DESIGN-MARKER", ProjectID: f.projectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type seenPrompt struct {
+		thread contracts.ThreadID
+		text   string
+	}
+	var mu sync.Mutex
+	var seen []seenPrompt
+	f.withTurnsObserved(`printf '{"type":"text","text":"ok"}\n'`, func(spec providers.SessionSpec) {
+		mu.Lock()
+		seen = append(seen, seenPrompt{thread: spec.ThreadID, text: spec.Prompt})
+		mu.Unlock()
+	})
+
+	id := f.createThread("Fresh look", false)
+	turnPrompts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, s := range seen {
+			if s.thread == id {
+				out = append(out, s.text)
+			}
+		}
+		return out
+	}
+	f.mustCall("thread.turn.start", map[string]any{"threadId": id, "text": "look around"})
+	first := turnPrompts()
+	if len(first) == 0 {
+		t.Fatal("no prompt captured for the first turn")
+	}
+	for _, want := range []string{"## Project artifacts", "(design, revision 1)", rec.ID, "Cache design", "PRIOR-DESIGN-MARKER"} {
+		if !strings.Contains(first[0], want) {
+			t.Fatalf("first-turn prompt lacks %q:\n%s", want, first[0])
+		}
+	}
+
+	f.mustCall("thread.turn.start", map[string]any{"threadId": id, "text": "again"})
+	later := turnPrompts()[len(first):]
+	if len(later) == 0 {
+		t.Fatal("no prompt captured for the second turn")
+	}
+	for _, p := range later {
+		if strings.Contains(p, "## Project artifacts") || strings.Contains(p, "PRIOR-DESIGN-MARKER") {
+			t.Fatalf("the later turn repeated the project artifacts:\n%s", p)
+		}
 	}
 }
 
@@ -630,12 +690,12 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	decID := done.Nodes["r"].Artifact
-	if done.Nodes["r"].StageArtifact != reviewArtID {
-		t.Fatalf("review stage artifact = %q, want the review's own %q", done.Nodes["r"].StageArtifact, reviewArtID)
+	if done.Nodes["r"].Artifact != reviewArtID {
+		t.Fatalf("review artifact after approval = %q, want the review's own %q", done.Nodes["r"].Artifact, reviewArtID)
 	}
+	decID := done.Nodes["r"].Decision
 	if decID == "" || decID == reviewArtID {
-		t.Fatalf("review artifact after approval = %q, want the decision", decID)
+		t.Fatalf("review decision after approval = %q, want the decision", decID)
 	}
 	decArt, err := arts.Get(run.ID, decID)
 	if err != nil {
@@ -724,10 +784,13 @@ func TestWorkflowResumedWithoutArtifactsBackfillsUpstreamContext(t *testing.T) {
 	if done.Status != workflow.RunDone {
 		t.Fatalf("the resumed run = %s, want done", done.Status)
 	}
-	for _, id := range []string{"p", "d", "h"} {
+	for _, id := range []string{"p", "d"} {
 		if done.Nodes[id].Artifact == "" {
 			t.Fatalf("node %s has no artifact after backfill", id)
 		}
+	}
+	if done.Nodes["h"].Decision == "" {
+		t.Fatal("node h has no decision artifact after backfill")
 	}
 	prompt, err := arts.Get(old.ID, done.Nodes["p"].Artifact)
 	if err != nil || prompt.Kind != artifact.KindTask || prompt.Body != "Task: cache" {
@@ -737,7 +800,7 @@ func TestWorkflowResumedWithoutArtifactsBackfillsUpstreamContext(t *testing.T) {
 	if err != nil || design.Kind != artifact.KindDesign || design.Body != "The old design: cache the index." {
 		t.Fatalf("backfilled design artifact = %+v, %v", design, err)
 	}
-	decision, err := arts.Get(old.ID, done.Nodes["h"].Artifact)
+	decision, err := arts.Get(old.ID, done.Nodes["h"].Decision)
 	if err != nil || decision.Kind != artifact.KindDecision {
 		t.Fatalf("backfilled decision artifact = %+v, %v", decision, err)
 	}
@@ -791,8 +854,8 @@ func TestWorkflowPickedCompareRendersOneDecisionBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Nodes["c"].StageArtifact, r.Nodes["c"].StageArtifactHash = cmp.ID, cmp.Hash
-	r.Nodes["c"].Artifact, r.Nodes["c"].ArtifactHash = dec.ID, dec.Hash
+	r.Nodes["c"].Artifact, r.Nodes["c"].ArtifactHash = cmp.ID, cmp.Hash
+	r.Nodes["c"].Decision, r.Nodes["c"].DecisionHash = dec.ID, dec.Hash
 	text, carried, err := f.disp.wfUpstreamText(ctx, r, "x")
 	if err != nil {
 		t.Fatalf("wfUpstreamText: %v", err)
@@ -867,7 +930,7 @@ func TestArtifactsRecordTheRuntimeActuallyUsed(t *testing.T) {
 		t.Fatalf("design runtimes = %+v, want the designer role's codex runtime", design.Runtimes)
 	}
 
-	pf, plan := plainPipelineFixture(t)
+	pf, plan := artifactPipelineFixture(t)
 	pf.disp.settings.SetRoleConfig(contracts.RoleOrchestrator, settings.RoleConfig{Harness: contracts.HarnessOpenCode, Model: "orch-model"})
 	out := pf.mustCall("pipeline.advance", map[string]any{"threadId": plan}).(map[string]any)
 	planArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindPlan)
@@ -875,6 +938,7 @@ func TestArtifactsRecordTheRuntimeActuallyUsed(t *testing.T) {
 		t.Fatalf("plan runtimes = %+v, want the plan panel's opencode runtime", planArt.Runtimes)
 	}
 	build := out["threadId"].(contracts.ThreadID)
+	pf.received(build, planArt.ID)
 	pf.agentSays(build, "Added the cache in cache.go.")
 	out = pf.mustCall("pipeline.advance", map[string]any{"threadId": build, "harness": "opencode"}).(map[string]any)
 	buildArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindImplement)
@@ -882,6 +946,8 @@ func TestArtifactsRecordTheRuntimeActuallyUsed(t *testing.T) {
 		t.Fatalf("build runtimes = %+v, want the orchestrator role's runtime", buildArt.Runtimes)
 	}
 	review := out["threadId"].(contracts.ThreadID)
+	pf.received(review, buildArt.ID)
+	pf.agentSays(review, "Reviewed the cache.")
 	pf.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "fix the cache"})
 	reviewArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindReview)
 	if len(reviewArt.Runtimes) != 1 || reviewArt.Runtimes[0].Harness != contracts.HarnessOpenCode {
@@ -1011,8 +1077,8 @@ func TestWorkflowDecideValidatesBeforeBackfillAndReusesGateDecisions(t *testing.
 	if led, err = arts.List(active.ID); err != nil || len(led.Artifacts) != 2 {
 		t.Fatalf("second backfill changed the ledger: %d artifacts, %v", len(led.Artifacts), err)
 	}
-	if second.Nodes["h"].Artifact == "" || second.Nodes["h"].Artifact != first.Nodes["h"].Artifact {
-		t.Fatalf("second backfill gate artifact = %q, want the existing %q", second.Nodes["h"].Artifact, first.Nodes["h"].Artifact)
+	if second.Nodes["h"].Decision == "" || second.Nodes["h"].Decision != first.Nodes["h"].Decision {
+		t.Fatalf("second backfill gate decision = %q, want the existing %q", second.Nodes["h"].Decision, first.Nodes["h"].Decision)
 	}
 	if rep := arts.Verify(active.ID, anchorsOf(second)); !rep.OK {
 		t.Fatalf("Verify after repeated backfill = %+v", rep)
@@ -1048,7 +1114,7 @@ func TestWorkflowWithoutArtifactsDoesNotPanic(t *testing.T) {
 	if out := f.disp.wfOutcome(context.Background(), run, &run.Def.Nodes[1], &domain.ThreadState{}); !out.Failed || out.Note != "artifacts are unavailable" {
 		t.Fatalf("wfOutcome without artifacts = %+v", out)
 	}
-	if _, err := f.disp.wfRecordDecision(run, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
+	if _, err := f.disp.wfRecordDecision(context.Background(), run, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
 		t.Fatalf("wfRecordDecision without artifacts: err = %v", err)
 	}
 	if _, err := f.disp.recordDelivery(context.Background(), run.ID, "th-x", "text", nil); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
