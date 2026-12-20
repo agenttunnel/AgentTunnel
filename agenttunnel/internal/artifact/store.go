@@ -378,7 +378,7 @@ func (s *Store) collect(c *ledgerCache, out *Ledger) {
 }
 
 // Audit reads a ledger and verifies it from the same parsed entries, in one
-// pass over the cache.
+// pass over a fresh read of the file.
 func (s *Store) Audit(ledger string, anchors map[string]string) (Ledger, Report, error) {
 	out := Ledger{ID: ledger}
 	if !idRe.MatchString(ledger) {
@@ -386,7 +386,7 @@ func (s *Store) Audit(ledger string, anchors map[string]string) (Ledger, Report,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, err := s.loadLedger(ledger)
+	c, err := s.loadLedgerFresh(ledger)
 	if err != nil {
 		return out, Report{}, err
 	}
@@ -537,15 +537,15 @@ func (s *Store) Delivered(ledger, threadID string) ([]string, error) {
 
 // Verify recomputes every hash, the chain and every seq in ledger, and reports
 // the first problem. anchors maps artifact id to the hash it must have, so a
-// truncated tail is caught: the anchored artifact is then missing. The chain
-// check is cached until the ledger changes.
+// truncated tail is caught: the anchored artifact is then missing. It reads the
+// file fresh, since a same-size edit can share the cached file's timestamp.
 func (s *Store) Verify(ledger string, anchors map[string]string) Report {
 	if !idRe.MatchString(ledger) {
 		return Report{Problem: badLedger(ledger).Error()}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, err := s.loadLedger(ledger)
+	c, err := s.loadLedgerFresh(ledger)
 	if err != nil {
 		return Report{Problem: err.Error()}
 	}
@@ -626,6 +626,32 @@ func (s *Store) verifyBase(c *ledgerCache, ledger string) Report {
 	rep := Report{OK: true, Head: prev, Records: seq, Warning: warning}
 	c.verified = &rep
 	return rep
+}
+
+// loadLedgerFresh re-reads ledger from disk, replacing the cached parse. An
+// integrity check must see the bytes on disk even when an edit kept the file's
+// size and the filesystem's timestamp granularity hides the change. Callers
+// hold s.mu.
+func (s *Store) loadLedgerFresh(ledger string) (*ledgerCache, error) {
+	if s.ledgers == nil {
+		s.ledgers = map[string]*ledgerCache{}
+	}
+	path := filepath.Join(s.dir, ledger+".jsonl")
+	fi, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		c := newLedgerCache(ledger)
+		s.useLedger(ledger, c)
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := s.loadLedgerFull(ledger, path, fi)
+	if err != nil {
+		return nil, err
+	}
+	s.useLedger(ledger, c)
+	return c, nil
 }
 
 // loadLedger brings ledger's cache in line with the file, reading only bytes
