@@ -1925,8 +1925,9 @@ export default function App() {
   useEffect(() => {
     if (activeSummary?.general && tab === "review") setTab("chat");
   }, [activeSummary?.general, tab]);
-  /** The running threads and subthreads this thread may wait on. */
-  const scheduleCandidates = useMemo(() => scheduleCandidatesFor(threads, activeId), [threads, activeId]);
+  /** The running threads and subthreads in this thread's own project it may
+   * wait on. */
+  const scheduleCandidates = useMemo(() => scheduleCandidatesFor(threads, activeSummary), [threads, activeSummary]);
   /** A thread id to its title, falling back to the raw id when the thread is
    * gone (deleted or from another environment). */
   const threadTitle = useCallback(
