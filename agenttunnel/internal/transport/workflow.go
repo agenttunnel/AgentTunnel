@@ -56,7 +56,7 @@ func (d *Dispatcher) SetWorkflowNotifier(fn func(runID string)) {
 // and drives it forward. It returns a function that stops the runner and waits
 // for it to finish. Nothing runs when the daemon has no workflow store.
 func (d *Dispatcher) StartWorkflows(ctx context.Context) func() {
-	if d.workflows == nil || d.engine == nil {
+	if d.workflows == nil || d.engine == nil || d.artifacts == nil {
 		return func() {}
 	}
 	events, unsub := d.engine.SubscribeAll()
@@ -179,6 +179,10 @@ func (d *Dispatcher) wfScan(ctx context.Context) {
 // looked at, so a node the machine just restarted is never read as finished.
 // The pass repeats while it changes anything.
 func (d *Dispatcher) wfSettle(ctx context.Context, r *workflow.Run) {
+	if err := d.wfBackfill(ctx, r); err != nil {
+		d.auditLog("workflow.backfill.failed", map[string]any{"runId": r.ID, "error": err.Error()})
+		return
+	}
 	changed := true
 	for changed && r.Status == workflow.RunActive {
 		changed = false
@@ -257,6 +261,9 @@ func (d *Dispatcher) wfPersist(r *workflow.Run) {
 // visits send a turn to it. Feedback is the findings a later stage sent back.
 // After the turn is sent, its delivery is recorded: the artifacts it carried.
 func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedback string) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
 	n := r.NodeDef(nodeID)
 	nr := r.Nodes[nodeID]
 	if n == nil || nr == nil {
@@ -285,7 +292,7 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 		}
 		// The delivery is recorded before the turn is sent: if it cannot be
 		// written, nothing is sent and the node fails.
-		if err := d.recordDelivery(ctx, r.ID, string(id), text, arts); err != nil {
+		if _, err := d.recordDelivery(ctx, r.ID, string(id), text, arts); err != nil {
 			return err
 		}
 		if _, err := d.pipelineSend(ctx, id, text, true); err != nil {
@@ -309,7 +316,7 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 	if err != nil {
 		return err
 	}
-	if err := d.recordDelivery(ctx, r.ID, string(id), text, arts); err != nil {
+	if _, err := d.recordDelivery(ctx, r.ID, string(id), text, arts); err != nil {
 		return err
 	}
 	prev := st.Turn
@@ -493,6 +500,87 @@ func (d *Dispatcher) wfFetchSources(ctx context.Context, r *workflow.Run, nodeID
 	}
 }
 
+// threadRuntimes is the runtime actually used by a thread's turns, read from
+// the state its mode commands recorded: the designer, the plan panel, the solo
+// override, or each lead's sparse override laid over the orchestrator role's
+// runtime.
+func (d *Dispatcher) threadRuntimes(st *domain.ThreadState) []contracts.LeadRuntime {
+	if st == nil {
+		return d.roleRuntimes(nil, contracts.RoleOrchestrator)
+	}
+	if st.DesignRuntime != nil && st.DesignRuntime.Harness != "" {
+		return []contracts.LeadRuntime{*st.DesignRuntime}
+	}
+	if len(st.PlanRuntimes) > 0 {
+		return slices.Clone(st.PlanRuntimes)
+	}
+	if st.SoloRuntime != nil && st.SoloRuntime.Harness != "" {
+		return []contracts.LeadRuntime{*st.SoloRuntime}
+	}
+	var base contracts.LeadRuntime
+	if roles := d.roleRuntimes(st, contracts.RoleOrchestrator); len(roles) > 0 {
+		base = roles[0]
+	}
+	var leads []contracts.LeadRuntime
+	for i := 0; i < st.LeadCount(); i++ {
+		rt := applyRuntimeOverride(base, st.LeadRuntimeFor(i))
+		if rt.Harness != "" || rt.Model != "" || rt.Variant != "" {
+			leads = append(leads, rt)
+		}
+	}
+	return leads
+}
+
+// applyRuntimeOverride lays an override over rt, the way the runner's lead and
+// role resolution does: overriding the harness drops the inherited model and
+// variant, which belong to the harness they were configured for.
+func applyRuntimeOverride(rt, ov contracts.LeadRuntime) contracts.LeadRuntime {
+	if ov.Harness.Valid() && ov.Harness != rt.Harness {
+		rt.Harness, rt.Model, rt.Variant = ov.Harness, "", ""
+	}
+	if ov.Model != "" {
+		rt.Model = ov.Model
+	}
+	if ov.Variant != "" {
+		rt.Variant = ov.Variant
+	}
+	return rt
+}
+
+// roleRuntimes is the runtime a role runs on: its built-in default with
+// settings overrides applied, then the thread's own override for the role.
+func (d *Dispatcher) roleRuntimes(st *domain.ThreadState, id contracts.RoleID) []contracts.LeadRuntime {
+	var rt contracts.LeadRuntime
+	for _, role := range contracts.BuiltinRoles() {
+		if role.ID == id {
+			rt = contracts.LeadRuntime{Harness: role.DefaultHarness, Model: role.DefaultModel, Variant: role.DefaultVariant}
+			break
+		}
+	}
+	if d.settings != nil {
+		if cfg, ok := d.settings.RoleConfig(id); ok {
+			if cfg.Harness.Valid() {
+				rt.Harness, rt.Model, rt.Variant = cfg.Harness, "", ""
+			}
+			if cfg.Model != "" {
+				rt.Model = cfg.Model
+			}
+			if cfg.Variant != "" {
+				rt.Variant = cfg.Variant
+			}
+		}
+	}
+	if st != nil {
+		if ov, ok := st.RoleRuntimeFor(id); ok {
+			rt = applyRuntimeOverride(rt, ov)
+		}
+	}
+	if rt.Harness == "" && rt.Model == "" && rt.Variant == "" {
+		return nil
+	}
+	return []contracts.LeadRuntime{rt}
+}
+
 // wfRuntime is the harness a node runs on: its first own runtime, else the
 // role's configured harness. A node with neither cannot start.
 func (d *Dispatcher) wfRuntime(n *workflow.Node, role contracts.RoleID) (contracts.LeadRuntime, error) {
@@ -623,6 +711,9 @@ func nodeOutcome(st *domain.ThreadState) workflow.Outcome {
 // always has one. A stage that left nothing behind (an empty reply and no file
 // changes) fails with a note, and nothing downstream receives it.
 func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow.Node, st *domain.ThreadState) workflow.Outcome {
+	if d.artifacts == nil {
+		return workflow.Outcome{Failed: true, Note: "artifacts are unavailable"}
+	}
 	out := nodeOutcome(st)
 	kind, ok := wfArtifactKind(n.Kind)
 	if !ok {
@@ -631,7 +722,7 @@ func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow
 	agentID, role := replyAgent(st)
 	a := artifact.Artifact{
 		Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent", AgentID: agentID, Role: role,
-		ThreadID: string(st.ID), Turn: st.Turn, Runtimes: n.Runtimes, Body: wfBody(n.Kind, st, out.Report),
+		ThreadID: string(st.ID), Turn: st.Turn, Runtimes: d.threadRuntimes(st), Body: wfBody(n.Kind, st, out.Report),
 		Vars: out.Vars, Failed: out.Failed,
 	}
 	switch n.Kind {
@@ -713,6 +804,9 @@ func wfEmptyNote(n *workflow.Node) string {
 // stages after it receive the same record. It needs the run's id, so it runs
 // after the run is saved.
 func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run, threadID contracts.ThreadID) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
 	var p *workflow.Node
 	for i := range r.Def.Nodes {
 		if r.Def.Nodes[i].Kind == workflow.KindPrompt {
@@ -722,6 +816,18 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run, threadID
 	}
 	if p == nil || r.Nodes[p.ID] == nil || r.Nodes[p.ID].Artifact != "" {
 		return nil
+	}
+	// A crash between recording the task and saving the run leaves the run
+	// without the prompt's artifact; reuse the task already in the ledger.
+	led, err := d.artifacts.List(r.ID)
+	if err != nil {
+		return err
+	}
+	for _, existing := range led.Artifacts {
+		if existing.Kind == artifact.KindTask && existing.Node == p.Key {
+			r.Nodes[p.ID].Artifact, r.Nodes[p.ID].ArtifactHash = existing.ID, existing.Hash
+			return nil
+		}
 	}
 	a, err := d.recordArtifact(ctx, r.ID, artifact.Artifact{
 		Kind: artifact.KindTask, Node: p.Key, Title: wfLabel(p), Author: "user", ThreadID: string(threadID), Body: wfPrompt(r),
@@ -733,11 +839,133 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run, threadID
 	return nil
 }
 
+// wfBackfill gives an active run saved before artifacts were recorded the
+// artifacts its completed stages already produced, so downstream turns keep
+// their context. It is idempotent: nodes whose artifact is set are skipped.
+func (d *Dispatcher) wfBackfill(ctx context.Context, r *workflow.Run) error {
+	if d.artifacts == nil {
+		return errors.New("artifacts are unavailable")
+	}
+	if r.Status != workflow.RunActive {
+		return nil
+	}
+	for i := range r.Def.Nodes {
+		p := &r.Def.Nodes[i]
+		if p.Kind != workflow.KindPrompt {
+			continue
+		}
+		if nr := r.Nodes[p.ID]; nr != nil && nr.Artifact == "" {
+			tid := contracts.ThreadID(r.ThreadID)
+			for j := range r.Def.Nodes {
+				if other := &r.Def.Nodes[j]; other.Kind != workflow.KindPrompt && other.Kind != workflow.KindHuman {
+					if onr := r.Nodes[other.ID]; onr != nil && onr.ThreadID != "" {
+						tid = contracts.ThreadID(onr.ThreadID)
+						break
+					}
+				}
+			}
+			if err := d.wfRecordTask(ctx, r, tid); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range r.Def.Nodes {
+		n := &r.Def.Nodes[i]
+		nr := r.Nodes[n.ID]
+		if n.Kind == workflow.KindPrompt || n.Kind == workflow.KindHuman || nr == nil || nr.Artifact != "" {
+			continue
+		}
+		if nr.ThreadID == "" || (nr.Status != workflow.StatusDone && nr.Status != workflow.StatusWaiting) {
+			continue
+		}
+		kind, ok := wfArtifactKind(n.Kind)
+		if !ok {
+			continue
+		}
+		var st *domain.ThreadState
+		if s, err := d.engine.State(ctx, contracts.ThreadID(nr.ThreadID)); err == nil && s.Exists {
+			st = s
+		}
+		body := nr.Report
+		runtimes := n.Runtimes
+		if st != nil {
+			body = wfBody(n.Kind, st, body)
+			runtimes = d.threadRuntimes(st)
+		}
+		a := artifact.Artifact{
+			Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent",
+			ThreadID: nr.ThreadID, Turn: nr.Turn, Runtimes: runtimes,
+			Body: body, Verdict: nr.Verdict, Winner: nr.Winner, Vars: nr.Vars,
+		}
+		if st != nil {
+			a.AgentID, a.Role = replyAgent(st)
+		}
+		if wfChangesNode(n) && st != nil && st.Worktree != nil {
+			if snap, err := worktree.Capture(ctx, d.stateWorkdir(st)); err == nil {
+				a.Changes = artifactChanges(snap)
+			}
+		}
+		if inputs, err := d.artifacts.Delivered(r.ID, nr.ThreadID); err == nil {
+			a.Inputs = inputs
+		}
+		rec, err := d.recordArtifact(ctx, r.ID, a)
+		if err != nil {
+			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
+		}
+		nr.Artifact, nr.ArtifactHash = rec.ID, rec.Hash
+	}
+	led, err := d.artifacts.List(r.ID)
+	if err != nil {
+		return err
+	}
+	for i := range r.Def.Nodes {
+		n := &r.Def.Nodes[i]
+		nr := r.Nodes[n.ID]
+		if n.Kind != workflow.KindHuman || nr == nil || nr.Decision != "" || nr.Status != workflow.StatusDone {
+			continue
+		}
+		// A crash can leave a backfilled decision in the ledger before the run
+		// was saved: reuse the record already there instead of appending another.
+		var existing *artifact.Artifact
+		for j := range led.Artifacts {
+			if a := &led.Artifacts[j]; a.Kind == artifact.KindDecision && a.Node == n.Key {
+				existing = a
+			}
+		}
+		if existing != nil {
+			nr.Decision, nr.DecisionHash = existing.ID, existing.Hash
+			continue
+		}
+		body := strings.TrimSpace(nr.Note)
+		if body == "" {
+			body = "approved by a human"
+		}
+		a := artifact.Artifact{
+			Kind: artifact.KindDecision, Node: n.Key, Title: "Decision: " + wfLabel(n),
+			Author: "user", Body: body, Inputs: wfLookingAt(r, n.ID),
+		}
+		if tid := d.wfThreadOf(r, n.ID); tid != "" {
+			if st, err := d.engine.State(ctx, contracts.ThreadID(tid)); err == nil {
+				a.ThreadID, a.Turn = tid, st.Turn
+			}
+		}
+		rec, err := d.recordArtifact(ctx, r.ID, a)
+		if err != nil {
+			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
+		}
+		nr.Decision, nr.DecisionHash = rec.ID, rec.Hash
+	}
+	return nil
+}
+
 // wfRecordDecision records a human's decision at node id: what was done, its
 // text, and the artifacts the person was looking at. It is recorded on the thread
 // of the stage being decided, so it has one. A gate fed by the task alone has no
 // stage thread yet, and its decision is refused rather than left unlinked.
 func (d *Dispatcher) wfRecordDecision(ctx context.Context, r *workflow.Run, id string, dec workflow.Decision) (artifact.Artifact, error) {
+	if d.artifacts == nil {
+		return artifact.Artifact{}, errors.New("artifacts are unavailable")
+	}
 	n := r.NodeDef(id)
 	tid := d.wfThreadOf(r, id)
 	if tid == "" {
@@ -898,11 +1126,15 @@ func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, d
 	if err != nil {
 		return nil, err
 	}
+	// Validate on a copy first: a refused decision leaves no record and no
+	// backfill, and a finished run's legacy gates are not backfilled again.
+	if _, err := workflow.Decide(wfCopy(r), nodeID, dec); err != nil {
+		return nil, err
+	}
+	if err := d.wfBackfill(ctx, r); err != nil {
+		return nil, err
+	}
 	if wfRecorded(dec.Action) {
-		// The decision is checked on a copy first, so a refused one leaves no record.
-		if _, err := workflow.Decide(wfCopy(r), nodeID, dec); err != nil {
-			return nil, err
-		}
 		a, err := d.wfRecordDecision(ctx, r, nodeID, dec)
 		if err != nil {
 			return nil, err

@@ -12,7 +12,7 @@ import {
   scopeKey,
   scopeParams,
   shortHash,
-  sortNewestFirst,
+  sortScopeNewestFirst,
   verifyState,
   type Artifact,
   type ArtifactDetail,
@@ -55,7 +55,10 @@ function useArtifactListing(rpc: Rpc | null, scope: ArtifactScope, reloadKey: un
     });
     flight.current = f;
     f.request();
-    const off = onWorkflowChange(rpc, "runId" in scope ? scope.runId : null, () => f.request());
+    // A run list follows workflow.changed for its own run. A thread list follows
+    // it when the thread's ledger is that run's, which is true for a workflow
+    // stage thread; a pipeline ledger is named by its thread id, so it never matches.
+    const off = "runId" in scope ? onWorkflowChange(rpc, scope.runId, () => f.request()) : () => undefined;
     return () => {
       live = false;
       off();
@@ -64,6 +67,13 @@ function useArtifactListing(rpc: Rpc | null, scope: ArtifactScope, reloadKey: un
     };
     // The key stands for the scope: a new object with the same key is the same selection.
   }, [rpc, key]);
+
+  const ledger = state?.key === key ? state.listing?.ledger : undefined;
+  const threadScope = key.startsWith("thread:");
+  useEffect(() => {
+    if (!rpc || !threadScope || !ledger) return;
+    return onWorkflowChange(rpc, ledger, () => flight.current?.request());
+  }, [rpc, key, threadScope, ledger]);
 
   // A caller's reloadKey change (a turn ended) refetches. The mount is not a change.
   useEffect(() => {
@@ -94,9 +104,15 @@ export type ArtifactListProps = {
  * show nothing. Callers mount it only while it is visible: it fetches on mount.
  */
 export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread, onOpenAgent }: ArtifactListProps) {
+  const key = scopeKey(scope);
   const state = useArtifactListing(rpc, scope, reloadKey);
   // null: nothing open. id null: the whole audit.
   const [open, setOpen] = useState<{ id: string | null } | null>(null);
+  // Switching run or thread starts with nothing open; otherwise the viewer
+  // would keep showing the previous scope's record while pointing at the new ledger.
+  useEffect(() => {
+    setOpen(null);
+  }, [key]);
 
   if (!rpc) return null;
   if (state === null) return <p className="hint">Loading artifacts…</p>;
@@ -105,6 +121,8 @@ export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread, onOpen
   if (state.listing === undefined) return <p className="hint">Loading artifacts…</p>;
   return (
     <ArtifactListView
+      key={key}
+      scopeKey={key}
       rpc={rpc}
       listing={state.listing}
       node={node}
@@ -117,6 +135,7 @@ export function ArtifactList({ rpc, scope, node, reloadKey, onOpenThread, onOpen
 }
 
 function ArtifactListView({
+  scopeKey,
   rpc,
   listing,
   node,
@@ -125,6 +144,7 @@ function ArtifactListView({
   onOpenThread,
   onOpenAgent,
 }: {
+  scopeKey: string;
   rpc: Rpc;
   listing: ArtifactListing;
   node?: string;
@@ -135,7 +155,7 @@ function ArtifactListView({
 }) {
   const byId = useMemo(() => new Map(listing.artifacts.map((a) => [a.id, a])), [listing.artifacts]);
   const receivers = useMemo(() => receiversOf(listing.deliveries), [listing.deliveries]);
-  const rows = node === undefined ? sortNewestFirst(listing.artifacts) : artifactsForNode(listing.artifacts, node);
+  const rows = node === undefined ? sortScopeNewestFirst(listing.artifacts) : artifactsForNode(listing.artifacts, node);
   const verdict = verifyState(listing.verify);
 
   return (
@@ -158,7 +178,7 @@ function ArtifactListView({
       </div>
       {open && (
         <ArtifactViewer
-          key={open.id ?? "audit"}
+          key={`${scopeKey}:${listing.ledger}:${open.id ?? "audit"}`}
           rpc={rpc}
           ledger={listing.ledger}
           id={open.id}
@@ -338,9 +358,12 @@ function ArtifactViewer({
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-  // The record and, for the audit, its Markdown: loaded once, when opened.
+  // The record and, for the audit, its Markdown: loaded once per scope and id.
   useEffect(() => {
     let live = true;
+    setDetail(null);
+    setDocs({});
+    setError(null);
     if (id !== null) {
       rpc
         .call<ArtifactDetail>("artifact.get", { ledger, id })
@@ -352,8 +375,8 @@ function ArtifactViewer({
     return () => {
       live = false;
     };
-    // Keyed by id in the caller: nothing here changes for a mounted viewer.
-  }, []);
+    // A scope change remounts the viewer through its key as well.
+  }, [rpc, ledger, id]);
 
   // Fetches a document unless it is already here. The reply lands only while mounted.
   const ensure = async (format: Format): Promise<ArtifactExport> => {

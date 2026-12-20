@@ -92,10 +92,11 @@ func (d *Dispatcher) writeArtifactCopies(ctx context.Context, a artifact.Artifac
 }
 
 // artifactFileBase names an artifact's copies: the node, the revision it is,
-// and its id, so every revision keeps its own file.
+// and its id, so every revision keeps its own file. A node name the store would
+// refuse is never interpolated into a path.
 func artifactFileBase(a artifact.Artifact) string {
 	node := a.Node
-	if node == "" {
+	if node == "" || !artifact.ValidNode(node) {
 		node = "stage"
 	}
 	return fmt.Sprintf("artifact-%s-r%d-%s", node, a.Revision, a.ID)
@@ -151,10 +152,13 @@ func randomHex() string {
 // whose text is text. It runs before the turn is sent, so a delivery that cannot
 // be recorded sends nothing. An artifact no thread produced (a task, a decision)
 // gets its readable copies in the first thread that receives it.
-func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) error {
+func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) (artifact.Delivery, error) {
+	if d.artifacts == nil {
+		return artifact.Delivery{}, errors.New("artifacts are unavailable")
+	}
 	led, err := d.artifacts.List(ledger)
 	if err != nil {
-		return err
+		return artifact.Delivery{}, err
 	}
 	seen := map[string]bool{}
 	for _, dl := range led.Deliveries {
@@ -166,8 +170,9 @@ func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text 
 	for _, a := range arts {
 		ids = append(ids, a.ID)
 	}
-	if _, err := d.artifacts.Deliver(ledger, artifact.Delivery{ThreadID: threadID, Artifacts: ids, PromptSHA256: sha256Hex(text)}); err != nil {
-		return err
+	del, err := d.artifacts.Deliver(ledger, artifact.Delivery{ThreadID: threadID, Artifacts: ids, PromptSHA256: sha256Hex(text)})
+	if err != nil {
+		return artifact.Delivery{}, err
 	}
 	for _, a := range arts {
 		if a.ThreadID != "" || seen[a.ID] {
@@ -175,6 +180,38 @@ func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text 
 		}
 		if _, err := d.writeArtifactCopies(ctx, a, threadID); err != nil {
 			d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": threadID, "error": err.Error()})
+		}
+	}
+	return del, nil
+}
+
+// setLedgerHead records head on the thread a pipeline ledger is named by and on
+// the stage thread that wrote it, so verification catches a truncated tail even
+// when the root thread is gone. A missing thread keeps the head it last recorded.
+func (d *Dispatcher) setLedgerHead(ctx context.Context, ledger string, source contracts.ThreadID, head string) error {
+	if d.engine == nil || head == "" {
+		return nil
+	}
+	ids := []contracts.ThreadID{contracts.ThreadID(ledger)}
+	if source != "" && source != ids[0] {
+		ids = append(ids, source)
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		st, err := d.engine.State(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !st.Exists {
+			continue
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdArtifactHeadSet, ThreadID: id,
+			ArtifactHead: &contracts.ArtifactHeadSet{Head: head},
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -186,7 +223,10 @@ func artifactChanges(s *worktree.Snapshot) *artifact.Changes {
 	if s == nil {
 		return nil
 	}
-	c := &artifact.Changes{Branch: s.Branch, Head: s.Head, Base: s.Base, Patch: string(s.Patch)}
+	c := &artifact.Changes{
+		Branch: s.Branch, Head: s.Head, Base: s.Base, Patch: string(s.Patch),
+		PatchSHA256: s.PatchSHA256, PatchTruncated: s.PatchTruncated,
+	}
 	for _, f := range s.Files {
 		c.Files = append(c.Files, artifact.FileChange{Path: f.Path, Added: f.Added, Removed: f.Removed})
 	}

@@ -68,6 +68,7 @@ const (
 	EvtCheckpointCaptured      EventType = "thread.checkpoint-captured"
 	EvtThreadRewound           EventType = "thread.rewound"
 	EvtWorkflowRunSet          EventType = "thread.workflow-set"
+	EvtArtifactHeadSet         EventType = "thread.artifact-head-set"
 )
 
 // EventPayload is implemented by every concrete event payload. The unexported
@@ -201,6 +202,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[ThreadControlled](data)
 	case EvtWorkflowRunSet:
 		return decodePayload[WorkflowRunSet](data)
+	case EvtArtifactHeadSet:
+		return decodePayload[ArtifactHeadSet](data)
 	case EvtTaskAdded:
 		return decodePayload[TaskAdded](data)
 	case EvtTaskStatusChanged:
@@ -652,6 +655,14 @@ type WorkflowRunSet struct {
 }
 
 func (WorkflowRunSet) eventType() EventType { return EvtWorkflowRunSet }
+
+// ArtifactHeadSet records the hash of the latest record in the artifact ledger
+// a thread roots, so an audit can tell a truncated tail from a clean ledger.
+type ArtifactHeadSet struct {
+	Head string `json:"head"`
+}
+
+func (ArtifactHeadSet) eventType() EventType { return EvtArtifactHeadSet }
 
 // TaskStatus is where a task on a thread's agreed list stands. Statuses are
 // set by the leads as they judge progress; they are not derived from agent runs.

@@ -140,6 +140,7 @@ type stageOutput struct {
 	ledger string
 	art    artifact.Artifact
 	with   []artifact.Artifact
+	source contracts.ThreadID
 }
 
 // arts is every artifact the output carries, the stage's own first.
@@ -172,11 +173,15 @@ func (d *Dispatcher) recordStage(ctx context.Context, st *domain.ThreadState, a 
 		return stageOutput{}, err
 	}
 	a.ThreadID, a.Turn, a.Title, a.Inputs = string(st.ID), st.Turn, st.Title, inputs
+	a.Runtimes = d.threadRuntimes(st)
 	rec, err := d.recordArtifact(ctx, ledger, a)
 	if err != nil {
 		return stageOutput{}, err
 	}
-	return stageOutput{ledger: ledger, art: rec}, nil
+	if err := d.setLedgerHead(ctx, ledger, st.ID, rec.Hash); err != nil {
+		return stageOutput{}, fmt.Errorf("the stage's artifact was recorded but its ledger head was not: %w", err)
+	}
+	return stageOutput{ledger: ledger, art: rec, source: st.ID}, nil
 }
 
 // pipelineLedger is the ledger a pipeline's artifacts share: the one the stage
@@ -242,13 +247,17 @@ func (d *Dispatcher) stageArtifact(ctx context.Context, st *domain.ThreadState) 
 	return a, nil
 }
 
-// sendHandoff records the delivery of what so carries to target, then runs the
-// turn there. The delivery is written first: when it cannot be recorded, nothing
-// is sent.
+// sendHandoff records the delivery of what so carries to target, anchors the
+// ledger head it produced, then runs the turn there. The delivery is written
+// first: when it cannot be recorded, nothing is sent.
 func (d *Dispatcher) sendHandoff(ctx context.Context, so stageOutput, target contracts.ThreadID, text string, created bool) (any, error) {
 	text = so.turn(text)
-	if err := d.recordDelivery(ctx, so.ledger, string(target), text, so.arts()); err != nil {
+	del, err := d.recordDelivery(ctx, so.ledger, string(target), text, so.arts())
+	if err != nil {
 		return nil, err
+	}
+	if err := d.setLedgerHead(ctx, so.ledger, so.source, del.Hash); err != nil {
+		return nil, fmt.Errorf("thread %s was not sent the artifact: its ledger head was not recorded: %w", target, err)
 	}
 	return d.pipelineSend(ctx, target, text, created)
 }

@@ -306,6 +306,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// the workflow runner's to know, since it is the only caller.
 		return []contracts.EventPayload{contracts.WorkflowRunSet{RunID: cmd.WorkflowRun}}, nil
 
+	case contracts.CmdArtifactHeadSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.ArtifactHead == nil || strings.TrimSpace(cmd.ArtifactHead.Head) == "" {
+			return nil, fmt.Errorf("%w: artifact head is required", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.ArtifactHeadSet{Head: cmd.ArtifactHead.Head}}, nil
+
 	case contracts.CmdModelSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound

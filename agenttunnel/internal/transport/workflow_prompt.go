@@ -208,18 +208,36 @@ func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id str
 				return "", nil, fmt.Errorf("the output of %s: %w", wfLabel(n), err)
 			}
 			arts = append(arts, a)
+			if n.Kind == workflow.KindPrompt {
+				// The prompt is already at the top of the turn; its artifact is
+				// still carried and delivered, just not repeated.
+				continue
+			}
 			switch {
 			case a.Kind == artifact.KindDecision:
 				fmt.Fprintf(&b, "\n\n## Decision from %s\n", wfLabel(n))
-				if a.ThreadID != "" {
-					b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
+				if n.Kind == workflow.KindCompare && nr.Winner != "" {
+					fmt.Fprintf(&b, "Winner: %s\n", nr.Winner)
+					if winner := r.NodeByKey(nr.Winner); winner != nil {
+						if tid := d.wfThreadOf(r, winner.ID); tid != "" {
+							b.WriteString(d.wfThreadNote(ctx, tid))
+						}
+					}
 				}
 			case n.Kind == workflow.KindCompare:
-				fmt.Fprintf(&b, "\n\n## Decision from %s\nWinner: %s\n", wfLabel(n), nr.Winner)
-				if winner := r.NodeByKey(nr.Winner); winner != nil {
-					if tid := d.wfThreadOf(r, winner.ID); tid != "" {
-						b.WriteString(d.wfThreadNote(ctx, tid))
+				fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)
+				if nr.Decision == "" {
+					// No human pick: the compare's own artifact names the winner.
+					if nr.Winner != "" {
+						fmt.Fprintf(&b, "Winner: %s\n", nr.Winner)
 					}
+					if winner := r.NodeByKey(nr.Winner); winner != nil {
+						if tid := d.wfThreadOf(r, winner.ID); tid != "" {
+							b.WriteString(d.wfThreadNote(ctx, tid))
+						}
+					}
+				} else if a.ThreadID != "" {
+					b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
 				}
 			default:
 				fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)

@@ -67,6 +67,9 @@ const (
 	// CmdWorkflowRunSet is the workflow runner's: it records on a thread the
 	// run the thread shows. Clients start runs through workflow.run instead.
 	CmdWorkflowRunSet CommandType = "thread.workflow.set"
+	// CmdArtifactHeadSet records on the thread that roots a pipeline ledger the
+	// hash of the ledger's latest record, so verifying catches a truncated tail.
+	CmdArtifactHeadSet CommandType = "thread.artifact-head.set"
 )
 
 // IsBuiltinRole reports whether id names a role every daemon registers. The
@@ -165,6 +168,7 @@ type Command struct {
 	Schedule        *ScheduleSpec              `json:"schedule,omitempty"`
 	Controller      ThreadID                   `json:"controller,omitempty"`
 	WorkflowRun     string                     `json:"workflowRun,omitempty"`
+	ArtifactHead    *ArtifactHeadSet           `json:"artifactHead,omitempty"`
 	TaskAdd         *TaskAdded                 `json:"taskAdd,omitempty"`
 	TaskStatus      *TaskStatusChanged         `json:"taskStatus,omitempty"`
 	Dispatch        *DispatchTask              `json:"dispatch,omitempty"`

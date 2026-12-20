@@ -440,6 +440,10 @@ func TestCreateForkCarriesUncommittedWorkAndLeavesSourceAlone(t *testing.T) {
 	if err := os.Remove(filepath.Join(src.Path, "committed.txt")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(src.Path, ".deliverables", "th_source0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(src.Path, filepath.Join(".deliverables", "th_source0", "copy.md"), "copy\n")
 	before := runGit(t, src.Path, "status", "--porcelain")
 
 	fork, err := CreateFork(ctx, repo, "fork", "th_fork0000", src)
@@ -460,6 +464,9 @@ func TestCreateForkCarriesUncommittedWorkAndLeavesSourceAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fork.Path, "committed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a file deleted in the source is still in the fork: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fork.Path, ".deliverables")); !os.IsNotExist(err) {
+		t.Fatalf("the fork copied the deliverables folder: %v", err)
 	}
 	if after := runGit(t, src.Path, "status", "--porcelain"); after != before {
 		t.Fatalf("source status changed:\n%s\nwant\n%s", after, before)

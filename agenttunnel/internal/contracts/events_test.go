@@ -55,6 +55,7 @@ func TestEventPayloadsRoundTrip(t *testing.T) {
 		InterviewSet{Enabled: true},
 		InterviewSet{Enabled: true, URL: "https://github.com/o/r/pull/7", Checkouts: []Checkout{{URL: "https://github.com/o/r/pull/8", Worktree: WorktreeRef{Path: "/wt/8", Branch: "b8", Base: "main"}}}, Agents: 3},
 		WorkflowRunSet{RunID: "run-1a2b3c4d5e6f"},
+		ArtifactHeadSet{Head: "abc123"},
 	}
 
 	for _, payload := range payloads {

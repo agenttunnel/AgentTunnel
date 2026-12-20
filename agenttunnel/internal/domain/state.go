@@ -216,8 +216,11 @@ type ThreadState struct {
 	// WorkflowRun is the id of the workflow run this thread shows: the one its
 	// composer started or the one it was opened for. Empty for an ordinary
 	// thread. The run itself lives in the workflow store.
-	WorkflowRun string    `json:"workflowRun,omitempty"`
-	Messages    []Message `json:"messages"`
+	WorkflowRun string `json:"workflowRun,omitempty"`
+	// ArtifactHead is the hash of the latest record in the artifact ledger this
+	// thread roots: a pipeline ledger is named by its first stage's thread id.
+	ArtifactHead string    `json:"artifactHead,omitempty"`
+	Messages     []Message `json:"messages"`
 	// Checkpoints are the workspace snapshots of recent turns, oldest first,
 	// capped at contracts.MaxCheckpoints.
 	Checkpoints []contracts.Checkpoint `json:"checkpoints,omitempty"`

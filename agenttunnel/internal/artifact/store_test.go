@@ -53,9 +53,9 @@ func mustAppend(t *testing.T, s *Store, ledger string, a Artifact) Artifact {
 	return got
 }
 
-func mustVerifyOK(t *testing.T, s *Store, ledger string, heads []string) Report {
+func mustVerifyOK(t *testing.T, s *Store, ledger string, anchors map[string]string) Report {
 	t.Helper()
-	r := s.Verify(ledger, heads)
+	r := s.Verify(ledger, anchors)
 	if !r.OK {
 		t.Fatalf("Verify: %s", r.Problem)
 	}
@@ -99,7 +99,7 @@ func TestChainVerifiesAcrossArtifactsAndDeliveries(t *testing.T) {
 	if a1.PrevHash != "" || !strings.HasPrefix(a1.ID, "art-") || a1.ID != "art-"+a1.Hash[:12] {
 		t.Fatalf("first artifact id %q prev %q", a1.ID, a1.PrevHash)
 	}
-	r := mustVerifyOK(t, s, "run-1", []string{a1.Hash, a3.Hash})
+	r := mustVerifyOK(t, s, "run-1", map[string]string{a1.ID: a1.Hash, a3.ID: a3.Hash})
 	if r.Records != 4 || r.Head != a3.Hash {
 		t.Fatalf("report = %+v", r)
 	}
@@ -122,14 +122,14 @@ func TestTamperIsReported(t *testing.T) {
 			lines := fileLines(t, dir, "run")
 			writeLines(t, dir, "run", []string{lines[0], lines[2]})
 		}, "removed or reordered"},
+		{"records reordered", func(t *testing.T, dir string) {
+			lines := fileLines(t, dir, "run")
+			writeLines(t, dir, "run", []string{lines[1], lines[0], lines[2]})
+		}, "removed or reordered"},
 		{"unknown field in a record", func(t *testing.T, dir string) {
 			lines := fileLines(t, dir, "run")
 			lines[1] = strings.Replace(lines[1], `"body":"second"`, `"body":"second","extra":true`, 1)
 			writeLines(t, dir, "run", lines)
-		}, "removed or reordered"},
-		{"records reordered", func(t *testing.T, dir string) {
-			lines := fileLines(t, dir, "run")
-			writeLines(t, dir, "run", []string{lines[1], lines[0], lines[2]})
 		}, "removed or reordered"},
 	}
 	for _, tc := range cases {
@@ -161,11 +161,11 @@ func TestTruncatedTailIsOnlyCaughtWithAnchor(t *testing.T) {
 	if r := mustVerifyOK(t, s, "run", nil); r.Records != 2 || r.Head != a2.Hash {
 		t.Fatalf("unanchored report = %+v", r)
 	}
-	r := s.Verify("run", []string{a1.Hash, a3.Hash})
-	if r.OK || !strings.Contains(r.Problem, "anchor "+a3.Hash+" is missing") {
+	r := s.Verify("run", map[string]string{a1.ID: a1.Hash, a3.ID: a3.Hash})
+	if r.OK || !strings.Contains(r.Problem, "anchor "+a3.ID+" is missing") {
 		t.Fatalf("anchored Verify = %+v", r)
 	}
-	if r := s.Verify("run", []string{"not-the-hash"}); r.OK || !strings.Contains(r.Problem, "anchor not-the-hash is missing") {
+	if r := s.Verify("run", map[string]string{a2.ID: "not-the-hash"}); r.OK || !strings.Contains(r.Problem, "has hash") {
 		t.Fatalf("wrong anchor hash Verify = %+v", r)
 	}
 }
@@ -344,7 +344,7 @@ func TestReopenContinuesTheChain(t *testing.T) {
 	if a2.Seq != 2 || a2.PrevHash != a1.Hash {
 		t.Fatalf("after reopen seq %d prev %q", a2.Seq, a2.PrevHash)
 	}
-	mustVerifyOK(t, reopened, "run", []string{a1.Hash})
+	mustVerifyOK(t, reopened, "run", map[string]string{a1.ID: a1.Hash})
 	got, err := reopened.Get("run", a1.ID)
 	if err != nil || got.Body != "first" {
 		t.Fatalf("Get after reopen = %+v, %v", got, err)
@@ -434,6 +434,108 @@ func TestDeliverRejectsEmptyThreadBeforeTouchingDisk(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "run.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("ledger file created by a refused delivery: %v", err)
+	}
+}
+
+// Repeated decisions with the same action and text are distinct records: their
+// inputs change across a revision cycle, so they must not dedupe onto the old one.
+func TestRepeatedDecisionsAreDistinctRecords(t *testing.T) {
+	s, dir := openStore(t)
+	first := Artifact{Kind: KindDecision, Node: "gate", Title: "Decision: Gate", Author: "user", Body: "approve", Inputs: []string{"art-old"}}
+	a1 := mustAppend(t, s, "run", first)
+	before := len(fileLines(t, dir, "run"))
+
+	again := first
+	again.Inputs = []string{"art-new"}
+	a2 := mustAppend(t, s, "run", again)
+	if a2.ID == a1.ID || a2.Revision != 2 || len(a2.Inputs) != 1 || a2.Inputs[0] != "art-new" {
+		t.Fatalf("second decision = %+v, want a new revision naming art-new (first %+v)", a2, a1)
+	}
+	if after := len(fileLines(t, dir, "run")); after != before+1 {
+		t.Fatalf("second decision wrote %d lines, was %d", after, before)
+	}
+	mustVerifyOK(t, s, "run", nil)
+}
+
+// Node names are part of deliverable file names, so the store rejects names
+// that could traverse out of the folder; an empty node stays allowed.
+func TestNodeNamesMustBeSafe(t *testing.T) {
+	s, _ := openStore(t)
+	for _, node := range []string{"../escape", "a/b", "Upper", "-lead", "stage_1", ".."} {
+		if _, err := s.Append("run", sample(node, "t", 1, "x")); err == nil {
+			t.Errorf("Append accepted node %q", node)
+		}
+	}
+	if _, err := s.Append("run", sample("", "t", 1, "x")); err != nil {
+		t.Fatalf("empty node refused: %v", err)
+	}
+}
+
+// Another store instance appending to the same ledger is picked up from the
+// tail without reloading the whole chain.
+func TestExternalAppendIsReadFromTheTail(t *testing.T) {
+	s1, dir := openStore(t)
+	a1 := mustAppend(t, s1, "run", sample("a", "t1", 1, "one"))
+
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := mustAppend(t, s2, "run", sample("b", "t1", 1, "two"))
+
+	list, err := s1.List("run")
+	if err != nil || len(list.Artifacts) != 2 || list.Artifacts[1].ID != a2.ID {
+		t.Fatalf("List after an external append = %+v, %v; want both artifacts", list, err)
+	}
+	if r := s1.Verify("run", map[string]string{a1.ID: a1.Hash, a2.ID: a2.Hash}); !r.OK {
+		t.Fatalf("Verify after an external append = %+v", r)
+	}
+}
+
+// The parsed-ledger cache is bounded: loading more ledgers than the limit keeps
+// the most recently used ones and reloads an evicted ledger from disk.
+func TestLedgerCacheIsBounded(t *testing.T) {
+	s, _ := openStore(t)
+	for i := 0; i < ledgerCacheLimit+5; i++ {
+		mustAppend(t, s, fmt.Sprintf("run-%d", i), sample("a", "t", 1, "body"))
+	}
+	if len(s.ledgers) > ledgerCacheLimit {
+		t.Fatalf("cache holds %d ledgers, want at most %d", len(s.ledgers), ledgerCacheLimit)
+	}
+	oldest := "run-0"
+	if _, ok := s.ledgers[oldest]; ok {
+		t.Fatal("the oldest ledger stayed cached past the limit")
+	}
+	led, err := s.List(oldest)
+	if err != nil || len(led.Artifacts) != 1 {
+		t.Fatalf("reloading an evicted ledger = %+v, %v", led, err)
+	}
+	if len(s.ledgers) > ledgerCacheLimit {
+		t.Fatalf("cache holds %d ledgers after reload", len(s.ledgers))
+	}
+	if _, ok := s.ledgers[oldest]; !ok {
+		t.Fatal("the reloaded ledger was not cached")
+	}
+	mustAppend(t, s, oldest, sample("b", "t", 1, "more"))
+	if led, err := s.List(oldest); err != nil || len(led.Artifacts) != 2 {
+		t.Fatalf("append after eviction = %+v, %v", led, err)
+	}
+	if r := s.Verify(oldest, nil); !r.OK {
+		t.Fatalf("Verify after eviction = %+v", r)
+	}
+}
+
+// Audit returns the ledger and its verification from one parsed snapshot.
+func TestAuditReturnsLedgerAndVerification(t *testing.T) {
+	s, _ := openStore(t)
+	a := mustAppend(t, s, "run", sample("a", "t1", 1, "one"))
+	led, rep, err := s.Audit("run", map[string]string{a.ID: a.Hash})
+	if err != nil || !rep.OK || len(led.Artifacts) != 1 || led.Artifacts[0].ID != a.ID {
+		t.Fatalf("Audit = %+v, %+v, %v", led, rep, err)
+	}
+	_, missing, err := s.Audit("run", map[string]string{"art-missing": "hash"})
+	if err != nil || missing.OK || !strings.Contains(missing.Problem, "anchor art-missing is missing") {
+		t.Fatalf("Audit with a missing anchor = %+v, %v", missing, err)
 	}
 }
 
