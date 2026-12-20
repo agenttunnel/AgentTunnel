@@ -12,6 +12,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -173,6 +174,9 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workflows: %w", err)
 	}
+	// Kubernetes clusters are read through the local tsh/kubectl CLIs; the
+	// daemon only keeps its own Teleport kubeconfig under the state dir.
+	clusterService := clusters.New(clusters.Options{StateDir: opts.StateDir})
 
 	// One quota reader, shared by the usage panel and Autopilot, so they share
 	// its cache.
@@ -296,6 +300,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Attachments:    attachStore,
 		Checkpoints:    checkpointStore,
 		Knowledge:      graph,
+		Clusters:       clusterService,
 		AutopilotServe: autopilotServe,
 		Workflows:      workflows,
 		BaseCtx:        ctx,

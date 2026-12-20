@@ -78,6 +78,7 @@ import { StatsPage } from "./components/StatsPage";
 import { WorktreesPage } from "./components/WorktreesPage";
 import { DeliverablesPage } from "./components/DeliverablesPage";
 import { PullRequestsPage } from "./components/PullRequestsPage";
+import { ClustersPage } from "./components/ClustersPage";
 import { PrunePrompt } from "./components/PrunePrompt";
 import { pruneReady, worktreeRows } from "./lib/worktrees";
 import { DocLinkContext, Markdown } from "./components/Markdown";
@@ -3647,6 +3648,39 @@ export default function App() {
     if (place) openWorktreeThread(place, t.id);
     else selectThread(t.id);
   };
+  /** Starts a General thread from the Clusters page with cluster context in its
+   * composer. With send, the prompt goes out as the first turn; without it the
+   * context waits in the draft while the user writes the task. */
+  const startClusterThread = useLatestCallback(async (prompt: string, send: boolean) => {
+    const rpc = rpcRef.current;
+    if (!rpc) return;
+    try {
+      const created = await rpc.call<{ threadId: string }>("thread.create", createParams(GENERAL_ID));
+      const list = await rpc.call<ThreadSummary[]>("thread.list");
+      setThreads(list);
+      setDrafts((prev) => ({ ...prev, [draftKeyOf(GENERAL_ID, created.threadId)]: prompt }));
+      setSetupReadyId(created.threadId);
+      if (send) setAutoSend(created.threadId);
+      pendingTab.current = { threadId: created.threadId, tab: "chat" };
+      openWorktreeThread(GENERAL_ID, created.threadId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e), null);
+    }
+  });
+  /** Adds cluster context to an existing thread's composer draft and opens it
+   * on the chat tab so the user can add their task and send. */
+  const attachClusterContext = useLatestCallback((threadId: string, text: string) => {
+    const target = threads.find((x) => x.id === threadId);
+    if (!target) return;
+    const place = target.general ? GENERAL_ID : (target.projectId ?? null);
+    const key = draftKeyOf(place, target.id);
+    setDrafts((prev) => {
+      const cur = prev[key] ?? "";
+      return { ...prev, [key]: cur.trim() ? `${cur.trimEnd()}\n\n${text}\n\n` : `${text}\n\n` };
+    });
+    pendingTab.current = { threadId: target.id, tab: "chat" };
+    goToThread(target);
+  });
   // A run's node thread, opened from a run view (the Workflows page's or the
   // thread's own copy of it): the run knows only the id.
   const openRunNodeThread = useLatestCallback((threadId: string) => {
@@ -4093,6 +4127,35 @@ export default function App() {
             </div>
           </div>
           <StatsPage rpc={rpcRef.current} />
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+
+  // Kubernetes clusters are environment-wide, managed through Teleport, and
+  // feed cluster data to threads as context for investigation.
+  if (!projectId && homePage === "clusters") {
+    return (
+      <div className="screen">
+        {linkBanner}
+        {titlebar}
+        <div className="screen-body k8s-screen">
+          <div className="screen-head">
+            <div className="screen-title">
+              <h2>Clusters</h2>
+              <p className="screen-sub">
+                Kubernetes clusters across Teleport and kubeconfig, with AI threads to investigate them
+              </p>
+            </div>
+          </div>
+          <ClustersPage
+            rpc={rpcRef.current}
+            threads={threads}
+            onStartThread={(prompt) => startClusterThread(prompt, true)}
+            onNewThreadDraft={(text) => startClusterThread(text, false)}
+            onAttachContext={attachClusterContext}
+          />
         </div>
         {overlays}
       </div>

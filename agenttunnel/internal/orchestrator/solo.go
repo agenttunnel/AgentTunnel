@@ -310,6 +310,8 @@ func soloInstructions(handoff string, subthreads bool, prBase string) string {
 	b.WriteString(knowledgeHelp)
 	b.WriteString("\n\n")
 	b.WriteString(orchestratorDecisionHelp)
+	b.WriteString("\n\n## Cluster tool\n")
+	b.WriteString(clusterToolsHelp)
 	b.WriteString("\n\n## Improvements to this harness\n")
 	b.WriteString(improveHelp)
 	return b.String()

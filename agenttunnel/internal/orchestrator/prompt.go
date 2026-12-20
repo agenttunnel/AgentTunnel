@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -99,6 +100,9 @@ const improveHelp = "If something about this harness made the work harder — a 
 	"  \"$AT_TOOL\" tool improve --text \"<what to change and why>\"\n\n" +
 	"Suggestions land in the inherited context's improvements ledger; keep them about AgentTunnel itself, not this project."
 
+// clusterToolsHelp documents the Kubernetes cluster tool for every agent shape.
+const clusterToolsHelp = clusters.AgentHelp
+
 // fluidUIHelp documents the experimental fluid UI for every agent shape. The
 // desktop renders a ```fluid fence as a sandboxed HTML page in the thread; the
 // fence name keeps ```html free for showing HTML source as code.
@@ -190,6 +194,8 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString(askHelp)
 	st.WriteString("\n")
 	st.WriteString(knowledgeHelp)
+	st.WriteString("\n")
+	st.WriteString(clusterToolsHelp)
 	st.WriteString("\n")
 	st.WriteString(improveHelp)
 	st.WriteString("\n")
@@ -491,6 +497,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
 	section(&b, "Improvements to this harness")
 	b.WriteString(improveHelp)
+	section(&b, "Cluster tool")
+	b.WriteString(clusterToolsHelp)
 	section(&b, "Asking the human")
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")
