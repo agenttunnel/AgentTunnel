@@ -19,6 +19,7 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/deps"
@@ -93,6 +94,9 @@ type DispatcherDeps struct {
 	Checkpoints *checkpoint.Store
 	// Knowledge is the environment's knowledge graph; nil leaves it unavailable.
 	Knowledge *knowledge.Graph
+	// Clusters reads the user's Kubernetes clusters through the local
+	// kubectl/tsh CLIs; nil leaves the Clusters page and cluster tool unavailable.
+	Clusters *clusters.Service
 	// AutopilotServe runs the decision model when Autopilot asks for it; nil
 	// leaves serving unavailable.
 	AutopilotServe *autopilot.Server
@@ -196,6 +200,7 @@ type Dispatcher struct {
 	attach         *attachments.Store
 	checkpoints    *checkpoint.Store
 	knowledge      *knowledge.Graph
+	clusters       *clusters.Service
 	autopilotServe *autopilot.Server
 	workflows      *workflow.Store
 	// fetch brings url and repo sources into a thread's folder; the zero value
@@ -303,6 +308,7 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 		attach:         d.Attachments,
 		checkpoints:    d.Checkpoints,
 		knowledge:      d.Knowledge,
+		clusters:       d.Clusters,
 		autopilotServe: d.AutopilotServe,
 		workflows:      d.Workflows,
 		clock:          d.Clock,

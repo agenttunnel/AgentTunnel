@@ -238,6 +238,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	case toolbox.KindImprove:
 		s.handleImproveCall(w, r, req)
 		return
+	case toolbox.KindCluster:
+		s.handleClusterCall(w, r, req)
+		return
 	}
 
 	// Peer messages are delivered immediately rather than queued in the tool
@@ -439,6 +442,16 @@ type toolCallRequest struct {
 	NodeKind string   `json:"nodeKind"`
 	Node     string   `json:"node"`
 	Links    []string `json:"links"`
+	// Cluster, Action, Resource, Namespace, Container, Tail and AllNamespaces
+	// shape a cluster tool call; Name is the object name for describe/yaml/logs
+	// and TimeoutSec bounds the kubectl action.
+	Cluster       string `json:"cluster"`
+	Action        string `json:"action"`
+	Resource      string `json:"resource"`
+	Namespace     string `json:"namespace"`
+	Container     string `json:"container"`
+	Tail          int    `json:"tail"`
+	AllNamespaces bool   `json:"allNamespaces"`
 }
 
 // handleReviewCall applies a review-comment, review-reply or review-resolve call

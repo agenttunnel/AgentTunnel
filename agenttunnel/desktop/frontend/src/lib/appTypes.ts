@@ -215,7 +215,19 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "pulls" | "deliverables" | "stats" | "knowledge" | "workflows";
+export type HomePage =
+  | "home"
+  | "projects"
+  | "threads"
+  | "inherited"
+  | "orchestrator"
+  | "worktrees"
+  | "clusters"
+  | "pulls"
+  | "deliverables"
+  | "stats"
+  | "knowledge"
+  | "workflows";
 export const HOME_LABEL: Record<HomePage, string> = {
   home: "Home",
   projects: "Projects",
@@ -223,6 +235,7 @@ export const HOME_LABEL: Record<HomePage, string> = {
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  clusters: "Clusters",
   pulls: "Pull requests",
   deliverables: "Deliverables",
   stats: "Stats",
