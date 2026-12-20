@@ -889,6 +889,53 @@ func TestArtifactsRecordTheRuntimeActuallyUsed(t *testing.T) {
 	}
 }
 
+// A two-lead team expands sparse per-lead overrides over the lead count with
+// the orchestrator role's runtime, and a thread-scoped role override wins over
+// the daemon settings for every lead that inherits it.
+func TestThreadRuntimesExpandsLeadsAndThreadRoleOverride(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	f.disp.settings.SetRoleConfig(contracts.RoleOrchestrator, settings.RoleConfig{
+		Harness: contracts.HarnessOpenCode, Model: "global-model",
+	})
+	id := f.createThread("Team", false)
+	f.mustCall("thread.setLeads", map[string]any{"threadId": id, "count": 2})
+	f.mustCall("thread.setLeadRuntime", map[string]any{
+		"threadId": id, "index": 1, "harness": "claude", "model": "opus", "variant": "high",
+	})
+
+	got := f.disp.threadRuntimes(f.state(id))
+	want := []contracts.LeadRuntime{
+		{Harness: contracts.HarnessOpenCode, Model: "global-model"},
+		{Harness: contracts.HarnessClaude, Model: "opus", Variant: "high"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("runtimes = %+v, want %+v", got, want)
+	}
+
+	// A harness-only thread role override drops the settings model it replaces.
+	f.mustCall("thread.setRoleRuntime", map[string]any{
+		"threadId": id, "role": string(contracts.RoleOrchestrator), "harness": "codex",
+	})
+	got = f.disp.threadRuntimes(f.state(id))
+	want = []contracts.LeadRuntime{
+		{Harness: contracts.HarnessCodex},
+		{Harness: contracts.HarnessClaude, Model: "opus", Variant: "high"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("runtimes after harness-only role override = %+v, want %+v", got, want)
+	}
+
+	// A same-harness override keeps the setting's harness and replaces its model.
+	f.mustCall("thread.setRoleRuntime", map[string]any{
+		"threadId": id, "role": string(contracts.RoleOrchestrator),
+		"harness": string(contracts.HarnessOpenCode), "model": "thread-model",
+	})
+	got = f.disp.threadRuntimes(f.state(id))
+	if got[0].Harness != contracts.HarnessOpenCode || got[0].Model != "thread-model" {
+		t.Fatalf("same-harness role override = %+v, want opencode/thread-model", got[0])
+	}
+}
+
 // A refused decision neither backfills a finished legacy run nor appends its
 // gates' decisions, and backfilling an active legacy run twice reuses the
 // decision record already in the ledger.

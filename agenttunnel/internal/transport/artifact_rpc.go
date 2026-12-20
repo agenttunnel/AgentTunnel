@@ -177,7 +177,10 @@ func (d *Dispatcher) auditOf(ctx context.Context, ledger string) (artifact.Ledge
 	}
 	for _, id := range ledgerThreads(l, ledger) {
 		st, err := d.engine.State(ctx, contracts.ThreadID(id))
-		if err != nil || st.ArtifactHead == "" || ledgerHasHash(l, st.ArtifactHead) {
+		if err != nil {
+			return artifact.Ledger{}, artifact.Report{}, err
+		}
+		if st.ArtifactHead == "" || ledgerHasHash(l, st.ArtifactHead) {
 			continue
 		}
 		r = artifact.Report{

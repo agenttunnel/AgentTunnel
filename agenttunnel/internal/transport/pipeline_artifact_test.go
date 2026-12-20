@@ -1,7 +1,9 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
@@ -532,5 +535,45 @@ func TestArtifactRPCVerifiesRunAnchorsAndReportsTampering(t *testing.T) {
 				t.Fatalf("audit export after %s does not report the failure:\n%s", tc.name, content)
 			}
 		})
+	}
+}
+
+// failingLoadStore fails Load for one thread, standing in for an unreadable
+// thread state while auditing a pipeline ledger.
+type failingLoadStore struct {
+	domain.EventStore
+	fail contracts.ThreadID
+}
+
+func (s failingLoadStore) Load(ctx context.Context, id contracts.ThreadID) ([]contracts.Event, error) {
+	if id == s.fail {
+		return nil, errors.New("thread store unreadable")
+	}
+	return s.EventStore.Load(ctx, id)
+}
+
+// A pipeline ledger whose anchored thread state cannot be read fails the audit
+// instead of skipping that thread's anchor and reporting a passing verification.
+func TestArtifactAuditFailsWhenAnchoredThreadIsUnreadable(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	arts := openArtifactStore(t)
+	f.disp.artifacts = arts
+	eng := domain.NewEngine(failingLoadStore{EventStore: domain.NewMemoryStore(), fail: "t1"}, nil)
+	eng.Start(context.Background())
+	t.Cleanup(eng.Close)
+	f.disp.engine = eng
+
+	const ledger = "pipe1"
+	if _, err := arts.Append(ledger, artifact.Artifact{
+		Kind: artifact.KindTask, Node: "p", Title: "Task", Author: "user", ThreadID: "t1", Body: "task text",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.call("artifact.list", map[string]any{"runId": ledger}); err == nil || !strings.Contains(err.Error(), "thread store unreadable") {
+		t.Fatalf("artifact.list error = %v, want the thread state read error", err)
+	}
+	if _, err := f.call("artifact.export", map[string]any{"ledger": ledger, "format": "md"}); err == nil || !strings.Contains(err.Error(), "thread store unreadable") {
+		t.Fatalf("artifact.export error = %v, want the thread state read error", err)
 	}
 }

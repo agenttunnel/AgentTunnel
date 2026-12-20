@@ -306,10 +306,9 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 	return nil
 }
 
-// wfSyncHead anchors the run's ledger head at the latest record. When the
-// anchor event has no thread (a workflow run id is not a thread id),
-// wfSyncHead falls back to reading the ledger head; otherwise it records the
-// hash just appended.
+// wfSyncHead anchors the run's ledger head at the latest record. With the hash
+// just appended it records it on the run; without one it reads the ledger head
+// from the store.
 func (d *Dispatcher) wfSyncHead(r *workflow.Run, head string) {
 	if head != "" {
 		r.ArtifactHead = head
@@ -492,35 +491,54 @@ func (d *Dispatcher) wfFetchSources(ctx context.Context, r *workflow.Run, nodeID
 
 // threadRuntimes is the runtime actually used by a thread's turns, read from
 // the state its mode commands recorded: the designer, the plan panel, the solo
-// override, or the leads' overrides. A default orchestrator thread falls back to
-// the orchestrator role's runtime.
+// override, or each lead's sparse override laid over the orchestrator role's
+// runtime.
 func (d *Dispatcher) threadRuntimes(st *domain.ThreadState) []contracts.LeadRuntime {
-	if st != nil {
-		if st.DesignRuntime != nil && st.DesignRuntime.Harness != "" {
-			return []contracts.LeadRuntime{*st.DesignRuntime}
-		}
-		if len(st.PlanRuntimes) > 0 {
-			return slices.Clone(st.PlanRuntimes)
-		}
-		if st.SoloRuntime != nil && st.SoloRuntime.Harness != "" {
-			return []contracts.LeadRuntime{*st.SoloRuntime}
-		}
-		var leads []contracts.LeadRuntime
-		for _, rt := range st.LeadRuntimes {
-			if rt.Harness != "" || rt.Model != "" || rt.Variant != "" {
-				leads = append(leads, rt)
-			}
-		}
-		if len(leads) > 0 {
-			return leads
+	if st == nil {
+		return d.roleRuntimes(nil, contracts.RoleOrchestrator)
+	}
+	if st.DesignRuntime != nil && st.DesignRuntime.Harness != "" {
+		return []contracts.LeadRuntime{*st.DesignRuntime}
+	}
+	if len(st.PlanRuntimes) > 0 {
+		return slices.Clone(st.PlanRuntimes)
+	}
+	if st.SoloRuntime != nil && st.SoloRuntime.Harness != "" {
+		return []contracts.LeadRuntime{*st.SoloRuntime}
+	}
+	var base contracts.LeadRuntime
+	if roles := d.roleRuntimes(st, contracts.RoleOrchestrator); len(roles) > 0 {
+		base = roles[0]
+	}
+	var leads []contracts.LeadRuntime
+	for i := 0; i < st.LeadCount(); i++ {
+		rt := applyRuntimeOverride(base, st.LeadRuntimeFor(i))
+		if rt.Harness != "" || rt.Model != "" || rt.Variant != "" {
+			leads = append(leads, rt)
 		}
 	}
-	return d.roleRuntimes(contracts.RoleOrchestrator)
+	return leads
+}
+
+// applyRuntimeOverride lays an override over rt, the way the runner's lead and
+// role resolution does: overriding the harness drops the inherited model and
+// variant, which belong to the harness they were configured for.
+func applyRuntimeOverride(rt, ov contracts.LeadRuntime) contracts.LeadRuntime {
+	if ov.Harness.Valid() && ov.Harness != rt.Harness {
+		rt.Harness, rt.Model, rt.Variant = ov.Harness, "", ""
+	}
+	if ov.Model != "" {
+		rt.Model = ov.Model
+	}
+	if ov.Variant != "" {
+		rt.Variant = ov.Variant
+	}
+	return rt
 }
 
 // roleRuntimes is the runtime a role runs on: its built-in default with
-// settings overrides applied.
-func (d *Dispatcher) roleRuntimes(id contracts.RoleID) []contracts.LeadRuntime {
+// settings overrides applied, then the thread's own override for the role.
+func (d *Dispatcher) roleRuntimes(st *domain.ThreadState, id contracts.RoleID) []contracts.LeadRuntime {
 	var rt contracts.LeadRuntime
 	for _, role := range contracts.BuiltinRoles() {
 		if role.ID == id {
@@ -539,6 +557,11 @@ func (d *Dispatcher) roleRuntimes(id contracts.RoleID) []contracts.LeadRuntime {
 			if cfg.Variant != "" {
 				rt.Variant = cfg.Variant
 			}
+		}
+	}
+	if st != nil {
+		if ov, ok := st.RoleRuntimeFor(id); ok {
+			rt = applyRuntimeOverride(rt, ov)
 		}
 	}
 	if rt.Harness == "" && rt.Model == "" && rt.Variant == "" {
