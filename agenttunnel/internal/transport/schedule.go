@@ -133,7 +133,7 @@ func (d *Dispatcher) onScheduleEvent(ctx context.Context, ev contracts.Event) {
 // look at the newly waiting thread — a schedule on dependencies that are all
 // finished fires right away.
 func (d *Dispatcher) armSchedule(ctx context.Context, threadID contracts.ThreadID, deps []contracts.ThreadID, prompt string) error {
-	_, err := d.requireThread(ctx, threadID)
+	st, err := d.requireThread(ctx, threadID)
 	if err != nil {
 		return err
 	}
