@@ -89,6 +89,9 @@ func Project(s *ThreadState, e contracts.Event) error {
 	case contracts.WorkflowRunSet:
 		s.WorkflowRun = p.RunID
 
+	case contracts.ArtifactHeadSet:
+		s.ArtifactHead = p.Head
+
 	case contracts.MessageSent:
 		at := e.At
 		if !p.At.IsZero() {

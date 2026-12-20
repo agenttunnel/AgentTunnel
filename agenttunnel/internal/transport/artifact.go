@@ -137,13 +137,13 @@ func writeFileIn(dir, name string, data []byte) error {
 // recordDelivery records that arts went to threadID as the input of its turn,
 // whose text is text. An artifact no thread produced (a task, a decision) gets
 // its readable copies in the first thread that receives it.
-func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) error {
+func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text string, arts []artifact.Artifact) (artifact.Delivery, error) {
 	if d.artifacts == nil {
-		return errors.New("artifacts are unavailable")
+		return artifact.Delivery{}, errors.New("artifacts are unavailable")
 	}
 	led, err := d.artifacts.List(ledger)
 	if err != nil {
-		return err
+		return artifact.Delivery{}, err
 	}
 	seen := map[string]bool{}
 	for _, dl := range led.Deliveries {
@@ -155,8 +155,9 @@ func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text 
 	for _, a := range arts {
 		ids = append(ids, a.ID)
 	}
-	if _, err := d.artifacts.Deliver(ledger, artifact.Delivery{ThreadID: threadID, Artifacts: ids, PromptSHA256: sha256Hex(text)}); err != nil {
-		return err
+	del, err := d.artifacts.Deliver(ledger, artifact.Delivery{ThreadID: threadID, Artifacts: ids, PromptSHA256: sha256Hex(text)})
+	if err != nil {
+		return artifact.Delivery{}, err
 	}
 	for _, a := range arts {
 		if a.ThreadID != "" || seen[a.ID] {
@@ -164,6 +165,38 @@ func (d *Dispatcher) recordDelivery(ctx context.Context, ledger, threadID, text 
 		}
 		if _, err := d.writeArtifactCopies(ctx, a, threadID); err != nil {
 			d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": threadID, "error": err.Error()})
+		}
+	}
+	return del, nil
+}
+
+// setLedgerHead records head on the thread a pipeline ledger is named by and on
+// the stage thread that wrote it, so verification catches a truncated tail even
+// when the root thread is gone. A missing thread keeps the head it last recorded.
+func (d *Dispatcher) setLedgerHead(ctx context.Context, ledger string, source contracts.ThreadID, head string) error {
+	if d.engine == nil || head == "" {
+		return nil
+	}
+	ids := []contracts.ThreadID{contracts.ThreadID(ledger)}
+	if source != "" && source != ids[0] {
+		ids = append(ids, source)
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		st, err := d.engine.State(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !st.Exists {
+			continue
+		}
+		if err := d.engine.Dispatch(ctx, contracts.Command{
+			ID: d.nextID(), Type: contracts.CmdArtifactHeadSet, ThreadID: id,
+			ArtifactHead: &contracts.ArtifactHeadSet{Head: head},
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

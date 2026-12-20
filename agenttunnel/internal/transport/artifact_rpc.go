@@ -51,7 +51,7 @@ func (d *Dispatcher) artifactRPC(ctx context.Context, method string, raw json.Ra
 		if err := decode(raw, &p); err != nil {
 			return nil, err
 		}
-		return d.artifactExport(p.Ledger, p.ID, p.Format)
+		return d.artifactExport(ctx, p.Ledger, p.ID, p.Format)
 	}
 	return nil, fmt.Errorf("unknown artifact method %q", method)
 }
@@ -112,7 +112,7 @@ func (d *Dispatcher) artifactList(ctx context.Context, runID string, threadID co
 	if ledger == "" {
 		return artifactListing{Artifacts: []artifactRow{}, Deliveries: []artifact.Delivery{}, Verify: artifact.Report{OK: true}}, nil
 	}
-	l, r, err := d.auditOf(ledger)
+	l, r, err := d.auditOf(ctx, ledger)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +126,14 @@ func (d *Dispatcher) artifactList(ctx context.Context, runID string, threadID co
 	return out, nil
 }
 
-// auditOf reads a ledger and verifies it. A ledger that belongs to a workflow run
-// is verified against the hashes the run recorded on its nodes, so a truncated
-// tail or a removed artifact is caught.
-func (d *Dispatcher) auditOf(ledger string) (artifact.Ledger, artifact.Report, error) {
-	var anchors map[string]string
+// auditOf reads a ledger and verifies it. A workflow run's ledger is checked
+// against the hashes its nodes recorded and its head; a pipeline ledger is
+// checked against the heads its stages and root thread recorded. Anchors catch
+// a truncated tail or a removed artifact or delivery.
+func (d *Dispatcher) auditOf(ctx context.Context, ledger string) (artifact.Ledger, artifact.Report, error) {
+	anchors := map[string]string{}
+	var head string
+	isRun := false
 	if d.workflows != nil {
 		run, err := d.workflows.GetRun(ledger)
 		switch {
@@ -138,24 +141,93 @@ func (d *Dispatcher) auditOf(ledger string) (artifact.Ledger, artifact.Report, e
 		case err != nil:
 			return artifact.Ledger{}, artifact.Report{}, err
 		default:
-			anchors = map[string]string{}
+			isRun = true
 			for _, nr := range run.Nodes {
-				if nr != nil && nr.Artifact != "" {
+				if nr == nil {
+					continue
+				}
+				if nr.Artifact != "" {
 					anchors[nr.Artifact] = nr.ArtifactHash
 				}
+				if nr.StageArtifact != "" {
+					anchors[nr.StageArtifact] = nr.StageArtifactHash
+				}
 			}
+			head = run.ArtifactHead
 		}
 	}
 	l, r, err := d.artifacts.Audit(ledger, anchors)
 	if err != nil {
 		return artifact.Ledger{}, artifact.Report{}, err
 	}
+	if !r.OK {
+		return l, r, nil
+	}
+	if isRun {
+		if head != "" && !ledgerHasHash(l, head) {
+			r = artifact.Report{
+				Problem: fmt.Sprintf("anchor head %s is missing (the ledger was truncated or its last record removed)", head),
+				Head:    r.Head, Records: r.Records,
+			}
+		}
+		return l, r, nil
+	}
+	if d.engine == nil {
+		return l, r, nil
+	}
+	for _, id := range ledgerThreads(l, ledger) {
+		st, err := d.engine.State(ctx, contracts.ThreadID(id))
+		if err != nil || st.ArtifactHead == "" || ledgerHasHash(l, st.ArtifactHead) {
+			continue
+		}
+		r = artifact.Report{
+			Problem: fmt.Sprintf("anchor head %s is missing (the ledger was truncated or its last record removed)", st.ArtifactHead),
+			Head:    r.Head, Records: r.Records,
+		}
+		return l, r, nil
+	}
 	return l, r, nil
+}
+
+// ledgerThreads lists the threads a pipeline ledger's records name, plus the
+// thread that roots it when its ledger is its own id.
+func ledgerThreads(l artifact.Ledger, ledger string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	add(ledger)
+	for _, a := range l.Artifacts {
+		add(a.ThreadID)
+	}
+	for _, dl := range l.Deliveries {
+		add(dl.ThreadID)
+	}
+	return out
+}
+
+// ledgerHasHash reports whether l holds a record whose hash is h.
+func ledgerHasHash(l artifact.Ledger, h string) bool {
+	for _, a := range l.Artifacts {
+		if a.Hash == h {
+			return true
+		}
+	}
+	for _, dl := range l.Deliveries {
+		if dl.Hash == h {
+			return true
+		}
+	}
+	return false
 }
 
 // artifactExport renders one artifact, or the whole ledger as an audit document,
 // as markdown or as a standalone HTML page.
-func (d *Dispatcher) artifactExport(ledger, id, format string) (any, error) {
+func (d *Dispatcher) artifactExport(ctx context.Context, ledger, id, format string) (any, error) {
 	if ledger == "" {
 		return nil, errors.New("ledger is required")
 	}
@@ -173,7 +245,7 @@ func (d *Dispatcher) artifactExport(ledger, id, format string) (any, error) {
 			title = a.ID
 		}
 	} else {
-		l, r, err := d.auditOf(ledger)
+		l, r, err := d.auditOf(ctx, ledger)
 		if err != nil {
 			return nil, err
 		}

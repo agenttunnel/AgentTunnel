@@ -55,8 +55,9 @@ function useArtifactListing(rpc: Rpc | null, scope: ArtifactScope, reloadKey: un
     });
     flight.current = f;
     f.request();
-    // A thread list is refreshed by its own turn reloadKey; only a run list
-    // follows workflow.changed, and only for its own run.
+    // A run list follows workflow.changed for its own run. A thread list follows
+    // it when the thread's ledger is that run's, which is true for a workflow
+    // stage thread; a pipeline ledger is named by its thread id, so it never matches.
     const off = "runId" in scope ? onWorkflowChange(rpc, scope.runId, () => f.request()) : () => undefined;
     return () => {
       live = false;
@@ -66,6 +67,13 @@ function useArtifactListing(rpc: Rpc | null, scope: ArtifactScope, reloadKey: un
     };
     // The key stands for the scope: a new object with the same key is the same selection.
   }, [rpc, key]);
+
+  const ledger = state?.key === key ? state.listing?.ledger : undefined;
+  const threadScope = key.startsWith("thread:");
+  useEffect(() => {
+    if (!rpc || !threadScope || !ledger) return;
+    return onWorkflowChange(rpc, ledger, () => flight.current?.request());
+  }, [rpc, key, threadScope, ledger]);
 
   // A caller's reloadKey change (a turn ended) refetches. The mount is not a change.
   useEffect(() => {

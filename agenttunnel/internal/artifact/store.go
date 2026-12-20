@@ -25,6 +25,10 @@ var ErrNotFound = errors.New("not found")
 const (
 	maxBody  = 1 << 20   // bytes of Body kept; longer bodies are cut at a rune boundary
 	maxPatch = 256 << 10 // bytes of Changes.Patch kept; PatchSHA256 still covers all of it
+	// ledgerCacheLimit bounds the parsed ledgers kept in memory: the least
+	// recently used ledger is dropped once this many are in use and reloaded
+	// from disk on demand.
+	ledgerCacheLimit = 16
 )
 
 var (
@@ -49,6 +53,7 @@ type Store struct {
 
 	mu           sync.Mutex
 	ledgers      map[string]*ledgerCache
+	order        []string // cached ledger ids, least recently used first
 	threads      map[string]threadRef
 	threadsBuilt bool
 }
@@ -126,6 +131,29 @@ func newLedgerCache(id string) *ledgerCache {
 		revisions: map[artifactKey]int{},
 		latest:    map[turnKey]*Artifact{},
 		delivered: map[string][]string{},
+	}
+}
+
+// useLedger caches c for ledger and marks it most recently used, evicting the
+// least recently used ledger past the limit.
+func (s *Store) useLedger(ledger string, c *ledgerCache) {
+	s.ledgers[ledger] = c
+	if i := slices.Index(s.order, ledger); i >= 0 {
+		s.order = slices.Delete(s.order, i, i+1)
+	}
+	s.order = append(s.order, ledger)
+	for len(s.order) > ledgerCacheLimit {
+		old := s.order[0]
+		s.order = slices.Delete(s.order, 0, 1)
+		delete(s.ledgers, old)
+	}
+}
+
+// dropLedger forgets ledger's cached parse.
+func (s *Store) dropLedger(ledger string) {
+	delete(s.ledgers, ledger)
+	if i := slices.Index(s.order, ledger); i >= 0 {
+		s.order = slices.Delete(s.order, i, i+1)
 	}
 }
 
@@ -261,10 +289,25 @@ func (s *Store) Deliver(ledger string, d Delivery) (Delivery, error) {
 func (s *Store) finishWrite(c *ledgerCache, ledger string) {
 	fi, err := os.Stat(filepath.Join(s.dir, ledger+".jsonl"))
 	if err != nil {
-		delete(s.ledgers, ledger)
+		s.dropLedger(ledger)
 		return
 	}
 	c.modTime = fi.ModTime()
+}
+
+// Head returns the hash of the ledger's latest record, or "" when the ledger
+// is unknown or empty.
+func (s *Store) Head(ledger string) (string, error) {
+	if !idRe.MatchString(ledger) {
+		return "", badLedger(ledger)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.loadLedger(ledger)
+	if err != nil {
+		return "", err
+	}
+	return c.prev, nil
 }
 
 // Get returns the artifact with id from ledger.
@@ -495,7 +538,7 @@ func (s *Store) loadLedger(ledger string) (*ledgerCache, error) {
 	fi, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		c := newLedgerCache(ledger)
-		s.ledgers[ledger] = c
+		s.useLedger(ledger, c)
 		return c, nil
 	}
 	if err != nil {
@@ -503,12 +546,20 @@ func (s *Store) loadLedger(ledger string) (*ledgerCache, error) {
 	}
 	c := s.ledgers[ledger]
 	if c != nil && c.exists && fi.Size() == c.size && fi.ModTime().Equal(c.modTime) {
+		s.useLedger(ledger, c)
 		return c, nil
 	}
+	var loaded *ledgerCache
 	if c != nil && c.exists && c.newline && fi.Size() > c.size {
-		return s.loadLedgerTail(ledger, c, path, fi)
+		loaded, err = s.loadLedgerTail(ledger, c, path, fi)
+	} else {
+		loaded, err = s.loadLedgerFull(ledger, path, fi)
 	}
-	return s.loadLedgerFull(ledger, path, fi)
+	if err != nil {
+		return nil, err
+	}
+	s.useLedger(ledger, loaded)
+	return loaded, nil
 }
 
 func (s *Store) loadLedgerTail(ledger string, c *ledgerCache, path string, fi os.FileInfo) (*ledgerCache, error) {
@@ -538,9 +589,7 @@ func (s *Store) loadLedgerTail(ledger string, c *ledgerCache, path string, fi os
 func (s *Store) loadLedgerFull(ledger, path string, fi os.FileInfo) (*ledgerCache, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		c := newLedgerCache(ledger)
-		s.ledgers[ledger] = c
-		return c, nil
+		return newLedgerCache(ledger), nil
 	}
 	if err != nil {
 		return nil, err
@@ -552,7 +601,6 @@ func (s *Store) loadLedgerFull(ledger, path string, fi os.FileInfo) (*ledgerCach
 	c.modTime = fi.ModTime()
 	c.newline = newline
 	s.addEntries(c, ledger, parseEntries(data, 1, newline))
-	s.ledgers[ledger] = c
 	return c, nil
 }
 

@@ -265,7 +265,12 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 			return err
 		}
 		nr.Turn = 1
-		return d.recordDelivery(ctx, r.ID, string(id), text, arts)
+		del, err := d.recordDelivery(ctx, r.ID, string(id), text, arts)
+		if err != nil {
+			return err
+		}
+		d.wfSyncHead(r, del.Hash)
+		return nil
 	}
 	id := contracts.ThreadID(nr.ThreadID)
 	st, err := d.engine.State(ctx, id)
@@ -293,7 +298,29 @@ func (d *Dispatcher) wfStart(ctx context.Context, r *workflow.Run, nodeID, feedb
 	} else {
 		nr.Turn = prev + 1
 	}
-	return d.recordDelivery(ctx, r.ID, string(id), text, arts)
+	del, err := d.recordDelivery(ctx, r.ID, string(id), text, arts)
+	if err != nil {
+		return err
+	}
+	d.wfSyncHead(r, del.Hash)
+	return nil
+}
+
+// wfSyncHead anchors the run's ledger head at the latest record. When the
+// anchor event has no thread (a workflow run id is not a thread id),
+// wfSyncHead falls back to reading the ledger head; otherwise it records the
+// hash just appended.
+func (d *Dispatcher) wfSyncHead(r *workflow.Run, head string) {
+	if head != "" {
+		r.ArtifactHead = head
+		return
+	}
+	if d.artifacts == nil {
+		return
+	}
+	if h, err := d.artifacts.Head(r.ID); err == nil {
+		r.ArtifactHead = h
+	}
 }
 
 // wfOpenThread creates a node's thread. A node downstream of a stage stacks on
@@ -463,6 +490,63 @@ func (d *Dispatcher) wfFetchSources(ctx context.Context, r *workflow.Run, nodeID
 	}
 }
 
+// threadRuntimes is the runtime actually used by a thread's turns, read from
+// the state its mode commands recorded: the designer, the plan panel, the solo
+// override, or the leads' overrides. A default orchestrator thread falls back to
+// the orchestrator role's runtime.
+func (d *Dispatcher) threadRuntimes(st *domain.ThreadState) []contracts.LeadRuntime {
+	if st != nil {
+		if st.DesignRuntime != nil && st.DesignRuntime.Harness != "" {
+			return []contracts.LeadRuntime{*st.DesignRuntime}
+		}
+		if len(st.PlanRuntimes) > 0 {
+			return slices.Clone(st.PlanRuntimes)
+		}
+		if st.SoloRuntime != nil && st.SoloRuntime.Harness != "" {
+			return []contracts.LeadRuntime{*st.SoloRuntime}
+		}
+		var leads []contracts.LeadRuntime
+		for _, rt := range st.LeadRuntimes {
+			if rt.Harness != "" || rt.Model != "" || rt.Variant != "" {
+				leads = append(leads, rt)
+			}
+		}
+		if len(leads) > 0 {
+			return leads
+		}
+	}
+	return d.roleRuntimes(contracts.RoleOrchestrator)
+}
+
+// roleRuntimes is the runtime a role runs on: its built-in default with
+// settings overrides applied.
+func (d *Dispatcher) roleRuntimes(id contracts.RoleID) []contracts.LeadRuntime {
+	var rt contracts.LeadRuntime
+	for _, role := range contracts.BuiltinRoles() {
+		if role.ID == id {
+			rt = contracts.LeadRuntime{Harness: role.DefaultHarness, Model: role.DefaultModel, Variant: role.DefaultVariant}
+			break
+		}
+	}
+	if d.settings != nil {
+		if cfg, ok := d.settings.RoleConfig(id); ok {
+			if cfg.Harness.Valid() {
+				rt.Harness, rt.Model, rt.Variant = cfg.Harness, "", ""
+			}
+			if cfg.Model != "" {
+				rt.Model = cfg.Model
+			}
+			if cfg.Variant != "" {
+				rt.Variant = cfg.Variant
+			}
+		}
+	}
+	if rt.Harness == "" && rt.Model == "" && rt.Variant == "" {
+		return nil
+	}
+	return []contracts.LeadRuntime{rt}
+}
+
 // wfRuntime is the harness a node runs on: its first own runtime, else the
 // role's configured harness. A node with neither cannot start.
 func (d *Dispatcher) wfRuntime(n *workflow.Node, role contracts.RoleID) (contracts.LeadRuntime, error) {
@@ -603,7 +687,7 @@ func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow
 	}
 	a := artifact.Artifact{
 		Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent", ThreadID: string(st.ID), Turn: st.Turn,
-		Runtimes: n.Runtimes, Body: wfBody(n.Kind, st, out.Report), Vars: out.Vars, Failed: out.Failed,
+		Runtimes: d.threadRuntimes(st), Body: wfBody(n.Kind, st, out.Report), Vars: out.Vars, Failed: out.Failed,
 	}
 	switch n.Kind {
 	case workflow.KindReview:
@@ -632,6 +716,7 @@ func (d *Dispatcher) wfOutcome(ctx context.Context, r *workflow.Run, n *workflow
 	if err != nil {
 		return workflow.Outcome{Failed: true, Note: fmt.Sprintf("could not record the stage's artifact: %v", err)}
 	}
+	d.wfSyncHead(r, "")
 	out.Artifact, out.ArtifactHash = rec.ID, rec.Hash
 	return out
 }
@@ -704,6 +789,7 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
 	for _, existing := range led.Artifacts {
 		if existing.Kind == artifact.KindTask && existing.Node == p.Key {
 			r.Nodes[p.ID].Artifact, r.Nodes[p.ID].ArtifactHash = existing.ID, existing.Hash
+			d.wfSyncHead(r, "")
 			return nil
 		}
 	}
@@ -713,6 +799,7 @@ func (d *Dispatcher) wfRecordTask(ctx context.Context, r *workflow.Run) error {
 	if err != nil {
 		return err
 	}
+	d.wfSyncHead(r, "")
 	r.Nodes[p.ID].Artifact, r.Nodes[p.ID].ArtifactHash = a.ID, a.Hash
 	return nil
 }
@@ -753,12 +840,14 @@ func (d *Dispatcher) wfBackfill(ctx context.Context, r *workflow.Run) error {
 			st = s
 		}
 		body := nr.Report
+		runtimes := n.Runtimes
 		if st != nil {
 			body = wfBody(n.Kind, st, body)
+			runtimes = d.threadRuntimes(st)
 		}
 		a := artifact.Artifact{
 			Kind: kind, Node: n.Key, Title: wfLabel(n), Author: "agent",
-			ThreadID: nr.ThreadID, Turn: nr.Turn, Runtimes: n.Runtimes,
+			ThreadID: nr.ThreadID, Turn: nr.Turn, Runtimes: runtimes,
 			Body: body, Verdict: nr.Verdict, Winner: nr.Winner, Vars: nr.Vars,
 		}
 		if wfChangesNode(n) && st != nil && st.Worktree != nil {
@@ -773,12 +862,30 @@ func (d *Dispatcher) wfBackfill(ctx context.Context, r *workflow.Run) error {
 		if err != nil {
 			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
 		}
+		d.wfSyncHead(r, "")
 		nr.Artifact, nr.ArtifactHash = rec.ID, rec.Hash
+	}
+	led, err := d.artifacts.List(r.ID)
+	if err != nil {
+		return err
 	}
 	for i := range r.Def.Nodes {
 		n := &r.Def.Nodes[i]
 		nr := r.Nodes[n.ID]
 		if n.Kind != workflow.KindHuman || nr == nil || nr.Artifact != "" || nr.Status != workflow.StatusDone {
+			continue
+		}
+		// A crash can leave a backfilled decision in the ledger before the run
+		// was saved: reuse the record already there instead of appending another.
+		var existing *artifact.Artifact
+		for j := range led.Artifacts {
+			if a := &led.Artifacts[j]; a.Kind == artifact.KindDecision && a.Node == n.Key {
+				existing = a
+			}
+		}
+		if existing != nil {
+			d.wfSyncHead(r, "")
+			nr.Artifact, nr.ArtifactHash = existing.ID, existing.Hash
 			continue
 		}
 		body := strings.TrimSpace(nr.Note)
@@ -792,6 +899,7 @@ func (d *Dispatcher) wfBackfill(ctx context.Context, r *workflow.Run) error {
 		if err != nil {
 			return fmt.Errorf("could not backfill the artifact of %s: %w", wfLabel(n), err)
 		}
+		d.wfSyncHead(r, "")
 		nr.Artifact, nr.ArtifactHash = rec.ID, rec.Hash
 	}
 	return nil
@@ -804,10 +912,15 @@ func (d *Dispatcher) wfRecordDecision(r *workflow.Run, id string, dec workflow.D
 		return artifact.Artifact{}, errors.New("artifacts are unavailable")
 	}
 	n := r.NodeDef(id)
-	return d.artifacts.Append(r.ID, artifact.Artifact{
+	rec, err := d.artifacts.Append(r.ID, artifact.Artifact{
 		Kind: artifact.KindDecision, Node: n.Key, Title: "Decision: " + wfLabel(n), Author: "user",
 		Body: strings.TrimSpace(string(dec.Action) + "\n\n" + dec.Text), Inputs: wfLookingAt(r, id),
 	})
+	if err != nil {
+		return artifact.Artifact{}, err
+	}
+	d.wfSyncHead(r, "")
+	return rec, nil
 }
 
 // wfTitle names a node's thread after its label, or the task when unlabeled.
@@ -952,14 +1065,15 @@ func (d *Dispatcher) WorkflowDecide(ctx context.Context, runID, nodeID string, d
 	if err != nil {
 		return nil, err
 	}
+	// Validate on a copy first: a refused decision leaves no record and no
+	// backfill, and a finished run's legacy gates are not backfilled again.
+	if _, err := workflow.Decide(wfCopy(r), nodeID, dec); err != nil {
+		return nil, err
+	}
 	if err := d.wfBackfill(ctx, r); err != nil {
 		return nil, err
 	}
 	if wfRecorded(dec.Action) {
-		// The decision is checked on a copy first, so a refused one leaves no record.
-		if _, err := workflow.Decide(wfCopy(r), nodeID, dec); err != nil {
-			return nil, err
-		}
 		a, err := d.wfRecordDecision(r, nodeID, dec)
 		if err != nil {
 			return nil, err

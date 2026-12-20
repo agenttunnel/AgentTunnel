@@ -170,10 +170,11 @@ func CreateFork(ctx context.Context, repo, text, threadID string, src contracts.
 }
 
 // workingDiff is everything in dir that head does not hold, untracked files
-// included, as a binary patch. It stages into a throwaway index and object
+// included, as a binary patch. The deliverables folder holds artifact copies,
+// not work, so it is left out. It stages into a throwaway index and object
 // store, never dir's.
 func workingDiff(ctx context.Context, dir, head string) ([]byte, error) {
-	snap, err := snapshotTree(ctx, dir, head)
+	snap, err := snapshotTree(ctx, dir, head, deliverablesFolder)
 	if err != nil {
 		return nil, err
 	}

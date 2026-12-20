@@ -318,8 +318,146 @@ func TestArtifactRPCReadsLedger(t *testing.T) {
 	}
 }
 
-// A workflow run's ledger is verified against the hashes its nodes recorded,
-// so editing or truncating the ledger is reported over artifact.list and export.
+// A pipeline ledger's latest head is anchored on the thread that roots it, so
+// truncating the tail or the whole ledger no longer reads as verified.
+func TestPipelineLedgerAuditAnchorsItsHead(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	f.withTurns()
+	dir := t.TempDir()
+	arts, err := artifact.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.disp.artifacts = arts
+	plan := f.createThread("Cache the index", false)
+	f.mustCall("thread.setPlan", map[string]any{"threadId": plan, "runtimes": []map[string]any{{"harness": "opencode"}}})
+	f.setStageText(plan, planContextKey, "# Cache the index\n1. Add the cache.")
+	out := f.mustCall("pipeline.advance", map[string]any{"threadId": plan}).(map[string]any)
+	build := out["threadId"].(contracts.ThreadID)
+	ledger := string(plan)
+
+	listing := f.mustCall("artifact.list", map[string]any{"threadId": build}).(artifactListing)
+	if !listing.Verify.OK || listing.Verify.Records != 2 || listing.Ledger != ledger {
+		t.Fatalf("pipeline listing before tampering = %+v", listing)
+	}
+
+	path := filepath.Join(dir, ledger+".jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("ledger has %d lines, want the artifact and its delivery", len(lines))
+	}
+	// Drop the trailing delivery: the artifact chain still checks out on its
+	// own, so only the head anchor can catch the cut.
+	if err := os.WriteFile(path, []byte(lines[0]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listing = f.mustCall("artifact.list", map[string]any{"threadId": build}).(artifactListing)
+	if listing.Verify.OK || !strings.Contains(listing.Verify.Problem, "anchor head") || !strings.Contains(listing.Verify.Problem, "is missing") {
+		t.Fatalf("listing after dropping the delivery = %+v, want a missing head anchor", listing.Verify)
+	}
+
+	// Even the root thread being deleted leaves its recorded head as an anchor.
+	f.mustCall("thread.delete", map[string]any{"threadId": plan})
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listing = f.mustCall("artifact.list", map[string]any{"threadId": build}).(artifactListing)
+	if listing.Verify.OK || !strings.Contains(listing.Verify.Problem, "is missing") {
+		t.Fatalf("listing of an emptied ledger = %+v, want a missing anchor", listing.Verify)
+	}
+	audit := f.mustCall("artifact.export", map[string]any{"ledger": ledger, "format": "md"}).(map[string]any)
+	if content := audit["content"].(string); !strings.Contains(content, "Verification failed") {
+		t.Fatalf("audit export of the emptied ledger does not report the failure:\n%s", content)
+	}
+
+	// With the root thread gone, a later stage still anchors the head it wrote.
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.agentSays(build, "Added the cache in cache.go.")
+	f.mustCall("pipeline.advance", map[string]any{"threadId": build, "harness": "opencode"})
+	listing = f.mustCall("artifact.list", map[string]any{"threadId": build}).(artifactListing)
+	if !listing.Verify.OK || listing.Verify.Records != 4 {
+		t.Fatalf("listing after the build advanced = %+v", listing)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("ledger has %d lines, want two artifacts and two deliveries", len(lines))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines[:3], "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listing = f.mustCall("artifact.list", map[string]any{"threadId": build}).(artifactListing)
+	if listing.Verify.OK || !strings.Contains(listing.Verify.Problem, "is missing") {
+		t.Fatalf("listing after dropping the second delivery = %+v, want a missing anchor", listing.Verify)
+	}
+}
+
+// A workflow run anchors its latest delivery too, so dropping the delivery
+// appended when a stage starts is reported instead of verifying a shorter chain.
+func TestArtifactRPCAnchorsRunLedgerHead(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	dir := t.TempDir()
+	arts, err := artifact.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.disp.artifacts = arts
+	store := openWorkflowStore(t)
+	f.disp.workflows = store
+
+	def := workflow.Workflow{
+		Name: "anchored-head",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task: {{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}},
+	}
+	run, err := workflow.NewRun(def, "run-head", f.projectID, false, "cache", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := arts.Append(run.ID, artifact.Artifact{Kind: artifact.KindTask, Node: "p", Title: "Task", Author: "user", Body: "task text"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	del, err := arts.Deliver(run.ID, artifact.Delivery{ThreadID: "th_stage", Artifacts: []string{a.ID}, PromptSHA256: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Nodes["p"].Artifact, run.Nodes["p"].ArtifactHash = a.ID, a.Hash
+	run.ArtifactHead = del.Hash
+	if err := store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+
+	listing := f.mustCall("artifact.list", map[string]any{"runId": run.ID}).(artifactListing)
+	if !listing.Verify.OK || listing.Verify.Records != 2 {
+		t.Fatalf("run listing before tampering = %+v", listing)
+	}
+	path := filepath.Join(dir, run.ID+".jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if err := os.WriteFile(path, []byte(lines[0]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listing = f.mustCall("artifact.list", map[string]any{"runId": run.ID}).(artifactListing)
+	if listing.Verify.OK || !strings.Contains(listing.Verify.Problem, "anchor head") || !strings.Contains(listing.Verify.Problem, "is missing") {
+		t.Fatalf("listing after dropping the delivery = %+v, want a missing head anchor", listing.Verify)
+	}
+}
 func TestArtifactRPCVerifiesRunAnchorsAndReportsTampering(t *testing.T) {
 	cases := []struct {
 		name   string

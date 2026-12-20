@@ -45,12 +45,15 @@ type Run struct {
 	ProjectID  string   `json:"projectId,omitempty"`
 	General    bool     `json:"general,omitempty"`
 	// ThreadID is the thread that shows the run; its stage threads lead back to it.
-	ThreadID  string              `json:"threadId,omitempty"`
-	Task      string              `json:"task"`
-	Inputs    map[string]string   `json:"inputs,omitempty"`
-	Status    RunStatus           `json:"status"`
-	Nodes     map[string]*NodeRun `json:"nodes"`
-	StartedAt time.Time           `json:"startedAt"`
+	ThreadID string            `json:"threadId,omitempty"`
+	Task     string            `json:"task"`
+	Inputs   map[string]string `json:"inputs,omitempty"`
+	Status   RunStatus         `json:"status"`
+	// ArtifactHead is the hash of the latest record in the run's artifact
+	// ledger, so verification catches a truncated tail or a dropped delivery.
+	ArtifactHead string              `json:"artifactHead,omitempty"`
+	Nodes        map[string]*NodeRun `json:"nodes"`
+	StartedAt    time.Time           `json:"startedAt"`
 }
 
 // NodeRun is one node's progress. ThreadID is the stage thread the node writes

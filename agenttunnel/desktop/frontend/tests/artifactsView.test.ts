@@ -1,6 +1,6 @@
 // Component tests for the artifact list and viewer: switching scopes must drop
-// the old open viewer and read the new ledger, and only run scopes follow
-// workflow.changed. Run with: NODE_ENV=test bun test tests
+// the old open viewer and read the new ledger, and workflow.changed follows a
+// run and a thread whose ledger names it. Run with: NODE_ENV=test bun test tests
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import type { Rpc } from "../src/lib/rpc";
@@ -158,40 +158,89 @@ test("a scope switch closes the old viewer and reads the new ledger", async () =
   await view.close();
 });
 
-test("a run list follows only its own run's changes and a thread list none", async () => {
-  const runAudit = artifact("a1", "Run artifact", "ledger-r1", 1);
-  const threadAudit = artifact("t1", "Thread artifact", "ledger-t1", 1);
+// debounceTimers records the debounced reload callbacks instead of waiting on a
+// wall-clock timer, so a test can flush them inline.
+function debounceTimers() {
+  const realSet = win.setTimeout;
+  const realClear = win.clearTimeout;
+  const pending = new Map<number, () => void>();
+  let next = 1;
+  win.setTimeout = (fn: () => void, delay?: number, ...args: unknown[]) => {
+    if (delay !== RELOAD_DEBOUNCE_MS) return realSet(fn, delay, ...args);
+    const id = next++;
+    pending.set(id, fn);
+    return id;
+  };
+  win.clearTimeout = (id: number) => {
+    if (!pending.delete(id)) realClear(id);
+  };
+  return {
+    count: () => pending.size,
+    flush() {
+      const due = [...pending.values()];
+      pending.clear();
+      for (const fn of due) fn();
+    },
+    restore() {
+      win.setTimeout = realSet;
+      win.clearTimeout = realClear;
+    },
+  };
+}
+
+test("workflow.changed refreshes a run scope and a thread whose ledger is that run", async () => {
+  const runAudit = artifact("a1", "Run artifact", "r1", 1);
+  const stageAudit = artifact("a2", "Stage artifact", "r1", 1);
+  const pipeAudit = artifact("a3", "Pipeline artifact", "th_pipe", 1);
   const { rpc, calls, notify } = fakeRpc((method, params) => {
     if (method === "artifact.list") {
-      if (params.runId === "r1") return listing("ledger-r1", [runAudit]);
-      if (params.threadId === "th1") return listing("ledger-t1", [threadAudit]);
+      if (params.runId === "r1") return listing("r1", [runAudit]);
+      if (params.threadId === "th_stage") return listing("r1", [stageAudit]);
+      if (params.threadId === "th_pipe") return listing("th_pipe", [pipeAudit]);
     }
     throw new Error(`unexpected call ${method} ${JSON.stringify(params)}`);
   });
   const listCalls = () => calls.filter((c) => c.method === "artifact.list").length;
-  const wait = () => new Promise((resolve) => setTimeout(resolve, RELOAD_DEBOUNCE_MS + 40));
+  const timers = debounceTimers();
+  try {
+    const runView = await mountArtifactList(rpc, { runId: "r1" });
+    expect(listCalls()).toBe(1);
+    await runView.act(async () => {
+      notify("workflow.changed", { runId: "r2" });
+      expect(timers.count()).toBe(0);
+      notify("workflow.changed", { runId: "r1" });
+      expect(timers.count()).toBe(1);
+      timers.flush();
+      await settle();
+    });
+    expect(listCalls()).toBe(2);
+    await runView.close();
 
-  const runView = await mountArtifactList(rpc, { runId: "r1" });
-  expect(listCalls()).toBe(1);
-  await runView.act(async () => {
-    notify("workflow.changed", { runId: "r2" });
-    await wait();
-  });
-  expect(listCalls()).toBe(1);
-  await runView.act(async () => {
-    notify("workflow.changed", { runId: "r1" });
-    await wait();
-  });
-  expect(listCalls()).toBe(2);
-  await runView.close();
+    const stageView = await mountArtifactList(rpc, { threadId: "th_stage" });
+    expect(listCalls()).toBe(3);
+    await stageView.act(async () => {
+      notify("workflow.changed", { runId: "r_other" });
+      expect(timers.count()).toBe(0);
+      notify("workflow.changed", { runId: "r1" });
+      expect(timers.count()).toBe(1);
+      timers.flush();
+      await settle();
+    });
+    expect(listCalls()).toBe(4);
+    await stageView.close();
 
-  const threadView = await mountArtifactList(rpc, { threadId: "th1" });
-  const before = listCalls();
-  expect(before).toBe(3);
-  await threadView.act(async () => {
-    notify("workflow.changed", { runId: "r1" });
-    await wait();
-  });
-  expect(listCalls()).toBe(before);
-  await threadView.close();
+    const pipeView = await mountArtifactList(rpc, { threadId: "th_pipe" });
+    const before = listCalls();
+    expect(before).toBe(5);
+    await pipeView.act(async () => {
+      notify("workflow.changed", { runId: "r1" });
+      expect(timers.count()).toBe(0);
+      timers.flush();
+      await settle();
+    });
+    expect(listCalls()).toBe(before);
+    await pipeView.close();
+  } finally {
+    timers.restore();
+  }
 });

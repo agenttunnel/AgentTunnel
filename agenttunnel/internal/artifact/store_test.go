@@ -493,6 +493,39 @@ func TestExternalAppendIsReadFromTheTail(t *testing.T) {
 	}
 }
 
+// The parsed-ledger cache is bounded: loading more ledgers than the limit keeps
+// the most recently used ones and reloads an evicted ledger from disk.
+func TestLedgerCacheIsBounded(t *testing.T) {
+	s, _ := openStore(t)
+	for i := 0; i < ledgerCacheLimit+5; i++ {
+		mustAppend(t, s, fmt.Sprintf("run-%d", i), sample("a", "t", 1, "body"))
+	}
+	if len(s.ledgers) > ledgerCacheLimit {
+		t.Fatalf("cache holds %d ledgers, want at most %d", len(s.ledgers), ledgerCacheLimit)
+	}
+	oldest := "run-0"
+	if _, ok := s.ledgers[oldest]; ok {
+		t.Fatal("the oldest ledger stayed cached past the limit")
+	}
+	led, err := s.List(oldest)
+	if err != nil || len(led.Artifacts) != 1 {
+		t.Fatalf("reloading an evicted ledger = %+v, %v", led, err)
+	}
+	if len(s.ledgers) > ledgerCacheLimit {
+		t.Fatalf("cache holds %d ledgers after reload", len(s.ledgers))
+	}
+	if _, ok := s.ledgers[oldest]; !ok {
+		t.Fatal("the reloaded ledger was not cached")
+	}
+	mustAppend(t, s, oldest, sample("b", "t", 1, "more"))
+	if led, err := s.List(oldest); err != nil || len(led.Artifacts) != 2 {
+		t.Fatalf("append after eviction = %+v, %v", led, err)
+	}
+	if r := s.Verify(oldest, nil); !r.OK {
+		t.Fatalf("Verify after eviction = %+v", r)
+	}
+}
+
 // Audit returns the ledger and its verification from one parsed snapshot.
 func TestAuditReturnsLedgerAndVerification(t *testing.T) {
 	s, _ := openStore(t)

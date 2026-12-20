@@ -94,6 +94,9 @@ func anchorsOf(r *workflow.Run) map[string]string {
 		if nr.Artifact != "" {
 			out[nr.Artifact] = nr.ArtifactHash
 		}
+		if nr.StageArtifact != "" {
+			out[nr.StageArtifact] = nr.StageArtifactHash
+		}
 	}
 	return out
 }
@@ -746,6 +749,229 @@ func TestWorkflowResumedWithoutArtifactsBackfillsUpstreamContext(t *testing.T) {
 	}
 }
 
+// After a human pick, the compare's rationale and its decision render once each:
+// the rationale as the compare's output, and the pick as the one decision block.
+func TestWorkflowPickedCompareRendersOneDecisionBlock(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	arts := openArtifactStore(t)
+	f.disp.artifacts = arts
+	ctx := context.Background()
+	def := workflow.Workflow{
+		Name: "pick-prompt",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task"},
+			{ID: "a", Key: "a", Kind: workflow.KindImplement, Label: "Build A"},
+			{ID: "b", Key: "b", Kind: workflow.KindImplement, Label: "Build B"},
+			{ID: "c", Key: "pick", Kind: workflow.KindCompare, Label: "Pick", Mode: workflow.ModePick},
+			{ID: "x", Key: "check", Kind: workflow.KindReview, Label: "Check"},
+		},
+		Edges: []workflow.Edge{
+			{From: "p", To: "a"}, {From: "p", To: "b"}, {From: "a", To: "c"}, {From: "b", To: "c"}, {From: "c", To: "x"},
+		},
+	}
+	doneNodes := func(r *workflow.Run) {
+		for _, id := range []string{"a", "b", "c"} {
+			r.Nodes[id].Status = workflow.StatusDone
+		}
+	}
+
+	r, err := workflow.NewRun(def, "run-pick-prompt", "p1", false, "task", nil, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneNodes(r)
+	r.Nodes["c"].Winner = "b"
+	cmp, err := arts.Append(r.ID, artifact.Artifact{
+		Kind: artifact.KindCompare, Node: "pick", Author: "agent", ThreadID: "th_c", Body: "B is smaller. <winner>b</winner>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := arts.Append(r.ID, artifact.Artifact{Kind: artifact.KindDecision, Node: "pick", Author: "user", Body: "pick\n\nb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Nodes["c"].StageArtifact, r.Nodes["c"].StageArtifactHash = cmp.ID, cmp.Hash
+	r.Nodes["c"].Artifact, r.Nodes["c"].ArtifactHash = dec.ID, dec.Hash
+	text, carried, err := f.disp.wfUpstreamText(ctx, r, "x")
+	if err != nil {
+		t.Fatalf("wfUpstreamText: %v", err)
+	}
+	if len(carried) != 2 || !strings.Contains(text, "## Output of Pick (compare)") || !strings.Contains(text, "B is smaller.") {
+		t.Fatalf("the compare's rationale is not rendered as its output:\n%s", text)
+	}
+	if n := strings.Count(text, "## Decision from Pick"); n != 1 {
+		t.Fatalf("decision blocks = %d, want 1:\n%s", n, text)
+	}
+	if n := strings.Count(text, "Winner: b"); n != 1 {
+		t.Fatalf("winner lines = %d, want 1:\n%s", n, text)
+	}
+
+	// A compare with no human pick names the winner under its output header and
+	// has no decision block.
+	auto, err := workflow.NewRun(def, "run-auto-prompt", "p1", false, "task", nil, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneNodes(auto)
+	auto.Nodes["c"].Winner = "a"
+	cmp2, err := arts.Append(auto.ID, artifact.Artifact{
+		Kind: artifact.KindCompare, Node: "pick", Author: "agent", ThreadID: "th_c2", Body: "A is smaller. <winner>a</winner>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto.Nodes["c"].Artifact, auto.Nodes["c"].ArtifactHash = cmp2.ID, cmp2.Hash
+	text, _, err = f.disp.wfUpstreamText(ctx, auto, "x")
+	if err != nil {
+		t.Fatalf("wfUpstreamText auto: %v", err)
+	}
+	if strings.Contains(text, "## Decision from") || !strings.Contains(text, "## Output of Pick (compare)") || !strings.Contains(text, "Winner: a") {
+		t.Fatalf("automatic compare prompt = \n%s", text)
+	}
+}
+
+// Artifacts record the runtime actually used: a workflow stage takes the role
+// settings' runtime through its thread state, and pipeline stages read their
+// thread's mode or the orchestrator role's runtime.
+func TestArtifactsRecordTheRuntimeActuallyUsed(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	f.disp.settings.SetRoleConfig(contracts.RoleDesigner, settings.RoleConfig{Harness: contracts.HarnessCodex, Model: "gpt-x"})
+	f.withWorkflowScript(`printf '%s\n' '{"type":"text","text":"The design."}'`)
+	store := openWorkflowStore(t)
+	f.disp.workflows = store
+	arts := openArtifactStore(t)
+	f.disp.artifacts = arts
+	ctx := context.Background()
+	stop := f.disp.StartWorkflows(ctx)
+	defer stop()
+
+	def := workflow.Workflow{
+		Name: "role-runtime",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Add login. Task: {{task}}"},
+			{ID: "d", Key: "design", Kind: workflow.KindDesign, Label: "Design"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "d"}},
+	}
+	run, err := f.disp.WorkflowBegin(ctx, WorkflowStart{Def: def, ProjectID: f.projectID, Task: "login"})
+	if err != nil {
+		t.Fatalf("WorkflowBegin: %v", err)
+	}
+	done := f.waitRun(store, f.disp, run.ID, func(r *workflow.Run) bool { return r.Status == workflow.RunDone })
+	design, err := arts.Get(run.ID, done.Nodes["d"].Artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(design.Runtimes) != 1 || design.Runtimes[0].Harness != contracts.HarnessCodex || design.Runtimes[0].Model != "gpt-x" {
+		t.Fatalf("design runtimes = %+v, want the designer role's codex runtime", design.Runtimes)
+	}
+
+	pf, plan := plainPipelineFixture(t)
+	pf.disp.settings.SetRoleConfig(contracts.RoleOrchestrator, settings.RoleConfig{Harness: contracts.HarnessOpenCode, Model: "orch-model"})
+	out := pf.mustCall("pipeline.advance", map[string]any{"threadId": plan}).(map[string]any)
+	planArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindPlan)
+	if len(planArt.Runtimes) != 1 || planArt.Runtimes[0].Harness != contracts.HarnessOpenCode {
+		t.Fatalf("plan runtimes = %+v, want the plan panel's opencode runtime", planArt.Runtimes)
+	}
+	build := out["threadId"].(contracts.ThreadID)
+	pf.agentSays(build, "Added the cache in cache.go.")
+	out = pf.mustCall("pipeline.advance", map[string]any{"threadId": build, "harness": "opencode"}).(map[string]any)
+	buildArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindImplement)
+	if len(buildArt.Runtimes) != 1 || buildArt.Runtimes[0].Harness != contracts.HarnessOpenCode || buildArt.Runtimes[0].Model != "orch-model" {
+		t.Fatalf("build runtimes = %+v, want the orchestrator role's runtime", buildArt.Runtimes)
+	}
+	review := out["threadId"].(contracts.ThreadID)
+	pf.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "fix the cache"})
+	reviewArt := pf.artifactOfKind(pf.ledgerArtifacts(string(plan)), artifact.KindReview)
+	if len(reviewArt.Runtimes) != 1 || reviewArt.Runtimes[0].Harness != contracts.HarnessOpenCode {
+		t.Fatalf("review runtimes = %+v, want the review thread's solo runtime", reviewArt.Runtimes)
+	}
+}
+
+// A refused decision neither backfills a finished legacy run nor appends its
+// gates' decisions, and backfilling an active legacy run twice reuses the
+// decision record already in the ledger.
+func TestWorkflowDecideValidatesBeforeBackfillAndReusesGateDecisions(t *testing.T) {
+	f := newPlainWorkflowFixture(t)
+	store := openWorkflowStore(t)
+	arts := openArtifactStore(t)
+	f.disp.workflows = store
+	f.disp.artifacts = arts
+	ctx := context.Background()
+
+	def := workflow.Workflow{
+		Name: "legacy-gate",
+		Nodes: []workflow.Node{
+			{ID: "p", Key: "p", Kind: workflow.KindPrompt, Prompt: "Task: {{task}}"},
+			{ID: "h", Key: "gate", Kind: workflow.KindHuman, Label: "Gate"},
+		},
+		Edges: []workflow.Edge{{From: "p", To: "h"}},
+	}
+	doneRun, err := workflow.NewRun(def, "run-legacy-done", f.projectID, false, "cache", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneRun.Status = workflow.RunDone
+	doneRun.Nodes["p"].Status = workflow.StatusDone
+	doneRun.Nodes["h"].Status = workflow.StatusDone
+	doneRun.Nodes["h"].Note = "approved by a human"
+	if err := store.SaveRun(doneRun); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := f.disp.WorkflowDecide(ctx, doneRun.ID, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "done") {
+			t.Fatalf("decide on a finished legacy run = %v, want the run status error", err)
+		}
+	}
+	if led, err := arts.List(doneRun.ID); err != nil || len(led.Artifacts) != 0 || len(led.Deliveries) != 0 {
+		t.Fatalf("refused decisions backfilled a finished run's ledger: %+v, %v", led, err)
+	}
+
+	active, err := workflow.NewRun(def, "run-active-legacy", f.projectID, false, "cache", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	active.Nodes["p"].Status = workflow.StatusDone
+	active.Nodes["h"].Status = workflow.StatusDone
+	active.Nodes["h"].Note = "approved by a human"
+	if err := store.SaveRun(active); err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.GetRun(active.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.disp.wfBackfill(ctx, first); err != nil {
+		t.Fatalf("first backfill: %v", err)
+	}
+	led, err := arts.List(active.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(led.Artifacts) != 2 {
+		t.Fatalf("first backfill artifacts = %d, want the task and the gate decision", len(led.Artifacts))
+	}
+	// Crash before the run was saved: the next start loads the same run without
+	// its artifacts and backfills again.
+	second, err := store.GetRun(active.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.disp.wfBackfill(ctx, second); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	if led, err = arts.List(active.ID); err != nil || len(led.Artifacts) != 2 {
+		t.Fatalf("second backfill changed the ledger: %d artifacts, %v", len(led.Artifacts), err)
+	}
+	if second.Nodes["h"].Artifact == "" || second.Nodes["h"].Artifact != first.Nodes["h"].Artifact {
+		t.Fatalf("second backfill gate artifact = %q, want the existing %q", second.Nodes["h"].Artifact, first.Nodes["h"].Artifact)
+	}
+	if rep := arts.Verify(active.ID, anchorsOf(second)); !rep.OK {
+		t.Fatalf("Verify after repeated backfill = %+v", rep)
+	}
+}
+
 // Without an artifact store the runner refuses to start and decisions fail with
 // a clear error instead of dereferencing nil.
 func TestWorkflowWithoutArtifactsDoesNotPanic(t *testing.T) {
@@ -778,7 +1004,7 @@ func TestWorkflowWithoutArtifactsDoesNotPanic(t *testing.T) {
 	if _, err := f.disp.wfRecordDecision(run, "h", workflow.Decision{Action: workflow.DecideApprove}); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
 		t.Fatalf("wfRecordDecision without artifacts: err = %v", err)
 	}
-	if err := f.disp.recordDelivery(context.Background(), run.ID, "th-x", "text", nil); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
+	if _, err := f.disp.recordDelivery(context.Background(), run.ID, "th-x", "text", nil); err == nil || !strings.Contains(err.Error(), "artifacts are unavailable") {
 		t.Fatalf("recordDelivery without artifacts: err = %v", err)
 	}
 }

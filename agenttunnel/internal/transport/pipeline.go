@@ -135,6 +135,7 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 type stageOutput struct {
 	ledger string
 	art    artifact.Artifact
+	source contracts.ThreadID
 }
 
 // turn is text with the artifact it carries named ahead of it.
@@ -158,11 +159,15 @@ func (d *Dispatcher) recordStage(ctx context.Context, st *domain.ThreadState, a 
 		return stageOutput{}, err
 	}
 	a.ThreadID, a.Turn, a.Title, a.Inputs = string(st.ID), st.Turn, st.Title, inputs
+	a.Runtimes = d.threadRuntimes(st)
 	rec, err := d.recordArtifact(ctx, ledger, a)
 	if err != nil {
 		return stageOutput{}, err
 	}
-	return stageOutput{ledger: ledger, art: rec}, nil
+	if err := d.setLedgerHead(ctx, ledger, st.ID, rec.Hash); err != nil {
+		return stageOutput{}, fmt.Errorf("the stage's artifact was recorded but its ledger head was not: %w", err)
+	}
+	return stageOutput{ledger: ledger, art: rec, source: st.ID}, nil
 }
 
 // pipelineLedger is the ledger a pipeline's artifacts share: the one the stage
@@ -227,10 +232,23 @@ func (d *Dispatcher) sendHandoff(ctx context.Context, so stageOutput, target con
 	if err != nil {
 		return nil, err
 	}
-	if err := d.recordDelivery(ctx, so.ledger, string(target), text, []artifact.Artifact{so.art}); err != nil {
-		return nil, fmt.Errorf("thread %s was sent the artifact but its delivery was not recorded: %w", target, err)
+	if err := d.recordDeliveryTurn(ctx, so, target, text); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// recordDeliveryTurn records the artifact delivery a handoff made and anchors
+// the ledger head it produced.
+func (d *Dispatcher) recordDeliveryTurn(ctx context.Context, so stageOutput, target contracts.ThreadID, text string) error {
+	del, err := d.recordDelivery(ctx, so.ledger, string(target), text, []artifact.Artifact{so.art})
+	if err != nil {
+		return fmt.Errorf("thread %s was sent the artifact but its delivery was not recorded: %w", target, err)
+	}
+	if err := d.setLedgerHead(ctx, so.ledger, so.source, del.Hash); err != nil {
+		return fmt.Errorf("thread %s was sent the artifact but the ledger head was not recorded: %w", target, err)
+	}
+	return nil
 }
 
 // designAdvance hands a design to a plan or an implement, whichever p.Mode names
