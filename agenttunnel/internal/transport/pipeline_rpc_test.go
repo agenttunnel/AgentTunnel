@@ -24,8 +24,15 @@ import (
 func (f *wtFixture) withTurns() { f.withTurnsRunning("true") }
 
 // withTurnsRunning is withTurns with the shell script each agent run executes.
-func (f *wtFixture) withTurnsRunning(script string) {
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
+func (f *wtFixture) withTurnsRunning(script string) { f.withTurnsObserved(script, nil) }
+
+// withTurnsObserved is withTurnsRunning with a hook that sees every run's spec
+// before it starts, so a test can read the prompt the orchestrator was given.
+func (f *wtFixture) withTurnsObserved(script string, observe func(providers.SessionSpec)) {
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		if observe != nil {
+			observe(spec)
+		}
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
 	}, providers.JSONLineTranslator{})
 	runner := orchestrator.NewRunner(orchestrator.Deps{
@@ -33,7 +40,7 @@ func (f *wtFixture) withTurnsRunning(script string) {
 		Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs:  logstore.New(f.t.TempDir()), Ledger: usage.NewLedger(), Mailbox: contextstore.NewMailbox(),
 		Inherited: contextstore.NewInheritedContext(f.t.TempDir()), Settings: f.disp.settings,
-		Tools: toolbox.New(), Steering: steering.New(),
+		Tools: toolbox.New(), Steering: steering.New(), Artifacts: f.disp.artifacts,
 		Cfg: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp.runner, f.disp.orch, f.disp.steering = runner, orchestrator.New(runner), steering.New()
@@ -201,6 +208,7 @@ func TestPipelineBuildAdvancesToReviewOfItsCheckout(t *testing.T) {
 	if _, err := f.call("pipeline.advance", map[string]any{"threadId": review}); err == nil {
 		t.Fatal("a review has no next stage")
 	}
+	f.agentSays(review, reviewOpener)
 	f.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "cache.go: evict on write"})
 	f.received(build, "cache.go: evict on write")
 

@@ -169,22 +169,147 @@ func CreateFork(ctx context.Context, repo, text, threadID string, src contracts.
 // workingDiff is everything in dir that head does not hold, untracked files
 // included, as a binary patch. It stages into a throwaway index, never dir's.
 func workingDiff(ctx context.Context, dir, head string) ([]byte, error) {
-	tmp, err := os.MkdirTemp("", "agenttunnel-fork-")
+	tree, err := snapshotTree(ctx, dir, head)
 	if err != nil {
 		return nil, err
 	}
+	return gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, tree)
+}
+
+// snapshotTree writes the tree dir holds now (head plus every change, untracked
+// files included) and returns its id. Paths in exclude, given as pathspecs, are
+// left out. It stages into a throwaway index, never dir's.
+func snapshotTree(ctx context.Context, dir, head string, exclude ...string) (string, error) {
+	tmp, err := os.MkdirTemp("", "agenttunnel-snapshot-")
+	if err != nil {
+		return "", err
+	}
 	defer os.RemoveAll(tmp)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
-	for _, args := range [][]string{{"read-tree", head}, {"add", "-A"}} {
+	add := []string{"add", "-A"}
+	if len(exclude) > 0 {
+		add = append(add, "--", ".")
+		for _, p := range exclude {
+			add = append(add, ":(exclude)"+p)
+		}
+	}
+	for _, args := range [][]string{{"read-tree", head}, add} {
 		if _, err := gitRun(ctx, dir, env, nil, args...); err != nil {
-			return nil, err
+			return "", err
 		}
 	}
 	tree, err := gitRun(ctx, dir, env, nil, "write-tree")
 	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(tree)), nil
+}
+
+// Snapshot is the work a checkout holds beyond its base: the branch and commit
+// it is on, the commit it forked from, and the files and patch between the two,
+// committed or not.
+type Snapshot struct {
+	Branch string
+	Head   string
+	Base   string
+	Files  []FileStat
+	Patch  []byte
+}
+
+// FileStat is one changed file and its line counts. A binary file counts zero.
+type FileStat struct {
+	Path    string
+	Added   int
+	Removed int
+}
+
+// deliverablesFolder holds a thread's readable copies of its artifacts. It is
+// the work's byproduct, not the work, so a snapshot leaves it out.
+const deliverablesFolder = ".deliverables"
+
+// Capture reads what dir holds beyond its base. The base is the commit the
+// branch forked from: the one recorded for it by gh, else the default branch's.
+// dir is not a git checkout gives nil and no error.
+func Capture(ctx context.Context, dir string) (*Snapshot, error) {
+	if _, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree"); err != nil {
+		return nil, nil
+	}
+	head, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
 		return nil, err
 	}
-	return gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, strings.TrimSpace(string(tree)))
+	head = strings.TrimSpace(head)
+	branch, err := git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "HEAD" {
+		branch = "" // detached
+	}
+	base, err := snapshotBase(ctx, dir, branch)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := snapshotTree(ctx, dir, head, deliverablesFolder)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", base, tree)
+	if err != nil {
+		return nil, err
+	}
+	patch, err := gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", base, tree)
+	if err != nil {
+		return nil, err
+	}
+	return &Snapshot{Branch: branch, Head: head, Base: base, Files: parseNumstat(stat), Patch: patch}, nil
+}
+
+// snapshotBase is the commit HEAD forked from. The branch's recorded gh-merge-base
+// comes first, so a stacked branch is measured against its parent; the default
+// branch is the fallback when that is missing or no longer exists.
+func snapshotBase(ctx context.Context, dir, branch string) (string, error) {
+	var refs []string
+	if branch != "" {
+		if out, err := git(ctx, dir, "config", "--get", "branch."+branch+"."+mergeBaseKey); err == nil {
+			if ref := strings.TrimSpace(out); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	if _, ref, err := defaultBase(ctx, dir); err == nil {
+		refs = append(refs, ref)
+	}
+	for _, ref := range refs {
+		if out, err := git(ctx, dir, "merge-base", "HEAD", ref); err == nil {
+			return strings.TrimSpace(out), nil
+		}
+	}
+	// A repository whose default is neither main nor master (trunk, develop) has
+	// no base to measure against. HEAD is one: the snapshot then holds the work
+	// not yet committed, and the stage still completes.
+	out, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// parseNumstat reads `git diff --numstat -z`: each record is "added\tremoved\tpath"
+// and NUL-terminated, so a path with odd characters comes through as written.
+func parseNumstat(out string) []FileStat {
+	var files []FileStat
+	for _, rec := range strings.Split(out, "\x00") {
+		fields := strings.SplitN(rec, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		added, _ := strconv.Atoi(fields[0]) // "-" for binary files
+		removed, _ := strconv.Atoi(fields[1])
+		files = append(files, FileStat{Path: fields[2], Added: added, Removed: removed})
+	}
+	return files
 }
 
 // mergeBaseKey is the per-branch git config gh reads as a pull request's base.

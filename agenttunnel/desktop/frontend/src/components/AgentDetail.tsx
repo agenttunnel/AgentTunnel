@@ -11,6 +11,8 @@ import { agentByRef, agentName, agentPhase, askingAgents, blockers, pairLabel, r
 import type { AgentQuestion } from "../lib/questions";
 import { useStoreField } from "../lib/store";
 import { copyText } from "../lib/clipboard";
+import type { Rpc } from "../lib/rpc";
+import { ArtifactList } from "./ArtifactList";
 
 type Usage = {
   inputTokens: number;
@@ -75,6 +77,7 @@ const TABS: { id: DetailTab; label: string }[] = [
   { id: "output", label: "Output" },
   { id: "tasks", label: "Tasks" },
   { id: "usage", label: "Usage" },
+  { id: "artifacts", label: "Artifacts" },
 ];
 
 /**
@@ -95,6 +98,8 @@ export function AgentDetail({
   onOpenAgent,
   onResume,
   onClose,
+  rpc,
+  threadId,
 }: {
   agent: AgentLike;
   steps: Step[];
@@ -108,6 +113,9 @@ export function AgentDetail({
   /** Returns the shell line that resumes this agent's latest run in its harness. */
   onResume?: (agentId: string) => Promise<string>;
   onClose: () => void;
+  /** Reads this agent's artifacts; the Artifacts tab is the only place they load. */
+  rpc: Rpc | null;
+  threadId: string;
 }) {
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   useEffect(() => setResumeNote(null), [agent.id]);
@@ -419,6 +427,12 @@ export function AgentDetail({
                 </p>
               </section>
             </>
+          )}
+          {/* Mounted only while this tab is open: the list fetches on mount. */}
+          {tab === "artifacts" && (
+            <section className="set-section">
+              <ArtifactList rpc={rpc} scope={{ threadId, agentId: agent.id }} onOpenAgent={onOpenAgent} />
+            </section>
           )}
         </div>
         {tab === "output" && !following && (

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -89,6 +90,9 @@ type Deps struct {
 	// Knowledge is the environment's knowledge graph, where each turn's
 	// output is filed as a card. Nil files nothing.
 	Knowledge *knowledge.Graph
+	// Artifacts is the ledger of stage artifacts. Nil leaves the project
+	// artifacts section of a thread's first prompt empty.
+	Artifacts *artifact.Store
 }
 
 // Runner executes dispatched tasks with dependency-aware, bounded concurrency,
@@ -177,6 +181,7 @@ type Runner struct {
 
 	limits    *providers.LimitsProvider
 	workflows func() []autopilot.Workflow
+	artifacts *artifact.Store
 
 	// pilot is Autopilot's memory between decisions.
 	pilot autopilotState
@@ -191,6 +196,7 @@ func NewRunner(d Deps) *Runner {
 		limits:        d.Limits,
 		catalog:       d.Catalog,
 		workflows:     d.Workflows,
+		artifacts:     d.Artifacts,
 		engine:        d.Engine,
 		registry:      d.Registry,
 		roles:         d.Roles,

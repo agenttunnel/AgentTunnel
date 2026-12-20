@@ -38,7 +38,7 @@ func (f *wtFixture) withWorkflowScript(script string) {
 		Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs:  logstore.New(f.t.TempDir()), Ledger: usage.NewLedger(), Mailbox: contextstore.NewMailbox(),
 		Inherited: contextstore.NewInheritedContext(f.t.TempDir()), Settings: f.disp.settings,
-		Tools: toolbox.New(), Steering: steering.New(),
+		Tools: toolbox.New(), Steering: steering.New(), Artifacts: f.disp.artifacts,
 		Cfg: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp.runner, f.disp.orch, f.disp.steering = runner, orchestrator.New(runner), steering.New()
@@ -144,6 +144,7 @@ func TestWorkflowRunLoopsThroughReviewThenWaitsAtGate(t *testing.T) {
 	f.withWorkflowScript(workflowScript(t.TempDir()))
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -193,6 +194,7 @@ func TestWorkflowRecoversAfterRestart(t *testing.T) {
 	f.withWorkflowScript(workflowScript(t.TempDir()))
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 
 	// No runner is running: the run starts, and the design runs but nothing
@@ -207,7 +209,7 @@ func TestWorkflowRecoversAfterRestart(t *testing.T) {
 	// The restarted daemon builds its dispatcher over the same engine and store.
 	restarted := NewDispatcher(DispatcherDeps{
 		Engine: f.eng, Runner: f.disp.runner, Orchestrator: f.disp.orch, Settings: f.disp.settings,
-		Logs: f.disp.logs, Workflows: store, BaseCtx: ctx,
+		Logs: f.disp.logs, Workflows: store, Artifacts: f.disp.artifacts, BaseCtx: ctx,
 	})
 	stop := restarted.StartWorkflows(ctx)
 	defer stop()
@@ -241,6 +243,7 @@ func TestBuiltInTemplateRunsEndToEnd(t *testing.T) {
 	f.withWorkflowScript(templateScript())
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -279,6 +282,7 @@ esac
 `)
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -333,6 +337,7 @@ esac
 `)
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -391,6 +396,7 @@ esac
 `)
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -441,6 +447,7 @@ func TestWorkflowFetchesAURLSourceIntoTheThread(t *testing.T) {
 	f.disp.fetch = sources.Fetcher{AllowAddr: func(net.IP) bool { return true }}
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()
@@ -493,6 +500,7 @@ func TestSavedWorkflowRunsTwiceWithItsOwnTasks(t *testing.T) {
 	f.withWorkflowScript(`printf '%s\n' '{"type":"text","text":"ok"}'`)
 	store := openWorkflowStore(t)
 	f.disp.workflows = store
+	f.disp.artifacts = openArtifactStore(t)
 	ctx := context.Background()
 	stop := f.disp.StartWorkflows(ctx)
 	defer stop()

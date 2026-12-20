@@ -3,6 +3,7 @@ import type { ThreadSummary } from "../lib/appTypes";
 import { MODE_LABEL } from "../lib/modeStyle";
 import { modeOf, nextStages, pipelineOf, STAGES, type Mode } from "../lib/pipeline";
 import type { Rpc } from "../lib/rpc";
+import { ArtifactList } from "./ArtifactList";
 
 /** The forward button for each handoff. A stage can hand on to more than one (a design to a plan or an implement). */
 const FORWARD: Partial<Record<Mode, Partial<Record<Mode, string>>>> = {
@@ -51,6 +52,7 @@ export function PipelineBar({
   const [form, setForm] = useState<Mode | "back" | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [showArtifacts, setShowArtifacts] = useState(false);
 
   const self = threads.find((t) => t.id === threadId);
   if (!self || self.parentThreadId) return null;
@@ -126,6 +128,14 @@ export function PipelineBar({
         })}
       </ol>
       <div className="pl-actions">
+        <button
+          type="button"
+          className={`ghost sm${showArtifacts ? " on" : ""}`}
+          aria-pressed={showArtifacts}
+          onClick={() => setShowArtifacts((v) => !v)}
+        >
+          Artifacts
+        </button>
         {prev && (
           <button type="button" className="ghost sm" onClick={() => setForm(form === "back" ? null : "back")}>
             ← Send back to {MODE_LABEL[modeOf(prev)].toLowerCase()}
@@ -178,6 +188,12 @@ export function PipelineBar({
             </button>
           </div>
         </form>
+      )}
+      {showArtifacts && (
+        // Refetched when a turn ends: a stage's artifact is written when its turn finishes.
+        <div className="pl-artifacts">
+          <ArtifactList rpc={rpc} scope={{ threadId }} reloadKey={working} onOpenThread={onOpenThread} />
+        </div>
       )}
     </nav>
   );

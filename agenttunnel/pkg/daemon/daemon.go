@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/attachments"
 	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
@@ -174,6 +175,11 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workflows: %w", err)
 	}
+	// Stage outputs are an audit ledger per run, beside the runs they belong to.
+	artifacts, err := artifact.Open(filepath.Join(opts.StateDir, "artifacts"))
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: %w", err)
+	}
 	// Kubernetes clusters are read through the local tsh/kubectl CLIs; the
 	// daemon only keeps its own Teleport kubeconfig under the state dir.
 	clusterService := clusters.New(clusters.Options{StateDir: opts.StateDir})
@@ -186,6 +192,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Limits:    limits,
 		Catalog:   catalog,
 		Workflows: func() []autopilot.Workflow { return disp.AutopilotWorkflows() },
+		Artifacts: artifacts,
 		Engine:    eng,
 		Registry:  opts.Registry,
 		Roles:     opts.Roles,
@@ -303,6 +310,7 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		Clusters:       clusterService,
 		AutopilotServe: autopilotServe,
 		Workflows:      workflows,
+		Artifacts:      artifacts,
 		BaseCtx:        ctx,
 		Shutdown:       opts.OnShutdown,
 		Remote:         bridge,

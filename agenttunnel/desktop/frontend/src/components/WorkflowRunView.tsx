@@ -1,26 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Rpc } from "../lib/rpc";
+import { shortHash } from "../lib/artifacts";
 import { decisionOptions, waitingActions, type WfNode, type Workflow, type WorkflowRun } from "../lib/workflow";
+import { onWorkflowChange } from "../lib/workflowChanges";
+import { ArtifactList } from "./ArtifactList";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { EdgeInspector, WorkflowInspector } from "./WorkflowInspector";
-
-/** RELOAD_DEBOUNCE_MS coalesces a burst of change notices into one reload. */
-const RELOAD_DEBOUNCE_MS = 120;
-
-/** notifications calls onChange for every workflow.changed notice about runId, or for all runs when runId is null. */
-function onRunChange(rpc: Rpc, runId: string | null, onChange: () => void): () => void {
-  let timer: number | undefined;
-  const off = rpc.onNotification(({ method, params }) => {
-    if (method !== "workflow.changed") return;
-    if (runId !== null && (params as { runId?: string } | null)?.runId !== runId) return;
-    window.clearTimeout(timer);
-    timer = window.setTimeout(onChange, RELOAD_DEBOUNCE_MS);
-  });
-  return () => {
-    off();
-    window.clearTimeout(timer);
-  };
-}
 
 /** useActiveRuns lists the runs in flight, refreshed on every workflow.changed.
  * The whole app reads this one list — the nav badge, every thread row and the
@@ -39,7 +24,7 @@ export function useActiveRuns(rpc: Rpc | null, enabled: boolean): WorkflowRun[] 
         .then((rs) => live && setRuns(rs))
         .catch(() => undefined);
     void load();
-    const off = onRunChange(rpc, null, load);
+    const off = onWorkflowChange(rpc, null, load);
     return () => {
       live = false;
       off();
@@ -140,6 +125,8 @@ export function WorkflowRunView({
   const [draft, setDraft] = useState<Workflow | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<number | null>(null);
   const [harness, setHarness] = useState<{ all: string[]; models: Record<string, string[]> }>({ all: [], models: {} });
+  // Artifacts are collapsed by default: the list re-verifies the whole run's ledger on each change, so it is mounted only while open.
+  const [showArtifacts, setShowArtifacts] = useState(false);
 
   const load = useCallback(async () => {
     if (!rpc) return;
@@ -154,7 +141,7 @@ export function WorkflowRunView({
   useEffect(() => {
     void load();
     if (!rpc) return;
-    return onRunChange(rpc, runId, () => void load());
+    return onWorkflowChange(rpc, runId, () => void load());
   }, [rpc, runId, load]);
 
   const act = async (method: string, params: Record<string, unknown>): Promise<boolean> => {
@@ -291,6 +278,7 @@ export function WorkflowRunView({
                   <span>{sel.status}</span>
                 </div>
                 {sel.note && <p className="hint">{sel.note}</p>}
+                {sel.artifactHash && <p className="hint">Artifact {shortHash(sel.artifactHash)}</p>}
                 {sel.loops ? (
                   <p className="hint">
                     {run.def.edges.some((e) => e.loop && e.from === node.id) ? "Loop passes" : "Revise passes"}: {sel.loops}
@@ -358,6 +346,17 @@ export function WorkflowRunView({
                   </div>
                 )}
               </>
+            )}
+            <button
+              type="button"
+              className="ghost sm"
+              aria-expanded={showArtifacts}
+              onClick={() => setShowArtifacts((v) => !v)}
+            >
+              {showArtifacts ? "Hide artifacts" : node ? "Artifacts for this stage" : "Artifacts and audit"}
+            </button>
+            {showArtifacts && (
+              <ArtifactList rpc={rpc} scope={{ runId }} node={node?.key} onOpenThread={onOpenThread} />
             )}
           </aside>
         )}

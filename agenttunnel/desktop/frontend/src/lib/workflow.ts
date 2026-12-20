@@ -85,6 +85,12 @@ export type NodeRun = {
   report?: string;
   feedback?: string;
   note?: string;
+  /** The artifact this node produced, and its hash in the run's ledger. */
+  artifact?: string;
+  artifactHash?: string;
+  /** A human's decision on a gate, recorded as its own artifact; the node's artifact is unchanged. */
+  decision?: string;
+  decisionHash?: string;
 };
 
 export type RunStatus = "active" | "done" | "stopped";
