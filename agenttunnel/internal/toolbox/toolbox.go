@@ -113,6 +113,10 @@ const (
 	// the one moment a mailbox drain cannot reach it. Answered at once;
 	// see handleInboxCall.
 	KindInbox Kind = "inbox"
+	// KindCluster queries the user's Kubernetes clusters through the cluster
+	// service: list, overview, resources, describe, yaml, logs or kubectl.
+	// Answered at once; any agent may call it; see transport's handleClusterCall.
+	KindCluster Kind = "cluster"
 )
 
 // IsReview reports whether a kind is a review-thread call.

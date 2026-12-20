@@ -31,10 +31,15 @@ func (l *stringList) Set(v string) error {
 // Run executes the `tool` subcommand and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|inbox|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-read|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: tool <dispatch|note|progress|done|learn|improve|message|inbox|steer|steering|spawn|approve|reject|task-create|task-update|task-list|subthread|ask|review-comment|review-reply|review-resolve|thread-list|thread-read|thread-delete|thread-relaunch|thread-results|read-file|write-file|shell|cluster|agent-logs|pr-attach|revive|context|kg-add|kg-link|kg-search> [flags]")
 		return 2
 	}
 	kind := args[0]
+	clusterAction := ""
+	if kind == "cluster" && len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+		clusterAction = args[1]
+		args = append([]string{args[0]}, args[2:]...)
+	}
 
 	fs := flag.NewFlagSet("tool "+kind, flag.ContinueOnError)
 	role := fs.String("role", "executor", "role that should run the task")
@@ -55,7 +60,7 @@ func Run(args []string) int {
 	var options stringList
 	fs.Var(&options, "option", "an answer option; repeat for each (for ask)")
 	notify := fs.String("notify", "", "agent or 'orchestrator' that also hears the answer (for ask)")
-	timeout := fs.Int("timeout", 0, "seconds to wait for the answer, default 600, max 3600 (for ask); seconds a shell may run, default 120, max 600 (for shell)")
+	timeout := fs.Int("timeout", 0, "seconds to wait for the answer, default 600, max 3600 (for ask); seconds a shell or cluster kubectl command may run, default 120/30, max 600 (for shell and cluster kubectl)")
 	since := fs.Int("since", 0, "entry offset to resume agent-logs polling from (for agent-logs)")
 	file := fs.String("file", "", "file a review comment is anchored to (for review-comment)")
 	line := fs.Int("line", 0, "line a review comment is anchored to (for review-comment)")
@@ -75,6 +80,13 @@ func Run(args []string) int {
 	var links stringList
 	fs.Var(&links, "link", "rel:node-id (or a bare node id) to link to; repeat for each (for kg-add and kg-link)")
 	prURL := fs.String("url", "", "pull or merge request link to attach to the thread (for pr-attach)")
+	clusterName := fs.String("cluster", "", "Kubernetes cluster to query (for cluster)")
+	action := fs.String("action", "", "cluster action: list|overview|resources|describe|yaml|logs|kubectl (for cluster); may also be the first word: tool cluster list")
+	resource := fs.String("resource", "", "Kubernetes resource kind, e.g. pods or deployments (for cluster)")
+	namespace := fs.String("namespace", "", "Kubernetes namespace (for cluster)")
+	allNamespaces := fs.Bool("all-namespaces", false, "read the resource across all namespaces (for cluster resources)")
+	container := fs.String("container", "", "container name (for cluster logs)")
+	tail := fs.Int("tail", 0, "log lines to fetch, default 200 (for cluster logs)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -108,6 +120,25 @@ func Run(args []string) int {
 		"cwd":            *cwd,
 		"project":        *project,
 		"url":            *prURL,
+		"cluster":        *clusterName,
+		"action":         *action,
+		"resource":       *resource,
+		"namespace":      *namespace,
+		"allNamespaces":  *allNamespaces,
+		"container":      *container,
+		"tail":           *tail,
+	}
+	if kind == "cluster" {
+		act := strings.TrimSpace(*action)
+		if act == "" {
+			act = clusterAction
+		}
+		if act == "" {
+			act = "list"
+		}
+		clusterAction = act
+		payload["action"] = act
+		payload["timeoutSec"] = *timeout
 	}
 	if *summary != "" {
 		payload["text"] = *summary
@@ -202,6 +233,9 @@ func Run(args []string) int {
 	}
 	if kind == "ask" {
 		return printAnswer(resp.Body)
+	}
+	if kind == "cluster" {
+		return printCluster(resp.Body, clusterAction)
 	}
 	if kind == "steer" {
 		// The steer's outcome is the only answer the lead needs: whether it was
@@ -400,6 +434,46 @@ func printShell(body io.Reader) int {
 		status += " (output truncated)"
 	}
 	fmt.Println(status)
+	return 0
+}
+
+// clusterReply is the daemon's answer to `tool cluster`: rendered text, and
+// for the kubectl action the exit code and truncation of the command.
+type clusterReply struct {
+	Text      string `json:"text"`
+	ExitCode  int    `json:"exitCode"`
+	Truncated bool   `json:"truncated"`
+	TimedOut  bool   `json:"timedOut"`
+}
+
+// printCluster writes the cluster tool's text as it came. For the kubectl
+// action it ends with an exit line like `tool shell`, so a failing kubectl
+// command is readable from the status line.
+func printCluster(body io.Reader, action string) int {
+	var reply clusterReply
+	if err := json.NewDecoder(body).Decode(&reply); err != nil {
+		fmt.Fprintf(os.Stderr, "tool cluster: %v\n", err)
+		return 1
+	}
+	if reply.Text != "" {
+		fmt.Print(reply.Text)
+		if !strings.HasSuffix(reply.Text, "\n") {
+			fmt.Println()
+		}
+	}
+	switch {
+	case action == "kubectl":
+		status := fmt.Sprintf("exit: %d", reply.ExitCode)
+		if reply.TimedOut {
+			status += " (timed out)"
+		}
+		if reply.Truncated {
+			status += " (output truncated)"
+		}
+		fmt.Println(status)
+	case reply.Truncated:
+		fmt.Println("(output truncated)")
+	}
 	return 0
 }
 

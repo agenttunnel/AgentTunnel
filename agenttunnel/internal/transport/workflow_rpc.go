@@ -262,6 +262,9 @@ func (d *Dispatcher) route(ctx context.Context, req Request) (any, error) {
 	switch req.Method {
 	case "workflow.schedule", "workflow.unschedule", "workflow.schedules", "workflow.runEdit":
 		return d.workflowRPC(ctx, req.Method, req.Params)
+	case "cluster.list", "cluster.sync", "cluster.overview", "cluster.resources",
+		"cluster.resource", "cluster.describe", "cluster.logs", "cluster.context", "cluster.kubectl":
+		return d.clusterRPC(ctx, req)
 	}
 	return d.handle(ctx, req)
 }
