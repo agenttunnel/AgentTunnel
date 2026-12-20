@@ -1267,7 +1267,7 @@ func tuiSchedule(m *tuiModel, _ string) {
 		return
 	}
 	id := m.thread.ID
-	m.openPrompt("depends on (thread ids or prefixes, comma-separated; blank for none)", "", func(m *tuiModel, refs string) {
+	m.openPrompt("depends on (same-project thread ids or prefixes, comma-separated; blank for none)", "", func(m *tuiModel, refs string) {
 		deps, err := m.resolveThreadRefs(refs)
 		if err != nil {
 			m.notify(err.Error())

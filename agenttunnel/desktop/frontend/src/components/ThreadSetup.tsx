@@ -971,10 +971,10 @@ export function ScheduleSection({
       </div>
       <p className="hint">
         Start this thread once the running threads you pick finish. Only running threads and
-        subthreads can be waited on.
+        subthreads in this thread's own project can be waited on.
       </p>
       {candidates.length === 0 ? (
-        <div className="sched-empty">Nothing is running. Start a thread, then schedule behind it.</div>
+        <div className="sched-empty">Nothing is running here. Start a thread in this project, then schedule behind it.</div>
       ) : (
         <div className="sched-cards" role="group" aria-label="Running threads">
           {candidates.map((c) => {
