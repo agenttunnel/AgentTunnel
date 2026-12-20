@@ -75,12 +75,12 @@ func (d *Dispatcher) masterThreadState(ctx context.Context, id contracts.ThreadI
 	if d.engine == nil {
 		return nil, errors.New("threads are unavailable")
 	}
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if !st.Exists || st.Deleted {
-		return nil, fmt.Errorf("thread %q does not exist", id)
+	if st.Deleted {
+		return nil, threadNotFoundError{id}
 	}
 	if st.Owner.Normalized() != contracts.ThreadOwnerMaster {
 		return nil, fmt.Errorf("thread %q is not a master conversation", id)

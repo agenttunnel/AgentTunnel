@@ -185,6 +185,61 @@ func TestDesignAndSoloNewerWins(t *testing.T) {
 	}
 }
 
+// The designer count rides the set event: setting it projects, clearing
+// design resets it, and out-of-range counts are refused.
+func TestDecideDesignRuntimeSetDesignerCount(t *testing.T) {
+	s := NewThreadState("t1")
+	s.Exists = true
+	set := func(n int) ([]contracts.EventPayload, error) {
+		return Decide(contracts.Command{
+			Type: contracts.CmdDesignRuntimeSet, ThreadID: "t1",
+			DesignRuntime: &contracts.DesignRuntimeSet{
+				Runtime:   contracts.LeadRuntime{Harness: contracts.HarnessClaude, Model: "m"},
+				Designers: n,
+			},
+		}, s)
+	}
+
+	evs, err := set(3)
+	if err != nil {
+		t.Fatalf("setting three designers: %v", err)
+	}
+	project(t, s, evs)
+	if s.DesignerCount() != 3 {
+		t.Fatalf("designer count = %d, want 3", s.DesignerCount())
+	}
+
+	if _, err := set(contracts.MaxDesigners + 1); err == nil {
+		t.Fatal("more than MaxDesigners should be rejected")
+	}
+	if _, err := set(-1); err == nil {
+		t.Fatal("a negative designer count should be rejected")
+	}
+
+	evs, err = setDesignRuntime(s, contracts.LeadRuntime{})
+	if err != nil {
+		t.Fatalf("clearing design: %v", err)
+	}
+	project(t, s, evs)
+	if s.Designers != 0 {
+		t.Fatalf("clearing design left designer count %d", s.Designers)
+	}
+}
+
+// A legacy design event — runtime only, no count — replays as one designer.
+func TestDesignRuntimeSetLegacyEventCountsOne(t *testing.T) {
+	s := NewThreadState("t1")
+	s.Exists = true
+	evs, err := setDesignRuntime(s, contracts.LeadRuntime{Harness: contracts.HarnessClaude, Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project(t, s, evs)
+	if !s.Designing() || s.DesignerCount() != 1 {
+		t.Fatalf("designing = %v, count = %d, want designing with one designer", s.Designing(), s.DesignerCount())
+	}
+}
+
 // A design thread's snapshot must not share its runtime with the live state.
 func TestSnapshotDoesNotShareDesignRuntime(t *testing.T) {
 	s := NewThreadState("t1")

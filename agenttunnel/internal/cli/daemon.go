@@ -176,7 +176,10 @@ func (e *Env) connectExisting(ctx context.Context) (*Client, discovery.Info, err
 // to talk to.
 func (e *Env) Connect(ctx context.Context) (*Client, discovery.Info, error) {
 	if e.DaemonURL != "" {
-		token := os.Getenv("AT_TOKEN")
+		token := e.Token
+		if token == "" {
+			token = os.Getenv("AT_TOKEN")
+		}
 		if token == "" {
 			if info, err := discovery.Read(e.StateDir()); err == nil && info.WSURL == e.DaemonURL {
 				token = info.Token

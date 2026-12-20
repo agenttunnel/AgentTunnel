@@ -128,10 +128,20 @@ type ThreadState struct {
 	// AutoApprovedModels is the thread's own auto-mode allowlist, keyed by
 	// harness. Empty means the thread inherits the environment's approved models.
 	AutoApprovedModels map[string][]string `json:"autoApprovedModels,omitempty"`
+	// AutopilotModels is the thread's own list of models Autopilot may pick,
+	// replacing Settings' list on this thread only. Nil means inherit; the
+	// per-model Disabled flag is honored here as anywhere else.
+	AutopilotModels []contracts.AutopilotModel `json:"autopilotModels,omitempty"`
+	// CompactedTurn is the last turn that ran from the history digest instead
+	// of the session holding the whole conversation. Zero means none did.
+	CompactedTurn int `json:"compactedTurn,omitempty"`
 	// StatusPeriodSeconds is how often a running turn posts a workflow status
 	// report into the thread. Zero means off.
 	StatusPeriodSeconds int  `json:"statusPeriodSeconds"`
 	PeerMailbox         bool `json:"peerMailbox"`
+	// AutopilotOff opts this thread out of Autopilot, whatever the environment
+	// setting. A thread starts with Autopilot on, so it follows that setting.
+	AutopilotOff bool `json:"autopilotOff,omitempty"`
 	// Leads is the stored orchestrator team size; zero means one. Read it
 	// through LeadCount.
 	Leads int `json:"leads"`
@@ -150,6 +160,9 @@ type ThreadState struct {
 	// with mermaid and never changes the repository. Nil means not a design
 	// thread. Read through Designing.
 	DesignRuntime *contracts.LeadRuntime `json:"designRuntime,omitempty"`
+	// Designers is how many designers a design turn wants; zero means one.
+	// Read it through DesignerCount.
+	Designers int `json:"designers,omitempty"`
 	// Interview marks a solo thread as a PR interview: the agent speaks as the
 	// pull request the thread's branch makes against the default branch. Only a
 	// solo thread can hold it; clearing solo mode clears it.
@@ -180,10 +193,6 @@ type ThreadState struct {
 	PipelineFrom contracts.ThreadID `json:"pipelineFrom,omitempty"`
 	// WorkflowFrom is the thread showing the workflow run that opened this stage.
 	WorkflowFrom contracts.ThreadID `json:"workflowFrom,omitempty"`
-	// AutopilotPick is the runtime Autopilot last applied to this thread's
-	// turns. While the thread still runs on it, Autopilot may pick again; once
-	// the user changes it, their choice stands.
-	AutopilotPick *contracts.LeadRuntime `json:"autopilotPick,omitempty"`
 	// Owner records who started the thread: the user or an orchestrator. It
 	// is fixed at creation. Empty means the user — logs recorded before
 	// owners existed carry no value.
@@ -351,6 +360,15 @@ func (s *ThreadState) Planning() bool { return len(s.PlanRuntimes) > 0 }
 // mermaid diagrams and change nothing.
 func (s *ThreadState) Designing() bool { return s.DesignRuntime != nil }
 
+// DesignerCount is how many designers a design turn wants. A thread with no
+// count set — every design thread before collaborative design — has one.
+func (s *ThreadState) DesignerCount() int {
+	if s.Designers < 1 {
+		return 1
+	}
+	return s.Designers
+}
+
 // sharesWorktree reports whether the thread's checkout belongs to another
 // thread: the build a pipeline review reads, or the parent of a subthread
 // started before subthreads owned their worktree.
@@ -513,11 +531,8 @@ func (s *ThreadState) Clone() *ThreadState {
 	}
 	c.TriggeredFrom = append([]contracts.ThreadID(nil), s.TriggeredFrom...)
 	c.PullRequests = append([]contracts.PullRequestRef(nil), s.PullRequests...)
+	c.AutopilotModels = cloneAutopilotModels(s.AutopilotModels)
 	c.LeadRuntimes = append([]contracts.LeadRuntime(nil), s.LeadRuntimes...)
-	if s.AutopilotPick != nil {
-		rt := *s.AutopilotPick
-		c.AutopilotPick = &rt
-	}
 	if s.SoloRuntime != nil {
 		rt := *s.SoloRuntime
 		c.SoloRuntime = &rt

@@ -41,7 +41,7 @@ func newWorktreeFixture(t *testing.T) *wtFixture {
 
 	st := settings.New(t.TempDir())
 	st.AddProject(settings.Project{ID: "p1", Name: "proj", Path: repo})
-	disp := NewDispatcher(DispatcherDeps{Engine: eng, Logs: logstore.New(t.TempDir()), Settings: st})
+	disp := NewDispatcher(DispatcherDeps{Engine: eng, Logs: logstore.New(t.TempDir()), Settings: st, Artifacts: openArtifactStore(t)})
 	return &wtFixture{t: t, ctx: ctx, eng: eng, store: store, disp: disp, projectID: "p1", repo: repo}
 }
 
@@ -144,7 +144,7 @@ func TestThreadCreateWorktreeRidesCreationEvent(t *testing.T) {
 	if st.Worktree == nil || !f.exists(st.Worktree.Path) {
 		t.Fatalf("worktree = %+v, want a cut directory", st.Worktree)
 	}
-	if !strings.HasPrefix(st.Worktree.Branch, "agenttunnel/fix-login-") {
+	if !strings.HasPrefix(st.Worktree.Branch, "fix-login-") {
 		t.Fatalf("branch = %q", st.Worktree.Branch)
 	}
 
@@ -357,9 +357,7 @@ func TestWorktreeRemoveRefusedWhileTurnRuns(t *testing.T) {
 	id := f.createThread("busy", true)
 	path := f.state(id).Worktree.Path
 
-	f.disp.turnsMu.Lock()
-	f.disp.turns = map[contracts.ThreadID]turnRun{id: {cancel: func() {}}}
-	f.disp.turnsMu.Unlock()
+	f.disp.turns.Claim(id, context.Background(), func() {})
 
 	if _, err := f.call("worktree.remove", map[string]any{"projectId": f.projectID, "path": path, "force": true}); err == nil {
 		t.Fatal("remove succeeded while a turn ran in the worktree")
@@ -368,9 +366,7 @@ func TestWorktreeRemoveRefusedWhileTurnRuns(t *testing.T) {
 		t.Fatal("refused remove deleted the worktree")
 	}
 
-	f.disp.turnsMu.Lock()
-	delete(f.disp.turns, id)
-	f.disp.turnsMu.Unlock()
+	f.disp.turns.Release(id)
 	f.mustCall("worktree.remove", map[string]any{"projectId": f.projectID, "path": path})
 	if f.exists(path) {
 		t.Fatal("remove after the turn ended left the worktree")
@@ -729,13 +725,13 @@ func TestFirstWorktreeNamedFromPromptWhileTitleIsPlaceholder(t *testing.T) {
 	placeholder := out.(map[string]any)["threadId"].(contracts.ThreadID)
 	f.disp.ensureWorktree(f.ctx, placeholder, "Fix the peer mailbox dropping lead messages")
 	got := f.state(placeholder).Worktree.Branch
-	if want := "agenttunnel/fix-the-peer-mailbox-dropping-lead-"; !strings.HasPrefix(got, want) {
+	if want := "fix-the-peer-mailbox-dropping-lead-"; !strings.HasPrefix(got, want) {
 		t.Fatalf("branch = %q, want prefix %q", got, want)
 	}
 
 	titled := f.createThread("Login bug", false)
 	f.disp.ensureWorktree(f.ctx, titled, "Something else entirely")
-	if got := f.state(titled).Worktree.Branch; !strings.HasPrefix(got, "agenttunnel/login-bug-") {
+	if got := f.state(titled).Worktree.Branch; !strings.HasPrefix(got, "login-bug-") {
 		t.Fatalf("titled branch = %q, want the title to name it", got)
 	}
 }

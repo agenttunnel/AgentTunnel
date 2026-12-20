@@ -7,20 +7,23 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
+	"github.com/agenttunnel/agenttunnel-go/internal/domain"
 	"github.com/agenttunnel/agenttunnel-go/internal/orchestrator"
 	"github.com/agenttunnel/agenttunnel-go/internal/providers"
 )
 
 // Over the wire: Autopilot is off until a client turns it on, a bad setup is
-// refused, and a turn then records its pick and advises a review of a change to
-// a sensitive path.
+// refused, and a turn then records its pick and opens a review of a change to a
+// sensitive path, which the rule asks for when the server has no answer.
 func TestAutopilotOverRPC(t *testing.T) {
 	decisions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{
-			"flow":  map[string]any{"choice": "solo", "confidence": 0.9},
-			"model": map[string]any{"choice": "opencode/small", "confidence": 0.9},
+			"flow":       map[string]any{"choice": "solo", "confidence": 0.9},
+			"model":      map[string]any{"choice": "opencode/small", "confidence": 0.9},
+			"subthreads": map[string]any{"choice": "keep", "confidence": 0.9},
 		}})
 	}))
 	defer decisions.Close()
@@ -61,22 +64,35 @@ func TestAutopilotOverRPC(t *testing.T) {
 	}
 
 	_, id := setupGitThread(t, c, newWorktreeRepo(t))
+	events, cancel := d.Engine.Subscribe(id)
+	defer cancel()
 	call(t, c, "t", "thread.turn.start", map[string]any{"threadId": id, "text": "add login"})
 
-	st, err := d.Engine.State(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The review is decided once the turn is over, after its reply.
+	var st *domain.ThreadState
 	var notes []string
-	for _, m := range st.Messages {
-		if m.Author == contracts.AuthorAutopilot {
-			notes = append(notes, m.Text)
+	for st == nil || len(notes) < 2 {
+		if st != nil {
+			select {
+			case <-events:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("no review note; notes = %q", notes)
+			}
+		}
+		if st, err = d.Engine.State(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		notes = nil
+		for _, m := range st.Messages {
+			if m.Author == contracts.AuthorAutopilot {
+				notes = append(notes, m.Text)
+			}
 		}
 	}
 	if st.SoloRuntime == nil || st.SoloRuntime.Model != "small" {
 		t.Fatalf("solo runtime = %+v (%q)", st.SoloRuntime, notes)
 	}
-	if len(notes) != 2 || !strings.Contains(notes[1], "review") || !strings.Contains(notes[1], "auth.go") {
+	if len(notes) != 2 || !strings.Contains(notes[1], "started a review") || !strings.Contains(notes[1], "auth.go") {
 		t.Fatalf("notes = %q", notes)
 	}
 }

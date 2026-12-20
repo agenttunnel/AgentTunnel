@@ -5,10 +5,13 @@ import { HOLD_MOD_LABEL } from "../lib/dictation";
 import { getPref, setPref } from "../lib/prefs";
 import {
   FAVORITES_TAB,
+  initialTab,
   levelLabel,
+  levelsEnabled,
   modelKey,
   modelLabel,
   parseFavorites,
+  pickerRail,
   pickerRows,
   toggleFavorite,
   type ModelRef,
@@ -33,15 +36,20 @@ export type ModelPickerProps = {
   onPick: (harness: string, model: string, variant: string) => void;
   onRefresh: (harness: string) => Promise<unknown>;
   onAdd: (harness: string, model: string) => Promise<unknown>;
+  /** A setup row, not the composer: the popover hangs below the trigger. */
+  inline?: boolean;
+  disabled?: boolean;
+  /** A row that can follow another row's runtime; the footer offers it. */
+  inherit?: { label: string; onPick: () => void };
   /** The popover closed from the keyboard or a pick; focus goes back to typing. */
-  onDone: () => void;
+  onDone?: () => void;
 };
 
-/** The composer's harness, model and reasoning picker. */
+/** The harness, model and reasoning picker: the composer's, and each setup row's. */
 export function ModelPicker(props: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const { harness, model, variant, teamLabel } = props;
+  const { harness, model, variant, teamLabel, inline, disabled } = props;
 
   useEffect(() => {
     if (!open) return;
@@ -53,17 +61,20 @@ export function ModelPicker(props: ModelPickerProps) {
   }, [open]);
 
   return (
-    <div className="mp" ref={rootRef}>
+    <div className={inline ? "mp mp-inline" : "mp"} ref={rootRef}>
       <button
         type="button"
         className={`mp-trigger${open ? " open" : ""}`}
         onClick={() => setOpen((o) => !o)}
+        disabled={disabled}
         aria-expanded={open}
         aria-haspopup="dialog"
         title={
           harness
             ? `${harness}: pick the model and reasoning level`
-            : "Continue as one agent on a model: a new thread with this thread's turns, files and what its agents knew."
+            : inline
+              ? teamLabel
+              : "Continue as one agent on a model: a new thread with this thread's turns, files and what its agents knew."
         }
       >
         {harness ? (
@@ -82,7 +93,7 @@ export function ModelPicker(props: ModelPickerProps) {
           {...props}
           close={() => {
             setOpen(false);
-            props.onDone();
+            props.onDone?.();
           }}
         />
       )}
@@ -100,11 +111,11 @@ function PickerPopover({
   onPick,
   onRefresh,
   onAdd,
+  inherit,
   close,
 }: ModelPickerProps & { close: () => void }) {
-  const listed = harness && !harnesses.includes(harness) ? [harness, ...harnesses] : harnesses;
   const current: ModelRef | null = harness ? { harness, model } : null;
-  const [tab, setTab] = useState(harness || listed[0] || FAVORITES_TAB);
+  const [tab, setTab] = useState(() => initialTab(harness, pickerRail(harnesses)));
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -114,7 +125,7 @@ function PickerPopover({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const rows = pickerRows({ tab, query, harnesses: listed, models: models ?? {}, favorites, current });
+  const rows = pickerRows({ tab, query, harnesses: pickerRail(harnesses), models: models ?? {}, favorites, current });
   const currentKey = current ? modelKey(current) : "";
   const selectedAt = rows.findIndex((r) => modelKey(r) === currentKey);
   // The selected model is never folded away.
@@ -191,7 +202,11 @@ function PickerPopover({
     }
   };
 
-  const levels = harness ? thinkingLevels(harness, variant) : [];
+  // The reasoning column acts on the current harness, so it is only offered
+  // while that harness is in the rail: picking a level for a since-disabled
+  // harness would re-attach exactly what the rail refuses to offer.
+  const canLevel = levelsEnabled(harness, pickerRail(harnesses));
+  const levels = canLevel ? thinkingLevels(harness, variant) : [];
   const levelRows = levels.length === 0 ? [] : ["", ...levels];
 
   return (
@@ -217,7 +232,7 @@ function PickerPopover({
           >
             ★
           </button>
-          {listed.map((h) => (
+          {pickerRail(harnesses).map((h) => (
             <button
               key={h}
               type="button"
@@ -317,6 +332,7 @@ function PickerPopover({
               key={l}
               type="button"
               className="mp-level"
+              disabled={!canLevel}
               aria-pressed={l === variant}
               onClick={() => {
                 onPick(harness, model, l);
@@ -333,6 +349,18 @@ function PickerPopover({
         </div>
       </div>
       <div className="mp-foot">
+        {inherit && (
+          <button
+            type="button"
+            className="mp-refresh"
+            onClick={() => {
+              inherit.onPick();
+              close();
+            }}
+          >
+            {inherit.label}
+          </button>
+        )}
         <span className={error ? "mp-note error" : "mp-note"} role={error ? "alert" : undefined}>
           {error ||
             (forks && tab !== FAVORITES_TAB && tab !== harness

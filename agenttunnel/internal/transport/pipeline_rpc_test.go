@@ -3,6 +3,7 @@ package transport
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,19 +21,72 @@ import (
 
 // withTurns wires a real orchestrator into the fixture over a harness that
 // exits at once, so handoffs run real turns whose user message is recorded.
-func (f *wtFixture) withTurns() {
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", "true"}, PromptVia: "stdin"}, nil
+func (f *wtFixture) withTurns() { f.withTurnsRunning("true") }
+
+// withTurnsRunning is withTurns with the shell script each agent run executes.
+func (f *wtFixture) withTurnsRunning(script string) { f.withTurnsObserved(script, nil) }
+
+// withTurnsObserved is withTurnsRunning with a hook that sees every run's spec
+// before it starts, so a test can read the prompt the orchestrator was given.
+func (f *wtFixture) withTurnsObserved(script string, observe func(providers.SessionSpec)) {
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		if observe != nil {
+			observe(spec)
+		}
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
 	}, providers.JSONLineTranslator{})
 	runner := orchestrator.NewRunner(orchestrator.Deps{
 		Engine: f.eng, Registry: providers.NewRegistry(driver),
 		Roles: contracts.NewRoleRegistry(contracts.BuiltinRoles()...),
 		Logs:  logstore.New(f.t.TempDir()), Ledger: usage.NewLedger(), Mailbox: contextstore.NewMailbox(),
 		Inherited: contextstore.NewInheritedContext(f.t.TempDir()), Settings: f.disp.settings,
-		Tools: toolbox.New(), Steering: steering.New(),
+		Tools: toolbox.New(), Steering: steering.New(), Artifacts: f.disp.artifacts,
 		Cfg: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
 	})
 	f.disp.runner, f.disp.orch, f.disp.steering = runner, orchestrator.New(runner), steering.New()
+	// A turn keeps writing after the assertion that watched its first message
+	// returns, while the harness TempDirs' cleanups run before eng.Close,
+	// which newWorktreeFixture registers first. A writer under a RemoveAll
+	// is CI's "directory not empty" flake, so the fixture drains last.
+	f.t.Cleanup(f.drainTurns)
+}
+
+// drainTurns waits for every dispatched turn to settle, so cleanup removes no
+// directory a writer still uses. Terminal agent status is the turn's durable
+// end — finishTurn writes the message, card and deliverable before anchors
+// turn terminal — and a settling turn can itself open a thread (Autopilot's
+// review), so passes repeat until they only see threads they have drained.
+func (f *wtFixture) drainTurns() {
+	var seen []contracts.ThreadID
+	for {
+		ids, err := f.eng.Threads(f.ctx)
+		if err != nil {
+			f.t.Fatalf("drain: %v", err)
+		}
+		var fresh []contracts.ThreadID
+		for _, id := range ids {
+			if !slices.Contains(seen, id) {
+				fresh = append(fresh, id)
+			}
+		}
+		if len(fresh) == 0 {
+			return
+		}
+		seen = append(seen, fresh...)
+		for _, id := range fresh {
+			waitThreadState(f.t, f.eng, id, settled)
+		}
+	}
+}
+
+// settled reports whether a thread holds no agent still pending or running.
+func settled(st *domain.ThreadState) bool {
+	for _, a := range st.Agents {
+		if !a.Status.Terminal() {
+			return false
+		}
+	}
+	return true
 }
 
 // received waits until thread id holds a message containing text.
@@ -154,6 +208,7 @@ func TestPipelineBuildAdvancesToReviewOfItsCheckout(t *testing.T) {
 	if _, err := f.call("pipeline.advance", map[string]any{"threadId": review}); err == nil {
 		t.Fatal("a review has no next stage")
 	}
+	f.agentSays(review, reviewOpener)
 	f.mustCall("pipeline.return", map[string]any{"threadId": review, "text": "cache.go: evict on write"})
 	f.received(build, "cache.go: evict on write")
 

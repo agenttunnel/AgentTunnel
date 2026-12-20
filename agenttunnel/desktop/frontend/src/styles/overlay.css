@@ -610,7 +610,7 @@ html[data-view="overlay"] body {
   gap: 4px;
 }
 .ql-start-pickers .role-edit {
-  grid-template-columns: 90px minmax(0, 140px) minmax(0, 1fr) 110px auto;
+  grid-template-columns: 90px minmax(0, 1fr) auto;
   gap: 8px;
 }
 .ql-start-pickers .lead-block {

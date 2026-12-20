@@ -52,7 +52,7 @@ func TestCreateCutsFreshBranchOutsideRepo(t *testing.T) {
 	if ref.Base != "main" {
 		t.Fatalf("base = %q, want main", ref.Base)
 	}
-	if ref.Branch != "agenttunnel/fix-the-login-bug-01234567" {
+	if ref.Branch != "fix-the-login-bug-01234567" {
 		t.Fatalf("branch = %q", ref.Branch)
 	}
 	if ref.Branch == ref.Base {
@@ -319,10 +319,12 @@ func TestListKeepsGitOrderWithMoreWorktreesThanWorkers(t *testing.T) {
 func TestSlugNamesFromWholeWords(t *testing.T) {
 	long := "Fix the peer mailbox so lead messages are never dropped when a subagent restarts"
 	cases := map[string]string{
-		"Fix the login bug!": "fix-the-login-bug",
-		"  ":                 "thread",
-		"数据":                 "thread",
-		long:                 "fix-the-peer-mailbox-so-lead-messages",
+		"Fix the login bug!":           "fix-the-login-bug",
+		"  ":                           "thread",
+		"AgentTunnel":                  "thread",
+		"Speed up AgentTunnel startup": "speed-up-startup",
+		"数据":                           "thread",
+		long:                           "fix-the-peer-mailbox-so-lead-messages",
 		"supercalifragilisticexpialidocious-and-then-some-more-words-here": "supercalifragilisticexpialidocious-and",
 	}
 	for in, want := range cases {

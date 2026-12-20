@@ -37,19 +37,10 @@ func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "preferences must be a JSON object", http.StatusBadRequest)
 			return
 		}
-		for key, value := range changes {
-			if !prefs.ValidKey(key) || (value != nil && !prefs.ValidValue(*value)) {
-				http.Error(w, "invalid preference", http.StatusBadRequest)
-				return
-			}
-		}
-		if err := s.prefs.Apply(changes); err != nil {
-			http.Error(w, "could not save preferences", http.StatusInternalServerError)
+		if err := s.applyPrefs(changes); err != nil {
+			http.Error(w, err.Error(), statusOf(err))
 			return
 		}
-		// Every open client applies the same pairs, so a theme or layout change
-		// made in one window lands in the others without a reload.
-		s.NotifyAll("prefs.changed", changes)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.Header().Set("Allow", "GET, POST")

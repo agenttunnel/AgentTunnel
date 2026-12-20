@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -16,9 +15,9 @@ import (
 type CodexTranslator struct{}
 
 func (CodexTranslator) Translate(line string) []Event {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &raw); err != nil {
-		return JSONLineTranslator{}.Translate(line)
+	raw, fallback, ok := decodeFrame(line)
+	if !ok {
+		return fallback
 	}
 	if msg, ok := raw["msg"].(map[string]any); ok {
 		return codexLegacy(msg)
@@ -42,14 +41,12 @@ func (CodexTranslator) Translate(line string) []Event {
 		return singleText(contracts.LogError, firstString(raw, "message"))
 	case "thread.started":
 		// The thread id is the session `codex resume` continues.
-		if id := firstString(raw, "thread_id"); id != "" {
-			return []Event{{HarnessSession: id}}
-		}
-		return nil
+		return attachSession(nil, firstString(raw, "thread_id"))
 	case "turn.started":
 		return nil
 	}
-	return JSONLineTranslator{}.Translate(line)
+	// Frames Codex's grammar does not claim go through the any-harness translator.
+	return attachSession(anyHarnessFrame(raw), anyHarnessSessionID(raw))
 }
 
 // codexLegacy reads the {"id","msg"} envelope that Codex releases before the

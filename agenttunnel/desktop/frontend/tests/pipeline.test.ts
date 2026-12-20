@@ -30,6 +30,11 @@ test("a thread outside a pipeline is its own stage only", () => {
   expect(pipelineOf(threads, "loner")).toEqual({ implement: threads[4] });
 });
 
+test("a multi-designer thread is still the design stage", () => {
+  expect(modeOf({ id: "x", designRuntime: {}, designers: 3 })).toBe("design");
+  expect(pipelineOf([{ id: "d", mode: "design", designers: 3 }, { id: "p", mode: "plan", pipelineFrom: "d" }], "p").design?.id).toBe("d");
+});
+
 test("older daemons without mode derive it from the runtimes", () => {
   expect(modeOf({ id: "x", designRuntime: {} })).toBe("design");
   expect(modeOf({ id: "x", planRuntimes: [{}] })).toBe("plan");

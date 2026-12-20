@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/clusters"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -19,8 +20,13 @@ import (
 const (
 	historyMessageClip = 2000
 	historyBudget      = 24000
+	// Messages the budget leaves out are outlined, one short line each, within
+	// a budget of their own; only what is older still is dropped.
+	outlineMessageClip = 240
+	outlineBudget      = 8000
 	// userRequestClip bounds the user's request carried into a subagent prompt.
-	userRequestClip = 2000
+	// Requests fit whole; the bound is for a pasted log or document.
+	userRequestClip = 16000
 )
 
 // askHelp documents the ask tool for every agent. Asking is not gated on the peer
@@ -65,6 +71,10 @@ const subthreadRule = "Decompose the request into parts that could each ship as 
 	"Keep work in this thread when it must land in the same pull request, or needs another part's results, files or ordering: a subthread's summary comes back as a message, and you cannot --depends-on it. " +
 	"A subthread in this project gets its own worktree, on a branch cut from this thread's branch as committed when it starts, and its pull request targets this thread's branch: commit what it builds on first. "
 
+// subthreadSplit follows the subthread section when Autopilot decided the
+// request should be split.
+const subthreadSplit = "Autopilot decided this request should be split into subthreads. Before starting work, start each part that can ship as its own pull or merge request as a subthread. If on inspection there is only one such part, keep it in this thread."
+
 // prBaseHelp tells a subthread where its pull or merge request lands: on its
 // parent's branch, which its own branch was cut from.
 func prBaseHelp(base string) string {
@@ -89,6 +99,9 @@ const contextCardHelp = "Save a small, reusable piece of context as a card in th
 const improveHelp = "If something about this harness made the work harder — a missing tool, a confusing prompt, a slow path — say what to change and why with:\n\n" +
 	"  \"$AT_TOOL\" tool improve --text \"<what to change and why>\"\n\n" +
 	"Suggestions land in the inherited context's improvements ledger; keep them about AgentTunnel itself, not this project."
+
+// clusterToolsHelp documents the Kubernetes cluster tool for every agent shape.
+const clusterToolsHelp = clusters.AgentHelp
 
 // fluidUIHelp documents the experimental fluid UI for every agent shape. The
 // desktop renders a ```fluid fence as a sandboxed HTML page in the thread; the
@@ -131,6 +144,18 @@ func hasFluidBlock(text string) bool { return fluidBlockRe.MatchString(text) }
 type SplitPrompt struct {
 	Static  string
 	Dynamic string
+	// Resumed replaces Dynamic in a run that resumes a session which already
+	// holds the conversation, so the conversation is not sent twice. Empty
+	// means every run needs Dynamic.
+	Resumed string
+}
+
+// add appends to the dynamic half, whichever form of it the run takes.
+func (p *SplitPrompt) add(s string) {
+	p.Dynamic += s
+	if p.Resumed != "" {
+		p.Resumed += s
+	}
 }
 
 // String is the whole prompt: the static half, then the dynamic half.
@@ -164,16 +189,23 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	st.WriteString(" lines. Record durable, project-agnostic learnings (conventions, gotchas worth keeping) with: \"$AT_TOOL\" tool learn --text \"...\"\n")
 	st.WriteString("\n")
 	st.WriteString(contextCardHelp)
-	st.WriteString("\n")
+	st.WriteString("\nA teammate's result in the shared context may be clipped. Read its full output log, which can be long, with:\n\n")
+	st.WriteString("  \"$AT_TOOL\" tool agent-logs --to <agent name>\n\n")
 	st.WriteString(askHelp)
 	st.WriteString("\n")
 	st.WriteString(knowledgeHelp)
 	st.WriteString("\n")
+	st.WriteString(clusterToolsHelp)
+	st.WriteString("\n")
 	st.WriteString(improveHelp)
 	st.WriteString("\n")
 	if peerMailbox {
+		// The mid-run inbox read is documented only in the babysitter
+		// appendices, where a running pair actually needs it; every agent
+		// in a mailbox thread does not need it in its static half.
 		st.WriteString("\nYou can also message another agent (or the team lead) while work is running:\n\n")
-		st.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n")
+		st.WriteString("  \"$AT_TOOL\" tool message --to <agent name or 'orchestrator'> --text \"<what to tell them>\"\n\n")
+		st.WriteString("Messages land in the recipient's inbox at its next run.\n")
 	}
 
 	var dy strings.Builder
@@ -209,10 +241,7 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 	dy.WriteString(task)
 	if req := strings.TrimSpace(userRequest); req != "" {
 		section(&dy, "User request")
-		dy.WriteString(clipHead(req, userRequestClip))
-		if len(req) > userRequestClip {
-			fmt.Fprintf(&dy, "[clipped, %d bytes total]", len(req))
-		}
+		dy.WriteString(contextstore.ClipMiddle(req, userRequestClip))
 	}
 	return SplitPrompt{
 		Static:  st.String(),
@@ -223,6 +252,52 @@ func SplitSubagentPrompt(role contracts.Role, task, userRequest, inherited, shar
 // BuildSubagentPrompt is SplitSubagentPrompt joined into one prompt.
 func BuildSubagentPrompt(role contracts.Role, task, userRequest, inherited, shared, reviews string, peerMailbox bool, teammates []contracts.MailboxPosted, steering []string) string {
 	return SplitSubagentPrompt(role, task, userRequest, inherited, shared, reviews, peerMailbox, teammates, steering).String()
+}
+
+// babysitterAppendix renders the pairing section a babysittered run carries,
+// on top of the generic prompt: a babysitter watches its paired executor
+// live, an executor with a babysitter asks it decisions mid-task. Empty when
+// the dispatch pairs nobody. Babysit is canonicalized at dispatch to the
+// paired agent's final roster name, so both sides resolve by that name and
+// the mirror section does not depend on dispatch order within a pass.
+func babysitterAppendix(task contracts.DispatchTask, roster map[string]contracts.DispatchTask) string {
+	if task.Role == contracts.RoleBabysitter && strings.TrimSpace(task.Babysit) != "" {
+		var b strings.Builder
+		b.WriteString("\n\n## Babysitter pair\n")
+		fmt.Fprintf(&b, "You are babysitting agent %s, which runs concurrently with you in this thread and the same working tree. Watch it live:\n\n", task.Babysit)
+		fmt.Fprintf(&b, "  \"$AT_TOOL\" tool agent-logs --to %s\n", task.Babysit)
+		b.WriteString("and run read-only `git diff` (and `git status`, `git log`) in the shared worktree to see what it has changed so far.\n\n")
+		b.WriteString("Check on changes, not on a timer: poll with --since <offset> (the reply's `next --since` line) so each poll returns only the lines since your last one, and only while its status is not terminal — the agent-logs reply carries the target's status. Once it is terminal, stop watching and finish with your own STATUS. If it is unknown or missing, say so in your report instead of looping.\n\n")
+		b.WriteString("Its decision questions arrive the same way, in your inbox. Poll it while you watch:\n\n")
+		b.WriteString("  \"$AT_TOOL\" tool inbox\n\n")
+		b.WriteString("`tool inbox` returns only messages you have not read yet. Each read advances your per-agent read cursor, and messages you read here mid-run are not redelivered at your next run.\n\n")
+		fmt.Fprintf(&b, "Send tips and answers to its questions with:\n\n  \"$AT_TOOL\" tool message --to %s --text \"<tip or answer>\"\n\n", task.Babysit)
+		b.WriteString("Answer its questions so it never blocks. Stay read-mostly: watch and advise, and do not edit files or run state-changing git unless your task explicitly says so.\n")
+		return b.String()
+	}
+	if name, ok := babysitterFor(task, roster); ok {
+		var b strings.Builder
+		b.WriteString("\n\n## Babysitter pair\n")
+		fmt.Fprintf(&b, "Agent %s is your babysitter: a stronger model watching you live and coaching you. When a decision blocks you — an ambiguous requirement, a risky shortcut, a failing check you cannot explain — ask it instead of guessing:\n\n", name)
+		fmt.Fprintf(&b, "  \"$AT_TOOL\" tool message --to %s --text \"<question>\"\n\n", name)
+		b.WriteString("Then read its answer before coding on:\n\n  \"$AT_TOOL\" tool inbox\n\n")
+		b.WriteString("Keep working on anything independent while you wait, and weigh its tips alongside your task. `tool inbox` returns only messages you have not read yet. Each read advances your per-agent read cursor, and messages you read here mid-run are not redelivered at your next run. This pairing turned peer messaging on for the thread; if the user turns peer messaging off mid-run, your posts are refused visibly.\n")
+		return b.String()
+	}
+	return ""
+}
+
+// babysitterFor finds the babysitter paired with task, mirroring by the
+// canonical roster name Babysit records: the paired executor's own dispatch
+// names nobody, so the mirror is resolved from the batch that carries the
+// pairing.
+func babysitterFor(task contracts.DispatchTask, roster map[string]contracts.DispatchTask) (string, bool) {
+	for _, other := range roster {
+		if other.Role == contracts.RoleBabysitter && strings.TrimSpace(other.Babysit) != "" && other.Babysit == task.Name {
+			return other.Name, true
+		}
+	}
+	return "", false
 }
 
 // imagesNote renders attached images for a harness that cannot take them
@@ -257,15 +332,25 @@ type OrchestratorPrompt struct {
 	History   string
 	Inherited string
 	Shared    string
-	Roster    string
+	// ProjectArtifacts renders the artifacts linked to the thread's project on
+	// its first turn, as the body of the "## Project artifacts" section. Empty
+	// renders no section.
+	ProjectArtifacts string
+	Roster           string
 	// Tasks is the thread's agreed task list, rendered by renderTasks. Empty
 	// renders no section.
 	Tasks         string
 	PendingSpawns string
 	PeerMessages  string
 	PeerMailbox   bool
+	// BabysitterRoleUsable gates the babysitter paragraph in the lead's
+	// static half: it is offered only when the role may run.
+	BabysitterRoleUsable bool
 	// Subthreads offers the subthread tool: the thread may start one.
 	Subthreads bool
+	// SplitDecided says Autopilot decided this request should be split into
+	// subthreads. Meaningful only with Subthreads.
+	SplitDecided bool
 	// Projects lists the environment's projects a subthread may run in, one
 	// "- id: name (path)" line each. Empty renders no list.
 	Projects string
@@ -352,7 +437,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString(" Report findings with:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool note --text \"<finding>\"\n\n")
 		b.WriteString("and progress with `tool progress --text \"<update>\"`.")
-		b.WriteString("\n\nPut a concrete acceptance check in each --task (what must be true, or which command must pass), and dispatch a tester against code changes before you finish.")
+		b.WriteString("\n\nPut a concrete acceptance check in each --task (what must be true, or which command must pass), and dispatch a tester against code changes before you finish. ")
+		b.WriteString("An executor or tester that ends with STATUS: blocked, partial or failed counts as a failed task, and tasks that depend on it are cancelled; dispatch the fix, then the check again.")
 		if in.Wildcard {
 			b.WriteString("\n\nYou can also define a custom agent when no builtin role fits. Pass --role wildcard with --brief; the brief becomes that agent's instructions:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool dispatch --role wildcard --name <short-name> --brief \"<agent definition>\" --task \"<what to do>\"")
@@ -361,6 +447,10 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 			b.WriteString("\n\nYou can also send a direct message to an agent you have dispatched — including one still waiting on its dependencies — or reply to one that wrote to you:\n\n")
 			b.WriteString("  \"$AT_TOOL\" tool message --to <agent name> --text \"<what to tell them>\"\n\n")
 			b.WriteString("A message to a waiting agent is delivered when its work starts, so dispatch first, then message. Messages from your agents arrive under \"## Peer messages\" in a later pass of this run.")
+		}
+		if in.BabysitterRoleUsable {
+			b.WriteString("\n\nBabysitter mode pairs a cheap-model executor with a stronger-model babysitter for live supervision: dispatch a named executor (--name <executor-name>), then dispatch the babysitter alongside it with --role babysitter --babysit <executor-name> [--model <big>] (plain --babysit <executor-name> when the role's configured model is already the big one). A babysitter-role dispatch must carry --babysit, and the ref must name the executor in this batch or an agent already on the thread; otherwise the dispatch is refused in your log. If two tasks in one batch share a name, the later one is suffixed (-2, -3, …), so name that final suffixed name to pair with the later task. They run concurrently — the pairing is never a dependency. The pairing turns this thread's peer mailbox on and keeps it on for the thread's life. Use it when a task is well-scoped but error-prone enough that a cheap model needs watching; skip it when the executor can run unsupervised.")
+			b.WriteString("\n\nThe babysitter watches its paired executor live: it polls `tool agent-logs --to <executor>` (allowed for a paired babysitter) and the shared worktree's diff, coaches the executor with tips via `tool message`, and answers the executor's decision questions the same way; the executor reads answers with `tool inbox`.")
 		}
 		if in.Steer {
 			section(&b, "Steering a subagent")
@@ -411,6 +501,8 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 	b.WriteString("A file read returns up to about 256 KB. A command runs for 120 seconds unless you pass --timeout (at most 600), and its output is capped at about 64 KB. Its last line is the exit code. Use these for quick inspection and checks; dispatch an executor for changes that need their own review.")
 	section(&b, "Improvements to this harness")
 	b.WriteString(improveHelp)
+	section(&b, "Cluster tool")
+	b.WriteString(clusterToolsHelp)
 	section(&b, "Asking the human")
 	b.WriteString(askHelp)
 	section(&b, "Knowledge graph")
@@ -428,6 +520,9 @@ func orchestratorStatic(in OrchestratorPrompt) string {
 		b.WriteString("A subthread runs as a separate thread with its own orchestrator, and its final summary comes back to you as a peer message. ")
 		b.WriteString("A thread starts at most " + strconv.Itoa(contracts.MaxSubthreads) + " subthreads, and a subthread cannot start its own:\n\n")
 		b.WriteString("  \"$AT_TOOL\" tool subthread --task \"<self-contained brief for the part>\" [--project <project id>]\n")
+		if in.SplitDecided {
+			b.WriteString("\n" + subthreadSplit + "\n")
+		}
 		if strings.TrimSpace(in.Projects) != "" {
 			b.WriteString("\nWork that belongs to another project of this environment runs there with --project: the subthread gets its own worktree in that project. The projects:\n")
 			b.WriteString(in.Projects)
@@ -468,6 +563,10 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 	if strings.TrimSpace(in.Shared) != "" {
 		b.WriteString("\n\n")
 		b.WriteString(in.Shared)
+	}
+	if strings.TrimSpace(in.ProjectArtifacts) != "" {
+		section(&b, "Project artifacts")
+		b.WriteString(in.ProjectArtifacts)
 	}
 	if strings.TrimSpace(in.Roster) != "" {
 		section(&b, "Agents already dispatched")
@@ -516,6 +615,9 @@ func orchestratorDynamic(in OrchestratorPrompt) string {
 		b.WriteString(in.PeerMessages)
 		b.WriteString("\nWeigh these now. Messages to you are yours to act on; relay the ones marked for a subagent when you dispatch or reply to it.")
 	}
+	if in.PeerMailbox && in.BabysitterRoleUsable {
+		b.WriteString("\n\nPeer messaging is on for this thread: babysitter pairs talk with `tool message` and read answers mid-run with `tool inbox`, and their messages also land in each other's next prompts and in your \"## Peer messages\" on later passes.")
+	}
 	if in.Pass > 0 && !in.Final {
 		section(&b, "Pass")
 		b.WriteString("This is pass ")
@@ -552,10 +654,10 @@ func BuildTitlePrompt(userMessage, summary string) string {
 }
 
 // renderHistory writes messages as "- author: text" lines, oldest first. It keeps
-// the newest messages that fit historyBudget and drops the rest.
+// the newest messages that fit historyBudget and outlines the ones before them.
 func renderHistory(messages []domain.Message) string {
 	var lines []string
-	total := 0
+	total, older := 0, 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
 		// Autopilot's notes are about the run, not part of the conversation.
@@ -572,6 +674,7 @@ func renderHistory(messages []domain.Message) string {
 		}
 		line := "- " + m.Author + ": " + contextstore.ClipMiddle(strings.TrimSpace(m.Text), keep)
 		if total+len(line)+1 > historyBudget {
+			older = i + 1
 			break
 		}
 		total += len(line) + 1
@@ -581,12 +684,48 @@ func renderHistory(messages []domain.Message) string {
 		return ""
 	}
 	var b strings.Builder
+	b.WriteString(outlineHistory(messages[:older]))
 	for i := len(lines) - 1; i >= 0; i-- {
 		b.WriteString(lines[i])
 		if i > 0 {
 			b.WriteString("\n")
 		}
 	}
+	return b.String()
+}
+
+// outlineHistory is the part of a conversation too old for renderHistory to
+// carry: each message's opening and, as a reply ends with its conclusion, its
+// end. The oldest are counted rather than shown once outlineBudget is spent.
+func outlineHistory(messages []domain.Message) string {
+	messages = conversation(messages)
+	if len(messages) == 0 {
+		return ""
+	}
+	var lines []string
+	total := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		text := strings.Join(strings.Fields(messages[i].Text), " ")
+		if len(text) > outlineMessageClip {
+			text = clipHead(text, outlineMessageClip/2) + " " + clipTail(text, outlineMessageClip/2)
+		}
+		line := "- " + messages[i].Author + ": " + text + "\n"
+		if total+len(line) > outlineBudget {
+			break
+		}
+		total += len(line)
+		lines = append(lines, line)
+	}
+	var b strings.Builder
+	b.WriteString("Earlier messages, shortened")
+	if dropped := len(messages) - len(lines); dropped > 0 {
+		fmt.Fprintf(&b, " (%d older ones left out)", dropped)
+	}
+	b.WriteString(":\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		b.WriteString(lines[i])
+	}
+	b.WriteString("\nRecent messages:\n")
 	return b.String()
 }
 

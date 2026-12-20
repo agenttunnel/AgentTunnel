@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +32,7 @@ func passSpec(base providers.SessionSpec, prior *contracts.AgentSession, p Split
 	if prior != nil && prior.ID != "" && prior.Harness == base.Harness && prior.Model == base.Model {
 		spec.SessionID = prior.ID
 		spec.Resume = true
+		p.Dynamic = cmp.Or(p.Resumed, p.Dynamic)
 		spec.Prompt = p.Dynamic
 		switch {
 		case base.Harness == contracts.HarnessClaude:
@@ -62,7 +64,11 @@ func newSessionID() string {
 }
 
 // priorSession is the harness session an agent's recorded runs left, if any.
+// A turn Autopilot compacted resumes none of it.
 func (r *Runner) priorSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID) *contracts.AgentSession {
+	if r.compacted(threadID) {
+		return nil
+	}
 	st, err := r.engine.State(ctx, threadID)
 	if err != nil || st == nil {
 		return nil

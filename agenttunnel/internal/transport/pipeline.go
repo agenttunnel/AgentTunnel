@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
+	"github.com/agenttunnel/agenttunnel-go/internal/worktree"
 )
 
 // A pipeline is threads linked by PipelineFrom: a plan thread, the build that
@@ -56,13 +60,12 @@ func (d *Dispatcher) pipelineNext(ctx context.Context, id contracts.ThreadID) (c
 // thread, which implements it; a build goes to a review thread, which reads its
 // checkout. When the next stage already exists it gets a new turn instead: a
 // revised plan updates the build, and a changed build earns another review pass.
+// The stage's output is recorded as an artifact first, so a handoff that cannot
+// be recorded sends nothing.
 func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any, error) {
-	st, err := d.engine.State(ctx, p.ThreadID)
+	st, err := d.requireThread(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, p.ThreadID)
 	}
 	next, err := d.pipelineNext(ctx, p.ThreadID)
 	if err != nil {
@@ -79,17 +82,33 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 		if plan == "" {
 			return nil, fmt.Errorf("%w: this thread has no plan yet; run a plan turn first", domain.ErrInvalidCommand)
 		}
-		if next != "" {
-			return d.pipelineSend(ctx, next, revisedPlanTurn(plan, note), false)
+		own, err := d.stageArtifact(ctx, st)
+		if err != nil {
+			return nil, err
 		}
-		return d.pipelineCreate(ctx, st, "Build: ", buildTurn(plan, note), nil)
+		ho, err := d.recordStage(ctx, st, own)
+		if err != nil {
+			return nil, err
+		}
+		if next != "" {
+			return d.sendHandoff(ctx, ho, next, revisedPlanTurn(ho.art.Body, note), false)
+		}
+		return d.pipelineCreate(ctx, st, "Build: ", ho, buildTurn(ho.art.Body, note), nil)
 
 	case contracts.ModeImplement:
 		if len(st.Messages) == 0 {
 			return nil, fmt.Errorf("%w: this thread has not built anything yet", domain.ErrInvalidCommand)
 		}
+		own, err := d.stageArtifact(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		ho, err := d.recordStage(ctx, st, own)
+		if err != nil {
+			return nil, err
+		}
 		if next != "" {
-			return d.pipelineSend(ctx, next, rereviewTurn(note), false)
+			return d.sendHandoff(ctx, ho, next, d.withReport(ctx, rereviewTurn(note), ho.art), false)
 		}
 		rt, err := d.reviewRuntime(st, p)
 		if err != nil {
@@ -106,11 +125,132 @@ func (d *Dispatcher) pipelineAdvance(ctx context.Context, p pipelineParams) (any
 		if note != "" {
 			opener += "\n\n" + note
 		}
-		return d.pipelineCreate(ctx, st, "Review: ", opener, &rt)
+		return d.pipelineCreate(ctx, st, "Review: ", ho, d.withReport(ctx, opener, ho.art), &rt)
 
 	default:
 		return nil, fmt.Errorf("%w: a review is the last stage; send its findings back to the build", domain.ErrInvalidCommand)
 	}
+}
+
+// stageOutput is what a turn hands on: the stage's own output, and anything sent
+// with it, such as a send-back's decision. The ledger holds all of it. Every turn
+// a pipeline sends names the artifacts it carries and is recorded as delivered to
+// its thread.
+type stageOutput struct {
+	ledger string
+	art    artifact.Artifact
+	with   []artifact.Artifact
+}
+
+// arts is every artifact the output carries, the stage's own first.
+func (so stageOutput) arts() []artifact.Artifact {
+	return append([]artifact.Artifact{so.art}, so.with...)
+}
+
+// turn is text with the artifacts it carries named ahead of it.
+func (so stageOutput) turn(text string) string {
+	var b strings.Builder
+	for _, a := range so.arts() {
+		fmt.Fprintf(&b, "Artifact %s · %s · revision %d · sha256 %s\n", a.ID, a.Kind, a.Revision, a.Hash)
+	}
+	return b.String() + "\n" + text
+}
+
+// recordStage writes what a stage hands on to its ledger and returns it as the
+// output that carries it. The caller sets what the stage produced; the thread,
+// turn and inputs are read here. A stage with nothing to hand on is an error.
+func (d *Dispatcher) recordStage(ctx context.Context, st *domain.ThreadState, a artifact.Artifact) (stageOutput, error) {
+	if d.artifacts == nil {
+		return stageOutput{}, errors.New("artifacts are unavailable")
+	}
+	if strings.TrimSpace(a.Body) == "" && (a.Changes == nil || len(a.Changes.Files) == 0) {
+		return stageOutput{}, fmt.Errorf("%w: this %s thread has no output to hand on", domain.ErrInvalidCommand, st.Mode())
+	}
+	ledger := d.pipelineLedger(st)
+	inputs, err := d.artifacts.Delivered(ledger, string(st.ID))
+	if err != nil {
+		return stageOutput{}, err
+	}
+	a.ThreadID, a.Turn, a.Title, a.Inputs = string(st.ID), st.Turn, st.Title, inputs
+	rec, err := d.recordArtifact(ctx, ledger, a)
+	if err != nil {
+		return stageOutput{}, err
+	}
+	return stageOutput{ledger: ledger, art: rec}, nil
+}
+
+// pipelineLedger is the ledger a pipeline's artifacts share: the one the stage
+// already records in, else the one its earlier stage does, else its own id.
+func (d *Dispatcher) pipelineLedger(st *domain.ThreadState) string {
+	if l, ok := d.artifacts.LedgerOf(string(st.ID)); ok {
+		return l
+	}
+	if st.PipelineFrom != "" {
+		if l, ok := d.artifacts.LedgerOf(string(st.PipelineFrom)); ok {
+			return l
+		}
+	}
+	return string(st.ID)
+}
+
+// buildArtifact is what a build hands on: its final reply and the files its
+// checkout changed. Changes are read only from a declared worktree, so the
+// project folder's own uncommitted work never enters an artifact.
+func (d *Dispatcher) buildArtifact(ctx context.Context, st *domain.ThreadState) (artifact.Artifact, error) {
+	a := artifact.Artifact{Kind: artifact.KindImplement, Author: "agent", Body: nodeOutcome(st).Report}
+	if st.Worktree != nil {
+		snap, err := worktree.Capture(ctx, d.stateWorkdir(st))
+		if err != nil {
+			return artifact.Artifact{}, fmt.Errorf("could not read the build's changes: %w", err)
+		}
+		a.Changes = artifactChanges(snap)
+	}
+	return a, nil
+}
+
+// sharedAuthor is who wrote a stage's kept text: the user when they edited it by
+// hand, else the agent.
+func sharedAuthor(st *domain.ThreadState, key string) string {
+	if st.SharedAuthors[key] == planEditor {
+		return "user"
+	}
+	return "agent"
+}
+
+// stageArtifact is the output a stage hands on, read from its state: the design
+// or plan kept in the thread, a build's reply and checkout changes, or a review's
+// reply. The agent that wrote the reply is named when there is one.
+func (d *Dispatcher) stageArtifact(ctx context.Context, st *domain.ThreadState) (artifact.Artifact, error) {
+	var (
+		a   artifact.Artifact
+		err error
+	)
+	switch st.Mode() {
+	case contracts.ModeDesign:
+		a = artifact.Artifact{Kind: artifact.KindDesign, Author: sharedAuthor(st, designContextKey), Body: strings.TrimSpace(st.Shared[designContextKey])}
+	case contracts.ModePlan:
+		a = artifact.Artifact{Kind: artifact.KindPlan, Author: sharedAuthor(st, planContextKey), Body: strings.TrimSpace(st.Shared[planContextKey])}
+	case contracts.ModeReview:
+		a = artifact.Artifact{Kind: artifact.KindReview, Author: "agent", Body: nodeOutcome(st).Report}
+	default:
+		a, err = d.buildArtifact(ctx, st)
+	}
+	if err != nil {
+		return artifact.Artifact{}, err
+	}
+	a.AgentID, a.Role = replyAgent(st)
+	return a, nil
+}
+
+// sendHandoff records the delivery of what so carries to target, then runs the
+// turn there. The delivery is written first: when it cannot be recorded, nothing
+// is sent.
+func (d *Dispatcher) sendHandoff(ctx context.Context, so stageOutput, target contracts.ThreadID, text string, created bool) (any, error) {
+	text = so.turn(text)
+	if err := d.recordDelivery(ctx, so.ledger, string(target), text, so.arts()); err != nil {
+		return nil, err
+	}
+	return d.pipelineSend(ctx, target, text, created)
 }
 
 // designAdvance hands a design to a plan or an implement, whichever p.Mode names
@@ -138,12 +278,24 @@ func (d *Dispatcher) designAdvance(ctx context.Context, st *domain.ThreadState, 
 			return nil, fmt.Errorf("%w: this design already opened %q as a %s thread; advance that thread to %s instead",
 				domain.ErrInvalidCommand, nst.Title, nst.Mode(), nst.Mode())
 		}
-		return d.pipelineSend(ctx, next, designTurn(target, design, note), false)
 	}
-	if target == contracts.ModeImplement {
-		return d.pipelineCreate(ctx, st, "Implement: ", designTurn(target, design, note), nil)
+	own, err := d.stageArtifact(ctx, st)
+	if err != nil {
+		return nil, err
 	}
-	return d.pipelinePlanCreate(ctx, st, designTurn(target, design, note))
+	ho, err := d.recordStage(ctx, st, own)
+	if err != nil {
+		return nil, err
+	}
+	text := designTurn(target, ho.art.Body, note)
+	switch {
+	case next != "":
+		return d.sendHandoff(ctx, ho, next, text, false)
+	case target == contracts.ModeImplement:
+		return d.pipelineCreate(ctx, st, "Implement: ", ho, text, nil)
+	default:
+		return d.pipelinePlanCreate(ctx, st, ho, text)
+	}
 }
 
 // designContextKey is the shared-context key a design thread keeps its design under.
@@ -176,7 +328,7 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 	if strings.TrimSpace(design) == "" {
 		return nil, errors.New("design is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the designer is revising this design; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
@@ -191,12 +343,9 @@ func (d *Dispatcher) designSave(ctx context.Context, id contracts.ThreadID, desi
 // pipelineReturn sends text back to the stage before: a review's finding to the
 // build that made the branch, or a build's question to the plan it follows.
 func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, text string) (any, error) {
-	st, err := d.engine.State(ctx, id)
+	st, err := d.requireThread(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("%w: thread %q", domain.ErrThreadNotFound, id)
 	}
 	if st.PipelineFrom == "" {
 		return nil, fmt.Errorf("%w: thread %q has no earlier stage", domain.ErrInvalidCommand, id)
@@ -211,13 +360,29 @@ func (d *Dispatcher) pipelineReturn(ctx context.Context, id contracts.ThreadID, 
 	if !prev.Exists {
 		return nil, fmt.Errorf("%w: the earlier stage %q was deleted", domain.ErrThreadNotFound, st.PipelineFrom)
 	}
-	return d.pipelineSend(ctx, st.PipelineFrom, returnTurn(st.Mode(), st.Title, text), false)
+	// A send-back carries two records: the stage's own output, and the person's
+	// words, recorded as a decision on it. Both are delivered to the earlier stage.
+	own, err := d.stageArtifact(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	ho, err := d.recordStage(ctx, st, own)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := d.recordStage(ctx, st, artifact.Artifact{Kind: artifact.KindDecision, Author: "user", Body: text})
+	if err != nil {
+		return nil, err
+	}
+	ho.with = []artifact.Artifact{dec.art}
+	return d.sendHandoff(ctx, ho, st.PipelineFrom, returnTurn(st.Mode(), st.Title, text), false)
 }
 
-// pipelineCreate opens the next stage after from and starts its first turn. A
-// review (solo set) shares the build's checkout the way a subthread shares its
-// parent's; a build gets its own worktree on its first turn, like any thread.
-func (d *Dispatcher) pipelineCreate(ctx context.Context, from *domain.ThreadState, prefix, text string, solo *contracts.LeadRuntime) (any, error) {
+// pipelineCreate opens the next stage after from and starts its first turn with
+// the stage's output. A review (solo set) shares the build's checkout the way a
+// subthread shares its parent's; a build gets its own worktree on its first
+// turn, like any thread.
+func (d *Dispatcher) pipelineCreate(ctx context.Context, from *domain.ThreadState, prefix string, ho stageOutput, text string, solo *contracts.LeadRuntime) (any, error) {
 	child, err := d.createStage(ctx, from, prefix, solo != nil)
 	if err != nil {
 		return nil, err
@@ -233,12 +398,12 @@ func (d *Dispatcher) pipelineCreate(ctx context.Context, from *domain.ThreadStat
 			}
 		}
 	}
-	return d.pipelineSend(ctx, child, text, true)
+	return d.sendHandoff(ctx, ho, child, text, true)
 }
 
 // pipelinePlanCreate opens a plan thread after a design. The designer's runtime
 // drafts the plan, so the plan panel is that single runtime.
-func (d *Dispatcher) pipelinePlanCreate(ctx context.Context, from *domain.ThreadState, text string) (any, error) {
+func (d *Dispatcher) pipelinePlanCreate(ctx context.Context, from *domain.ThreadState, ho stageOutput, text string) (any, error) {
 	child, err := d.createStage(ctx, from, "Plan: ", false)
 	if err != nil {
 		return nil, err
@@ -249,7 +414,7 @@ func (d *Dispatcher) pipelinePlanCreate(ctx context.Context, from *domain.Thread
 	}); err != nil {
 		return nil, err
 	}
-	return d.pipelineSend(ctx, child, text, true)
+	return d.sendHandoff(ctx, ho, child, text, true)
 }
 
 // createStage dispatches the thread a pipeline stage opens after from. Only a
@@ -274,7 +439,7 @@ func (d *Dispatcher) createStage(ctx context.Context, from *domain.ThreadState, 
 // running there, so a handoff never waits for the other stage to go idle.
 func (d *Dispatcher) pipelineSend(ctx context.Context, target contracts.ThreadID, text string, created bool) (any, error) {
 	out := map[string]any{"threadId": target, "created": created}
-	if !created && d.threadRunning(target) {
+	if !created && d.turnRunning(target) {
 		if err := d.steerThread(ctx, target, text, text, nil, nil); err != nil {
 			return nil, err
 		}
@@ -344,6 +509,24 @@ func rereviewTurn(note string) string {
 	return b.String()
 }
 
+// withReport adds the build's report to a review's turn, under its own heading,
+// when the build left one. A report longer than wfClipBytes is clipped, and the
+// turn names the file with the full text.
+func (d *Dispatcher) withReport(ctx context.Context, text string, build artifact.Artifact) string {
+	if strings.TrimSpace(build.Body) == "" {
+		return text
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	b.WriteString("\n\n## What the build reported\n")
+	b.WriteString(clipText(build.Body, wfClipBytes))
+	if len(build.Body) > wfClipBytes {
+		b.WriteString("\n")
+		b.WriteString(d.wfFullText(ctx, build, build.ThreadID))
+	}
+	return b.String()
+}
+
 // returnTurn is what an earlier stage receives from a later one.
 func returnTurn(mode contracts.ThreadMode, title, text string) string {
 	switch mode {
@@ -368,7 +551,7 @@ func (d *Dispatcher) planSave(ctx context.Context, id contracts.ThreadID, plan s
 	if strings.TrimSpace(plan) == "" {
 		return nil, errors.New("plan is required")
 	}
-	if d.threadRunning(id) {
+	if d.turnRunning(id) {
 		return nil, fmt.Errorf("%w: the planner is revising this plan; edit it when the turn ends", domain.ErrInvalidCommand)
 	}
 	if err := d.engine.Dispatch(ctx, contracts.Command{
@@ -382,3 +565,86 @@ func (d *Dispatcher) planSave(ctx context.Context, id contracts.ThreadID, plan s
 
 // planEditor is the shared-context author of a plan the user edited by hand.
 const planEditor = contracts.AgentID("user")
+
+// recordReviewTurn records a pipeline review's reply once its turn has ended. A
+// review is the last stage, so nothing hands its reply on; recording it here keeps
+// the audit complete. A later send-back records the same reply, which returns this
+// record. A review that is a stage of a workflow run is recorded by the run.
+func (d *Dispatcher) recordReviewTurn(ctx context.Context, id contracts.ThreadID) error {
+	if d.artifacts == nil {
+		return nil
+	}
+	st, err := d.engine.State(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !st.Exists || st.PipelineFrom == "" || st.Mode() != contracts.ModeReview || !reviewTurnDone(st) {
+		return nil
+	}
+	if d.inWorkflowRun(id) {
+		return nil
+	}
+	own, err := d.stageArtifact(ctx, st)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(own.Body) == "" {
+		return nil
+	}
+	_, err = d.recordStage(ctx, st, own)
+	return err
+}
+
+// reviewTurnDone reports whether a review's turn has ended with a reply: every
+// agent has reached a terminal status and the final turn has an agent's message.
+func reviewTurnDone(st *domain.ThreadState) bool {
+	for _, a := range st.Agents {
+		if !a.Status.Terminal() {
+			return false
+		}
+	}
+	return strings.TrimSpace(nodeOutcome(st).Report) != ""
+}
+
+// inWorkflowRun reports whether thread id is a stage of a workflow run. Run stages
+// carry the same pipeline links as a pipeline's own stages, so the run store decides.
+func (d *Dispatcher) inWorkflowRun(id contracts.ThreadID) bool {
+	if d.workflows == nil {
+		return false
+	}
+	ledger, ok := d.artifacts.LedgerOf(string(id))
+	if !ok {
+		return false
+	}
+	_, err := d.workflows.GetRun(ledger)
+	return err == nil
+}
+
+// noteReview queues a thread whose reply may have ended a review turn. The wake
+// loop drains the queue, so the event loop never waits on the ledger.
+func (w *workflowRunner) noteReview(id contracts.ThreadID) {
+	w.reviewMu.Lock()
+	defer w.reviewMu.Unlock()
+	if w.reviews == nil {
+		w.reviews = map[contracts.ThreadID]bool{}
+	}
+	w.reviews[id] = true
+}
+
+// takeReviews returns the queued threads in order and empties the queue.
+func (w *workflowRunner) takeReviews() []contracts.ThreadID {
+	w.reviewMu.Lock()
+	defer w.reviewMu.Unlock()
+	ids := slices.Sorted(maps.Keys(w.reviews))
+	clear(w.reviews)
+	return ids
+}
+
+// recordReviews records the reply of each queued review whose turn has ended.
+func (d *Dispatcher) recordReviews(ctx context.Context) {
+	for _, id := range d.wf.takeReviews() {
+		if err := d.recordReviewTurn(ctx, id); err != nil {
+			d.auditLog("artifact.review.failed", map[string]any{"threadId": string(id), "error": err.Error()})
+		}
+	}
+}

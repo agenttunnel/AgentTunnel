@@ -71,6 +71,7 @@ func (o *Orchestrator) reviveTask(ctx context.Context, threadID contracts.Thread
 		ParentAgentID: leadID,
 		Name:          target.Name,
 		Role:          target.Role,
+		Babysit:       target.Babysit,
 		Task:          revivePrompt(target.Name, original, logText, question),
 		// A target with a recorded session resumes it: the session already
 		// holds the task, its output and its tool results, so only the question

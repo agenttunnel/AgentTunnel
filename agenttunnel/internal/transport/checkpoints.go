@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/checkpoint"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -29,6 +30,8 @@ type turnCheckpoint struct {
 	id       string
 	baseRef  string
 	baseTree string
+	// changed is what the turn did to the worktree, set by finish.
+	changed autopilot.Change
 }
 
 // beginCheckpoint snapshots the worktree before a turn's anchor message is
@@ -97,8 +100,23 @@ func (c *turnCheckpoint) finish(ctx context.Context) {
 			c.d.auditLog("checkpoint.paths.failed", map[string]any{"threadId": string(c.threadID), "error": err.Error()})
 			return
 		}
-		c.d.runner.AdviseReview(cctx, c.threadID, files, payload.Additions+payload.Deletions)
+		c.changed = autopilot.Change{Files: files, Lines: payload.Additions + payload.Deletions}
 	}
+}
+
+// review lets Autopilot decide whether the finished turn gets a review, which
+// opens as the thread's review stage or takes another pass there. It asks a
+// model, so it runs after the turn slot is released and never holds the thread
+// busy. A turn that changed nothing is not asked about.
+func (c *turnCheckpoint) review(ctx context.Context, task string) {
+	if c == nil || len(c.changed.Files) == 0 {
+		return
+	}
+	c.changed.Task = task
+	c.d.runner.ReviewTurn(ctx, c.threadID, c.changed, func(ctx context.Context) error {
+		_, err := c.d.pipelineAdvance(ctx, pipelineParams{ThreadID: c.threadID})
+		return err
+	})
 }
 
 // result snapshots the worktree and reduces it to the event payload. A failed
@@ -140,12 +158,9 @@ func newCheckpointID(prefix string) string {
 // checkpointList returns a thread's checkpoints, never nil, so the wire shape is
 // always a JSON array.
 func (d *Dispatcher) checkpointList(ctx context.Context, threadID contracts.ThreadID) ([]contracts.Checkpoint, error) {
-	st, err := d.engine.State(ctx, threadID)
+	st, err := d.requireThread(ctx, threadID)
 	if err != nil {
 		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("thread %q does not exist", threadID)
 	}
 	out := make([]contracts.Checkpoint, len(st.Checkpoints))
 	copy(out, st.Checkpoints)

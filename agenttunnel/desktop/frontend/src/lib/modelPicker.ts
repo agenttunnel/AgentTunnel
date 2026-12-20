@@ -46,6 +46,25 @@ export function toggleFavorite(list: ModelRef[], ref: ModelRef): ModelRef[] {
 
 export const FAVORITES_TAB = "favorites";
 
+/** The rail offers only the harnesses it was given (the enabled ones): a thread
+ * still on a since-disabled harness keeps its label on the trigger, but that
+ * harness is not offered as a destination it cannot run on. */
+export function pickerRail(harnesses: string[]): string[] {
+  return harnesses;
+}
+
+/** The tab the popover opens on: the current harness when it is offered,
+ * otherwise the first offered harness, else Favorites. */
+export function initialTab(harness: string, harnesses: string[]): string {
+  return harness && harnesses.includes(harness) ? harness : harnesses[0] || FAVORITES_TAB;
+}
+
+/** Whether the reasoning column may act on the current harness: only while
+ * that harness is offered. A disabled harness's levels must not re-attach it. */
+export function levelsEnabled(harness: string, harnesses: string[]): boolean {
+  return !!harness && harnesses.includes(harness);
+}
+
 export type PickerQuery = {
   /** The rail selection: FAVORITES_TAB or a harness. */
   tab: string;
@@ -77,5 +96,8 @@ export function pickerRows(q: PickerQuery): ModelRef[] {
       });
   }
   if (q.tab === FAVORITES_TAB) return q.favorites.filter((r) => q.harnesses.includes(r.harness));
+  // A tab the list no longer offers (its harness was disabled while the
+  // popover was open) lists nothing, like search and favorites already do.
+  if (!q.harnesses.includes(q.tab)) return [];
   return harnessRows(q, q.tab);
 }

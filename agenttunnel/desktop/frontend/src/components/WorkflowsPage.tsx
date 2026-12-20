@@ -21,7 +21,9 @@ export function blankWorkflow(): Workflow {
   };
 }
 
-type HarnessList = { all: string[]; models: Record<string, string[]> | null };
+/** `enabled` is what the inspector offers; `all` is the stale-daemon fallback
+ * for a response that carries no `enabled` (the App/Overlay reads do the same). */
+type HarnessList = { enabled: string[]; models: Record<string, string[]> | null };
 
 /**
  * WorkflowsPage lists the saved workflows, then edits one on a canvas. Edits save
@@ -57,7 +59,7 @@ export function WorkflowsPage({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [saved, setSaved] = useState<"idle" | "pending" | "saved">("idle");
-  const [harness, setHarness] = useState<HarnessList>({ all: [], models: null });
+  const [harness, setHarness] = useState<HarnessList>({ enabled: [], models: null });
   const latest = useRef<Workflow | null>(null);
   const timer = useRef<number>();
   const saving = useRef(false);
@@ -94,8 +96,8 @@ export function WorkflowsPage({
   useEffect(() => {
     if (!rpc) return;
     rpc
-      .call<{ all: string[]; models: Record<string, string[]> | null }>("harness.list")
-      .then((h) => setHarness({ all: h.all ?? [], models: h.models }))
+      .call<{ all: string[]; enabled: string[] | null; models: Record<string, string[]> | null }>("harness.list")
+      .then((h) => setHarness({ enabled: h.enabled ?? h.all ?? [], models: h.models }))
       .catch(() => undefined);
   }, [rpc, load]);
 
@@ -315,7 +317,7 @@ export function WorkflowsPage({
           )}
         </header>
         <div className="wf-body">
-          <WorkflowSources rpc={rpc} threads={threads} onAdd={addSource} />
+          <WorkflowSources rpc={rpc} threads={threads} onAdd={addSource} onOpenThread={onOpenThread} />
           <WorkflowCanvas
             workflow={draft}
             selectedId={selected}
@@ -346,9 +348,10 @@ export function WorkflowsPage({
                 <WorkflowInspector
                   workflow={draft}
                   node={node}
-                  harnesses={harness.all}
+                  harnesses={harness.enabled}
                   models={harness.models ?? {}}
                   onChange={change}
+                  onOpenThread={onOpenThread}
                   onDelete={() => {
                     change({
                       ...draft,

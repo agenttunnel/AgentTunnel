@@ -44,12 +44,23 @@ func readLock(stateDir string) (launchLock, bool) {
 	return lock, true
 }
 
-func writeLock(stateDir string, lock launchLock) error {
+// writeLaunchLock names the running app for later launches. Only the app's own
+// file is written; writeLock also publishes the daemon it hosts.
+func writeLaunchLock(stateDir string, lock launchLock) error {
 	data, err := json.Marshal(lock)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(lockPath(stateDir), data, 0o600); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(lockPath(stateDir), data, 0o600)
+}
+
+func removeLaunchLock(stateDir string) { _ = os.Remove(lockPath(stateDir)) }
+
+func writeLock(stateDir string, lock launchLock) error {
+	if err := writeLaunchLock(stateDir, lock); err != nil {
 		return err
 	}
 	// The daemon is reachable over the same socket the CLI's discovery file
@@ -66,7 +77,7 @@ func writeLock(stateDir string, lock launchLock) error {
 }
 
 func removeLock(stateDir string) {
-	_ = os.Remove(lockPath(stateDir))
+	removeLaunchLock(stateDir)
 	_ = discovery.Remove(stateDir)
 }
 

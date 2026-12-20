@@ -25,11 +25,13 @@ const (
 	EvtModelSet                EventType = "thread.model-set"
 	EvtAutoModeSet             EventType = "thread.automode-set"
 	EvtAutoApprovedModelsSet   EventType = "thread.auto-approved-models-set"
+	EvtAutopilotModelsSet      EventType = "thread.autopilot-models-set"
 	EvtArchiveSet              EventType = "thread.archive-set"
 	EvtGroupSet                EventType = "thread.group-set"
 	EvtThreadSeen              EventType = "thread.seen"
 	EvtStatusPeriodSet         EventType = "thread.status-period-set"
 	EvtPeerMailboxSet          EventType = "thread.peer-mailbox-set"
+	EvtAutopilotSet            EventType = "thread.autopilot-set"
 	EvtLeadsSet                EventType = "thread.leads-set"
 	EvtLeadRuntimeSet          EventType = "thread.lead-runtime-set"
 	EvtSoloRuntimeSet          EventType = "thread.solo-runtime-set"
@@ -156,6 +158,9 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[AutoModeSet](data)
 	case EvtAutoApprovedModelsSet:
 		return decodePayload[AutoApprovedModelsSet](data)
+
+	case EvtAutopilotModelsSet:
+		return decodePayload[AutopilotModelsSet](data)
 	case EvtArchiveSet:
 		return decodePayload[ArchiveSet](data)
 	case EvtGroupSet:
@@ -166,6 +171,8 @@ func UnmarshalPayload(t EventType, data []byte) (EventPayload, error) {
 		return decodePayload[StatusPeriodSet](data)
 	case EvtPeerMailboxSet:
 		return decodePayload[PeerMailboxSet](data)
+	case EvtAutopilotSet:
+		return decodePayload[AutopilotSet](data)
 	case EvtLeadsSet:
 		return decodePayload[LeadsSet](data)
 	case EvtLeadRuntimeSet:
@@ -428,6 +435,12 @@ type AutoApprovedModelsSet struct{ Models map[string][]string }
 
 func (AutoApprovedModelsSet) eventType() EventType { return EvtAutoApprovedModelsSet }
 
+// AutopilotModelsSet replaces the models Autopilot may pick for this thread.
+// An empty list clears it, so the thread falls back to Settings' list.
+type AutopilotModelsSet struct{ Models []AutopilotModel }
+
+func (AutopilotModelsSet) eventType() EventType { return EvtAutopilotModelsSet }
+
 // ArchiveSet files a thread under Archived or brings it back. An archived
 // thread is hidden from the board's working columns but keeps its history.
 type ArchiveSet struct{ Archived bool }
@@ -465,6 +478,12 @@ func (StatusPeriodSet) eventType() EventType { return EvtStatusPeriodSet }
 type PeerMailboxSet struct{ Enabled bool }
 
 func (PeerMailboxSet) eventType() EventType { return EvtPeerMailboxSet }
+
+// AutopilotSet turns Autopilot on or off for one thread. A thread starts on, so
+// it follows the environment's Autopilot setting until its user opts it out.
+type AutopilotSet struct{ Enabled bool }
+
+func (AutopilotSet) eventType() EventType { return EvtAutopilotSet }
 
 // LeadsSet sets how many orchestrators lead a thread's turns. One lead is the
 // classic single orchestrator; more lead a discussion among peers that agree on
@@ -512,11 +531,19 @@ type PlanRuntimeSet struct {
 
 func (PlanRuntimeSet) eventType() EventType { return EvtPlanRuntimeSet }
 
+// MaxDesigners bounds how many designers a design thread asks for.
+const MaxDesigners = 4
+
 // DesignRuntimeSet sets a thread's design runtime. Design mode runs one
 // designer that answers with mermaid and never changes the repository; an
 // empty Harness clears it and returns the thread to orchestrator mode.
+// Designers is how many designers the thread wants: one (or zero, the
+// default) is the thread's own designer alone, more ask Autopilot to seat a
+// panel that proposes and debates. Elected identities are per-turn and are
+// not stored here.
 type DesignRuntimeSet struct {
-	Runtime LeadRuntime `json:"runtime"`
+	Runtime   LeadRuntime `json:"runtime"`
+	Designers int         `json:"designers,omitempty"`
 }
 
 func (DesignRuntimeSet) eventType() EventType { return EvtDesignRuntimeSet }
@@ -674,6 +701,7 @@ type TaskDispatched struct {
 	Model         string     `json:"model"`
 	PipelineID    PipelineID `json:"pipelineId,omitempty"`
 	DependsOn     []string   `json:"dependsOn,omitempty"`
+	Babysit       string     `json:"babysit,omitempty"`
 }
 
 func (TaskDispatched) eventType() EventType { return EvtTaskDispatched }

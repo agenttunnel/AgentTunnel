@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/files"
 	"github.com/agenttunnel/agenttunnel-go/internal/sources"
@@ -21,15 +23,30 @@ const wfClipBytes = 16 << 10
 // workflowTurn is the text a node's turn carries, in the order the workflow
 // contract gives: the prompt, the revision feedback, what the upstream stages
 // produced, the node's instructions, its context sources, and the output the
-// node writes to.
-func (d *Dispatcher) workflowTurn(ctx context.Context, r *workflow.Run, n *workflow.Node, feedback string) (string, error) {
+// node writes to. It also returns the artifacts the text carries, which the
+// delivery records.
+func (d *Dispatcher) workflowTurn(ctx context.Context, r *workflow.Run, n *workflow.Node, feedback string) (string, []artifact.Artifact, error) {
 	var b strings.Builder
+	var carried []artifact.Artifact
 	b.WriteString(wfPrompt(r))
 	if feedback != "" {
 		b.WriteString("\n\n## Feedback to address\n")
+		if from := r.Nodes[n.ID].FeedbackFrom; from != "" {
+			src, err := d.artifacts.Get(r.ID, from)
+			if err != nil {
+				return "", nil, fmt.Errorf("the feedback's artifact: %w", err)
+			}
+			carried = append(carried, src)
+			fmt.Fprintf(&b, "From artifact %s (%s, revision %d, sha256 %s):\n", src.ID, src.Kind, src.Revision, src.Hash)
+		}
 		b.WriteString(clipText(feedback, wfClipBytes))
 	}
-	b.WriteString(d.wfUpstreamText(ctx, r, n.ID))
+	up, arts, err := d.wfUpstreamText(ctx, r, n.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	b.WriteString(up)
+	carried = append(carried, arts...)
 	if n.Kind == workflow.KindCompare {
 		b.WriteString(d.wfCompareText(ctx, r, n))
 	}
@@ -40,7 +57,20 @@ func (d *Dispatcher) workflowTurn(ctx context.Context, r *workflow.Run, n *workf
 	b.WriteString(wfVarText(r, n.ID))
 	b.WriteString(d.wfContextText(ctx, r, n.ID))
 	b.WriteString(wfOutputText(r, n.ID, r.Nodes[n.ID].ThreadID))
-	return b.String(), nil
+	return b.String(), wfUniqueArtifacts(carried), nil
+}
+
+// wfUniqueArtifacts drops repeats, keeping the first of each id.
+func wfUniqueArtifacts(arts []artifact.Artifact) []artifact.Artifact {
+	var out []artifact.Artifact
+	seen := map[string]bool{}
+	for _, a := range arts {
+		if !seen[a.ID] {
+			seen[a.ID] = true
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // wfPrompt is the prompt node's text with the task and inputs filled in.
@@ -159,53 +189,166 @@ func wfVarText(r *workflow.Run, id string) string {
 	return fmt.Sprintf("\n\n## Report variables\nEnd your reply with a <var name=\"NAME\">value</var> tag for each of: %s.\n", strings.Join(names, ", "))
 }
 
-// wfUpstreamText renders the output of the stages whose work reaches id. A
-// human gate is passed through to the stage behind it.
-func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id string) string {
+// wfUpstreamText renders the artifacts that reach id, in the order they are
+// delivered. Each carries its id, kind, revision and hash; a build also names
+// its branch and changed files; its body is clipped to wfClipBytes. When the
+// body is clipped, its full markdown is written into the receiving thread's
+// deliverables folder and the turn names the path. It returns the text and the
+// artifacts it renders.
+func (d *Dispatcher) wfUpstreamText(ctx context.Context, r *workflow.Run, id string) (string, []artifact.Artifact, error) {
 	var b strings.Builder
-	for _, up := range wfTakenStages(r, id) {
+	var arts []artifact.Artifact
+	recv := r.Nodes[id].ThreadID
+	for _, up := range wfInputs(r, id) {
 		n := r.NodeDef(up)
 		nr := r.Nodes[up]
-		switch n.Kind {
-		case workflow.KindCompare:
-			winner := r.NodeByKey(nr.Winner)
-			fmt.Fprintf(&b, "\n\n## Decision from %s\nWinner: %s\n", n.Label, nr.Winner)
-			if winner != nil {
-				if tid := d.wfThreadOf(r, winner.ID); tid != "" {
-					b.WriteString(d.wfThreadNote(ctx, tid))
+		for _, aid := range wfOwnIDs(nr) {
+			a, err := d.artifacts.Get(r.ID, aid)
+			if err != nil {
+				return "", nil, fmt.Errorf("the output of %s: %w", wfLabel(n), err)
+			}
+			arts = append(arts, a)
+			switch {
+			case a.Kind == artifact.KindDecision:
+				fmt.Fprintf(&b, "\n\n## Decision from %s\n", wfLabel(n))
+				if a.ThreadID != "" {
+					b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
+				}
+			case n.Kind == workflow.KindCompare:
+				fmt.Fprintf(&b, "\n\n## Decision from %s\nWinner: %s\n", wfLabel(n), nr.Winner)
+				if winner := r.NodeByKey(nr.Winner); winner != nil {
+					if tid := d.wfThreadOf(r, winner.ID); tid != "" {
+						b.WriteString(d.wfThreadNote(ctx, tid))
+					}
+				}
+			default:
+				fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", wfLabel(n), n.Kind)
+				if a.ThreadID != "" {
+					b.WriteString(d.wfThreadNote(ctx, a.ThreadID))
 				}
 			}
-			if nr.Report != "" {
-				b.WriteString(clipText(nr.Report, wfClipBytes))
+			fmt.Fprintf(&b, "Artifact %s · %s · revision %d · sha256 %s\n", a.ID, a.Kind, a.Revision, a.Hash)
+			if c := a.Changes; c != nil {
+				fmt.Fprintf(&b, "Branch %s, base %s, head %s\n", c.Branch, c.Base, c.Head)
+				if len(c.Files) == 0 {
+					b.WriteString("Changed files: none\n")
+				} else {
+					var files strings.Builder
+					for _, f := range c.Files {
+						fmt.Fprintf(&files, "- %s (+%d -%d)\n", f.Path, f.Added, f.Removed)
+					}
+					b.WriteString("Changed files:\n")
+					b.WriteString(clipText(files.String(), wfClipBytes))
+				}
 			}
-		default:
-			fmt.Fprintf(&b, "\n\n## Output of %s (%s)\n", n.Label, n.Kind)
-			if tid := nr.ThreadID; tid != "" {
-				b.WriteString(d.wfThreadNote(ctx, tid))
+			b.WriteString("\n")
+			b.WriteString(clipText(a.Body, wfClipBytes))
+			b.WriteString("\n")
+			if len(a.Body) > wfClipBytes {
+				b.WriteString(d.wfFullText(ctx, a, recv))
 			}
-			b.WriteString(clipText(nr.Report, wfClipBytes))
 		}
 	}
-	return b.String()
+	return b.String(), arts, nil
 }
 
-// wfTakenStages lists the upstreams whose output reaches id. A human gate is
-// passed through to the stage behind it, and an approved review hands on the
-// work it reviewed, so the next stage sees the artifact and not only the review.
-func wfTakenStages(r *workflow.Run, id string) []string {
+// wfFullText names where a clipped artifact's full text is. The copy is written
+// into the receiving thread's deliverables folder; a receiver without a checkout
+// gets no copy, and the turn says so.
+func (d *Dispatcher) wfFullText(ctx context.Context, a artifact.Artifact, recv string) string {
+	if recv == "" {
+		return "(the full text is not written: the receiving thread has no checkout)\n"
+	}
+	full, err := d.writeArtifactCopies(ctx, a, recv)
+	switch {
+	case err != nil:
+		d.auditLog("artifact.copy.failed", map[string]any{"artifactId": a.ID, "threadId": recv, "error": err.Error()})
+		return fmt.Sprintf("(the full text could not be written: %v)\n", err)
+	case full == "":
+		return "(the full text is not written: the receiving thread has no checkout)\n"
+	}
+	return fmt.Sprintf("Full text: %s\n", full)
+}
+
+// wfInputs lists the nodes whose artifacts reach id, in the order id reads them.
+func wfInputs(r *workflow.Run, id string) []string {
 	var out []string
 	for _, up := range r.Taken(id) {
-		switch n := r.NodeDef(up); {
-		case n != nil && n.Kind == workflow.KindHuman:
-			out = append(out, wfTakenStages(r, up)...)
-		case n != nil && n.Kind == workflow.KindReview:
-			out = append(out, wfTakenStages(r, up)...)
-			out = append(out, up)
-		default:
-			out = append(out, up)
+		for _, n := range wfDeliverables(r, up) {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
 		}
 	}
 	return out
+}
+
+// wfDeliverables lists the nodes whose artifacts flow out of id, the stages
+// behind it first. A human gate and an approved review hand on the work they
+// were given as well as their own decision or verdict, so the next stage sees
+// what was signed off, not only the sign-off. A compare that passed a lone
+// candidate through made no artifact, so it hands on its winner's.
+func wfDeliverables(r *workflow.Run, id string) []string {
+	n := r.NodeDef(id)
+	nr := r.Nodes[id]
+	if n == nil || nr == nil {
+		return nil
+	}
+	var out []string
+	switch n.Kind {
+	case workflow.KindCompare:
+		if len(wfOwnIDs(nr)) == 0 {
+			if w := r.NodeByKey(nr.Winner); w != nil && w.ID != id {
+				return wfDeliverables(r, w.ID)
+			}
+			return nil
+		}
+	case workflow.KindHuman, workflow.KindAutopilot, workflow.KindReview:
+		out = wfInputs(r, id)
+	}
+	if len(wfOwnIDs(nr)) > 0 {
+		out = append(out, id)
+	}
+	return out
+}
+
+// wfOwnIDs are the artifacts a node hands on: its output, then the decision
+// made on it. The output is never replaced by the decision, so an approved
+// review still hands on the findings it signed off.
+func wfOwnIDs(nr *workflow.NodeRun) []string {
+	return wfAppendID(wfAppendID(nil, nr.Artifact), nr.Decision)
+}
+
+// wfLookingAt lists the artifacts a person deciding at id is looking at: what
+// the node was given, and its own output when it has one.
+func wfLookingAt(r *workflow.Run, id string) []string {
+	var ids []string
+	for _, n := range wfInputs(r, id) {
+		for _, aid := range wfOwnIDs(r.Nodes[n]) {
+			ids = wfAppendID(ids, aid)
+		}
+	}
+	if nr := r.Nodes[id]; nr != nil {
+		for _, aid := range wfOwnIDs(nr) {
+			ids = wfAppendID(ids, aid)
+		}
+	}
+	return ids
+}
+
+func wfAppendID(ids []string, id string) []string {
+	if id == "" || slices.Contains(ids, id) {
+		return ids
+	}
+	return append(ids, id)
+}
+
+// wfLabel is a node's label, or its key when it has none.
+func wfLabel(n *workflow.Node) string {
+	if strings.TrimSpace(n.Label) != "" {
+		return n.Label
+	}
+	return n.Key
 }
 
 // wfThreadNote names a stage's thread and the checkout it ran in.

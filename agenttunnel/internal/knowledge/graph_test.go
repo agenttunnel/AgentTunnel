@@ -86,18 +86,34 @@ func TestGraphSnapshotFiltersByProjectAndDropsBodies(t *testing.T) {
 	}
 }
 
-func TestGraphSearchMatchesEveryWordNewestFirst(t *testing.T) {
+func TestGraphSearchRanksBestMatchFirst(t *testing.T) {
 	g := Open(filepath.Join(t.TempDir(), "g.jsonl"), nil)
 	g.Add(Node{Kind: KindFinding, Title: "Auth uses JWT", Body: "tokens expire hourly"})
+	g.Add(Node{Kind: KindDecision, Title: "Subagent context handoff", Body: "shown from the shared entry"})
 	g.Add(Node{Kind: KindFinding, Title: "Billing", Body: "auth tokens are cached"})
 	g.Add(Node{Kind: KindFinding, Title: "Unrelated"})
 
-	got := g.Search("AUTH tokens", 10)
-	if len(got) != 2 || got[0].Title != "Billing" || got[1].Title != "Auth uses JWT" {
-		t.Fatalf("search: %+v", got)
+	titles := func(query string, limit int) string {
+		var out []string
+		for _, n := range g.Search(query, limit) {
+			out = append(out, n.Title)
+		}
+		return strings.Join(out, ", ")
 	}
-	if got := g.Search("auth", 1); len(got) != 1 {
-		t.Fatalf("limit ignored: %+v", got)
+	for _, tc := range []struct {
+		query string
+		limit int
+		want  string
+	}{
+		{"AUTH tokens", 10, "Auth uses JWT, Billing"}, // a title match outranks a newer body match
+		{"tokens", 10, "Billing, Auth uses JWT"},      // equal matches, newest first
+		{"context management", 10, "Subagent context handoff"},
+		{"context management of memory", 10, ""}, // one word in four is no match
+		{"auth", 1, "Auth uses JWT"},
+	} {
+		if got := titles(tc.query, tc.limit); got != tc.want {
+			t.Errorf("search %q = %q, want %q", tc.query, got, tc.want)
+		}
 	}
 }
 

@@ -21,11 +21,13 @@ const (
 	CmdModelSet             CommandType = "thread.model.set"
 	CmdAutoModeSet          CommandType = "thread.automode.set"
 	CmdAutoModelsSet        CommandType = "thread.auto-approved-models.set"
+	CmdAutopilotModelsSet   CommandType = "thread.autopilot-models.set"
 	CmdArchiveSet           CommandType = "thread.archive.set"
 	CmdGroupSet             CommandType = "thread.group.set"
 	CmdThreadSeen           CommandType = "thread.seen"
 	CmdStatusPeriodSet      CommandType = "thread.status-period.set"
 	CmdPeerMailboxSet       CommandType = "thread.peer-mailbox.set"
+	CmdAutopilotSet         CommandType = "thread.autopilot.set"
 	CmdLeadsSet             CommandType = "thread.leads.set"
 	CmdLeadRuntimeSet       CommandType = "thread.leads.runtime.set"
 	CmdSoloRuntimeSet       CommandType = "thread.solo.set"
@@ -90,6 +92,12 @@ type DispatchTask struct {
 	Model         string     `json:"model,omitempty"`
 	Pipeline      PipelineID `json:"pipelineId,omitempty"`
 	DependsOn     []string   `json:"dependsOn,omitempty"`
+	// Babysit names the paired executor this babysitter watches live, by its
+	// final roster name: dispatch accepts a name-or-id ref and canonicalizes
+	// it to that name before the task is recorded. Pairing is coordination,
+	// not scheduling: it never becomes a dependency, so the two run
+	// concurrently. Empty outside babysitter mode.
+	Babysit string `json:"babysit,omitempty"`
 	// Brief is the agent definition for a wildcard dispatch; it becomes the
 	// agent's system prompt. It is consumed when the task runs, so it stays off
 	// the TaskDispatched event.
@@ -132,9 +140,11 @@ type Command struct {
 	ModelSelection  *ModelSelection            `json:"modelSelection,omitempty"`
 	AutoMode        *bool                      `json:"autoMode,omitempty"`
 	AutoModels      *map[string][]string       `json:"autoApprovedModels,omitempty"`
+	AutopilotModels *[]AutopilotModel          `json:"autopilotModels,omitempty"`
 	StatusPeriod    *int                       `json:"statusPeriod,omitempty"`
 	Archived        *bool                      `json:"archived,omitempty"`
 	PeerMailbox     *bool                      `json:"peerMailbox,omitempty"`
+	Autopilot       *bool                      `json:"autopilot,omitempty"`
 	Leads           *int                       `json:"leads,omitempty"`
 	LeadRuntime     *LeadRuntimeSet            `json:"leadRuntime,omitempty"`
 	SoloRuntime     *SoloRuntimeSet            `json:"soloRuntime,omitempty"`
