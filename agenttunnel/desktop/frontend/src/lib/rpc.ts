@@ -406,7 +406,9 @@ export async function uploadImage(
     {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
-      body: blob,
+      // Bytes, not the Blob: the desktop window's webview hands its asset
+      // handler an empty body for a Blob or File.
+      body: await blob.arrayBuffer(),
     },
   );
   if (!res.ok) throw await attachmentsError(res);
