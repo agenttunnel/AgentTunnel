@@ -571,6 +571,7 @@ export const SettingsSheet = memo(function SettingsSheet({
                 rpc={rpc}
                 saved={settings.autopilot}
                 serving={settings.autopilotServe}
+                decisionModels={settings.autopilotDecisionModels ?? []}
                 saveSettings={saveSettings}
                 onSaved={flashSaved}
                 harnesses={harnesses}

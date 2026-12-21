@@ -298,36 +298,53 @@ error output, so keep it local unless you trust it:
 ```bash
 # vLLM >= 0.32 (needs more than 8 GB of RAM for this model)
 vllm serve LiquidAI/d1-3B
-# or llama.cpp >= b11960, which runs the 2B model on a laptop;
+# or llama.cpp >= b13377, which runs the 2B model on a laptop;
 # set the server to http://127.0.0.1:8080 and the model to LiquidAI/d1-2B
 llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192 --port 8080
 ```
 
-Settings → Autopilot can run the same 2B model for you. **Deploy with Docker**
-starts llama.cpp's server image as the container `agenttunnel-autopilot-<port>`,
-published on `127.0.0.1:8080` with `LiquidAI/d1-2B-GGUF:Q4_K_M` cached in the
-`llama-cache` volume. **Use local llama-server instead** runs `llama-server` from
-PATH (on macOS, `brew install llama.cpp`). Either way the daemon stops only what
-it started: Stop, or the daemon shutting down, removes that container. The card
-shows the state and tails the model's output, which `autopilot.logs` serves to a
-headless client; `settings.set` with `autopilot.serve` and
-`autopilot.runtime: "docker"` deploys without the desktop app. The model
-downloads on the first start, so the status reads "starting" until it is ready.
+Settings → Autopilot can run a model for you. The model selector offers four
+open-weight LiquidAI d1 models that fit comfortably on a 24 GB Mac: the default
+`d1 2B · Q4_K_M` (about 1.3 GB), `d1 2B · Q8_0` (about 2.05 GB, higher
+precision), `d1 Omni 2B · Q8_0` (about 2.17 GB, text, images, audio and video)
+and `d1 Omni 600M · Q8_0` (about 670 MB, the fastest). The sizes include the
+projector llama-server downloads with the weights. All answer
+`/v1/systemone` through llama.cpp. **Deploy with Docker** and **Deploy with
+Podman** start llama.cpp's server image as the container
+`agenttunnel-autopilot-<port>`, published on `127.0.0.1:8080`, with the selected
+model cached in the `llama-cache` volume. **Use local llama-server instead**
+runs `llama-server` from PATH (on macOS, `brew install llama.cpp`). Either way
+the daemon stops only what it started: Stop, or the daemon shutting down, removes
+that container. The card shows the state and tails the model's output, which
+`autopilot.logs` serves to a headless client; `settings.set` with
+`autopilot.serve`, `autopilot.runtime` (`"docker"`, `"podman"` or `"local"`) and
+`autopilot.serveModel` (the Hugging Face spec) deploys without the desktop app.
+The CLI does the same with `agenttunnel autopilot set --serve --runtime podman
+--serve-model LiquidAI/d1-2B-GGUF:Q4_K_M`. Changing the model while it runs
+restarts it with the new one. The model downloads on the first start, so the
+status reads "starting" until it is ready.
 
 To run the container yourself instead, keep serving off and use the endpoint's
 default, `http://127.0.0.1:8080`:
 
 ```bash
+# Docker
 docker run -d --name agenttunnel-decision --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v llama-cache:/root/.cache/huggingface \
+  ghcr.io/ggml-org/llama.cpp:server -hf LiquidAI/d1-2B-GGUF:Q4_K_M -b 8192 -ub 8192
+# Podman, with the same arguments
+podman run -d --name agenttunnel-decision --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v llama-cache:/root/.cache/huggingface \
   ghcr.io/ggml-org/llama.cpp:server -hf LiquidAI/d1-2B-GGUF:Q4_K_M -b 8192 -ub 8192
 ```
 
 The `-p` mapping keeps the port on loopback, even though the image listens on
-0.0.0.0 inside the container. The first start downloads about 1.3 GB into the
-volume; later starts are ready in a few seconds. It runs on CPU only, with no
-Metal GPU, so it is slower than a native install. Measured on Docker Desktop
-(Apple silicon): about 1.4 GiB of RAM with one decision request.
+0.0.0.0 inside the container. Swap the `-hf` spec for another model from the
+selector to serve that one. The first start downloads the model (about 1.3 GB
+for the default) into the volume; later starts are ready in a few seconds. It
+runs on CPU only, with no Metal GPU, so it is slower than a native install.
+Measured on Docker Desktop (Apple silicon) for the default model: about 1.4 GiB
+of RAM with one decision request.
 
 d1 is under Liquid's LFM Open License, which does not cover commercial use by
 companies with $10M or more in annual revenue.

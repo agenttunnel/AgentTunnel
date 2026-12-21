@@ -612,12 +612,12 @@ func (s *Store) SetReviewRules(rules string) {
 // port the daemon serves d1 2B on when serving is on (see autopilot.ServeModel).
 const (
 	DefaultAutopilotEndpoint = "http://127.0.0.1:8080"
-	DefaultAutopilotModel    = "LiquidAI/d1-2B"
+	DefaultAutopilotModel    = contracts.DefaultAutopilotDecisionModel
 )
 
 // Autopilot returns the Autopilot setup with its defaults filled in: off,
-// the default decision server, and Claude's three sizes as the models to pick
-// from.
+// the default decision server and model, and Claude's three sizes as the models
+// to pick from.
 func (s *Store) Autopilot() contracts.AutopilotConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -628,10 +628,16 @@ func (s *Store) Autopilot() contracts.AutopilotConfig {
 	if c.Endpoint == "" {
 		c.Endpoint = DefaultAutopilotEndpoint
 	}
+	if c.ServeModel == "" {
+		c.ServeModel = contracts.DefaultAutopilotServeModel
+	}
 	if c.DecisionModel == "" {
 		c.DecisionModel = DefaultAutopilotModel
+		if m, ok := contracts.AutopilotDecisionModelFor(c.ServeModel); ok {
+			c.DecisionModel = m.Model
+		}
 	}
-	if c.Runtime != contracts.AutopilotRuntimeDocker {
+	if c.Runtime != contracts.AutopilotRuntimeDocker && c.Runtime != contracts.AutopilotRuntimePodman {
 		c.Runtime = contracts.AutopilotRuntimeLocal
 	}
 	c.Models = slices.Clone(c.Models)
@@ -646,12 +652,13 @@ func (s *Store) Autopilot() contracts.AutopilotConfig {
 }
 
 // SetAutopilot replaces the Autopilot setup. Entries without a known harness
-// are dropped, and any runtime but docker is the local default.
+// are dropped, and any runtime but docker or podman is the local default.
 func (s *Store) SetAutopilot(c contracts.AutopilotConfig) {
-	if c.Runtime != contracts.AutopilotRuntimeDocker {
+	if c.Runtime != contracts.AutopilotRuntimeDocker && c.Runtime != contracts.AutopilotRuntimePodman {
 		c.Runtime = ""
 	}
 	c.Endpoint = strings.TrimRight(strings.TrimSpace(c.Endpoint), "/")
+	c.ServeModel = strings.TrimSpace(c.ServeModel)
 	c.DecisionModel = strings.TrimSpace(c.DecisionModel)
 	c.Rules = strings.TrimSpace(c.Rules)
 	models := make([]contracts.AutopilotModel, 0, len(c.Models))
@@ -715,7 +722,7 @@ func (s *Store) snapshotLocked() fileConfig {
 	}
 	fc.MasterReporter = s.masterReporter
 	fc.ReviewRules = s.reviewRules
-	if c := s.autopilot; c.Mode != "" || c.Serve || len(c.Models) > 0 || c.Rules != "" || c.Endpoint != "" {
+	if c := s.autopilot; c.Mode != "" || c.Serve || c.Runtime != "" || c.Endpoint != "" || c.DecisionModel != "" || c.ServeModel != "" || c.Rules != "" || len(c.Models) > 0 {
 		fc.Autopilot = &c
 	}
 	return fc

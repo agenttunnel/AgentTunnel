@@ -270,7 +270,14 @@ export type RoleConfigView = {
   experimental: boolean;
 };
 export type AutopilotModelView = { harness: string; model?: string; note?: string; disabled?: boolean };
-export type AutopilotRuntime = "local" | "docker";
+export type AutopilotDecisionModelView = {
+  spec: string;
+  model: string;
+  label: string;
+  size: string;
+  note: string;
+};
+export type AutopilotRuntime = "local" | "docker" | "podman";
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";
   runtime?: AutopilotRuntime;
@@ -279,10 +286,12 @@ export type AutopilotServeStatus = {
 /** The experimental Autopilot's setup. */
 export type AutopilotView = {
   mode: "off" | "shadow" | "on";
-  /** The daemon runs the decision model itself, as a llama-server child or a Docker container. */
+  /** The daemon runs the decision model itself, as a llama-server child or a Docker/Podman container. */
   serve: boolean;
-  /** How the served model runs. Absent on a daemon that predates Docker serving. */
+  /** How the served model runs. Absent on a daemon that predates container serving. */
   runtime?: AutopilotRuntime;
+  /** Hugging Face spec of the model the daemon serves. Absent on a daemon that predates model choices. */
+  serveModel?: string;
   endpoint: string;
   decisionModel: string;
   rules: string;
@@ -293,6 +302,8 @@ export type SettingsView = {
   autopilot?: AutopilotView;
   /** Where the daemon-run decision model is. Absent on a daemon that predates serving. */
   autopilotServe?: AutopilotServeStatus;
+  /** Decision models the daemon can serve. Absent on a daemon that predates model choices. */
+  autopilotDecisionModels?: AutopilotDecisionModelView[];
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */

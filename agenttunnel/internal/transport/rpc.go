@@ -2789,6 +2789,13 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 			if u, err := url.Parse(strings.TrimSpace(p.Autopilot.Endpoint)); p.Autopilot.Endpoint != "" && (err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "") {
 				return nil, fmt.Errorf("autopilot server %q must be an http or https URL", p.Autopilot.Endpoint)
 			}
+			if p.Autopilot.Runtime != "" {
+				switch p.Autopilot.Runtime {
+				case contracts.AutopilotRuntimeLocal, contracts.AutopilotRuntimeDocker, contracts.AutopilotRuntimePodman:
+				default:
+					return nil, fmt.Errorf("unknown autopilot runtime %q", p.Autopilot.Runtime)
+				}
+			}
 			d.settings.SetAutopilot(*p.Autopilot)
 			if d.autopilotServe != nil {
 				d.autopilotServe.Apply(d.settings.Autopilot())
@@ -3630,6 +3637,8 @@ type SettingsView struct {
 	Autopilot contracts.AutopilotConfig `json:"autopilot"`
 	// AutopilotServe says whether the decision model is running under the daemon.
 	AutopilotServe autopilot.Status `json:"autopilotServe"`
+	// AutopilotDecisionModels are the decision models the daemon can serve.
+	AutopilotDecisionModels []contracts.AutopilotDecisionModel `json:"autopilotDecisionModels,omitempty"`
 }
 
 type settingsPatch struct {
@@ -3693,6 +3702,7 @@ func (d *Dispatcher) settingsView() SettingsView {
 		if d.autopilotServe != nil {
 			view.AutopilotServe = d.autopilotServe.Status()
 		}
+		view.AutopilotDecisionModels = append([]contracts.AutopilotDecisionModel(nil), contracts.AutopilotDecisionModels...)
 		for m := range d.settings.ApprovedModels() {
 			view.ApprovedModels = append(view.ApprovedModels, m)
 		}

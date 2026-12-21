@@ -1,14 +1,22 @@
-// The served decision model: a card that deploys d1 under Docker (or a local
-// llama-server), says where it is, and tails its output. The log is polled only
-// while it is open, and the daemon resends it only when something was written.
+// The served decision model: a card that picks a d1 model, deploys it under
+// Docker, Podman or a local llama-server, says where it is, and tails its
+// output. The log is polled only while it is open, and the daemon resends it
+// only when something was written.
 
 import { useEffect, useRef, useState } from "react";
 import type {
+  AutopilotDecisionModelView,
   AutopilotRuntime,
   AutopilotServeStatus,
   AutopilotView,
 } from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
+import {
+  decisionModelSelection,
+  deployServeModel,
+  pickServeModel,
+} from "../lib/decisionModel";
+import { Dropdown } from "./Dropdown";
 
 const STATE_LABEL: Record<AutopilotServeStatus["state"], string> = {
   stopped: "Stopped",
@@ -33,17 +41,30 @@ export function DecisionServer({
   rpc,
   draft,
   serving,
+  models,
   apply,
 }: {
   rpc: Rpc | null;
   draft: AutopilotView;
   serving?: AutopilotServeStatus;
-  /** Saves serve and runtime; the daemon starts or stops the model to match. */
-  apply: (serve: boolean, runtime: AutopilotRuntime) => Promise<void>;
+  /** The decision models the daemon can serve, from settings.get. */
+  models: AutopilotDecisionModelView[];
+  /** Saves a change; the daemon starts, stops or restarts the model to match. */
+  apply: (
+    patch: Partial<
+      Pick<AutopilotView, "serve" | "runtime" | "serveModel" | "decisionModel">
+    >,
+  ) => Promise<void>;
 }) {
   const state = draft.serve ? (serving?.state ?? "starting") : "stopped";
   const runtime: AutopilotRuntime =
     serving?.runtime ?? draft.runtime ?? "local";
+  const {
+    selected: selectedModel,
+    options: modelOptions,
+    label: modelLabel,
+  } = decisionModelSelection(models, draft.serveModel ?? "");
+  const deployPatch = deployServeModel(models, draft.serveModel ?? "");
   const [busy, setBusy] = useState(false);
   const [showLogs, setShowLogs] = useState(draft.serve);
   const [logs, setLogs] = useState("");
@@ -86,17 +107,26 @@ export function DecisionServer({
     };
   }, [rpc, showLogs, state]);
 
-  const run = async (serve: boolean, next: AutopilotRuntime) => {
+  const save = async (
+    patch: Partial<
+      Pick<AutopilotView, "serve" | "runtime" | "serveModel" | "decisionModel">
+    >,
+  ) => {
     setBusy(true);
-    if (serve) setShowLogs(true);
+    if (patch.serve) setShowLogs(true);
     try {
-      await apply(serve, next);
+      await apply(patch);
     } finally {
       setBusy(false);
     }
   };
 
-  const where = runtime === "docker" ? "Docker" : "local llama.cpp";
+  const where =
+    runtime === "docker"
+      ? "Docker"
+      : runtime === "podman"
+        ? "Podman"
+        : "local llama.cpp";
   return (
     <div className="ap-serve" data-state={state}>
       <div className="ap-serve-head">
@@ -117,7 +147,7 @@ export function DecisionServer({
         <div className="ap-serve-title">
           <strong>Decision model</strong>
           <span>
-            d1 2B · Q4_K_M · 127.0.0.1:{port(draft.endpoint)}
+            {modelLabel} · 127.0.0.1:{port(draft.endpoint)}
             {draft.serve ? ` · ${where}` : ""}
           </span>
         </div>
@@ -127,11 +157,30 @@ export function DecisionServer({
         </span>
       </div>
 
+      {models.length > 0 && (
+        <>
+          <div className="ap-serve-model">
+            <span>Model</span>
+            <Dropdown
+              value={selectedModel?.spec ?? draft.serveModel ?? ""}
+              options={modelOptions}
+              disabled={busy || !rpc}
+              onChange={(spec) => {
+                void save(pickServeModel(models, spec, draft.serve));
+              }}
+            />
+          </div>
+          {selectedModel?.note && (
+            <p className="ap-serve-note">{selectedModel.note}</p>
+          )}
+        </>
+      )}
+
       {state === "stopped" && (
         <p className="ap-serve-note">
-          Deploy runs llama.cpp's server image in Docker on this machine. The
-          first deploy downloads the image and about 1.3 GB of model; later ones
-          are ready in seconds.
+          Deploy runs llama.cpp's server image in Docker or Podman on this
+          machine. The first start with a model downloads it; later starts are
+          ready in seconds.
         </p>
       )}
       {state === "starting" && (
@@ -149,7 +198,7 @@ export function DecisionServer({
             <button
               className="primary ap-deploy"
               disabled={busy || !rpc}
-              onClick={() => void run(true, "docker")}
+              onClick={() => void save({ serve: true, runtime: "docker", ...deployPatch })}
             >
               <svg
                 viewBox="0 0 24 24"
@@ -169,7 +218,14 @@ export function DecisionServer({
             <button
               className="ghost"
               disabled={busy || !rpc}
-              onClick={() => void run(true, "local")}
+              onClick={() => void save({ serve: true, runtime: "podman", ...deployPatch })}
+            >
+              Deploy with Podman
+            </button>
+            <button
+              className="ghost"
+              disabled={busy || !rpc}
+              onClick={() => void save({ serve: true, runtime: "local", ...deployPatch })}
             >
               Use local llama-server instead
             </button>
@@ -180,7 +236,7 @@ export function DecisionServer({
               <button
                 className="primary"
                 disabled={busy}
-                onClick={() => void run(true, runtime)}
+                onClick={() => void save({ serve: true, runtime })}
               >
                 Retry
               </button>
@@ -188,7 +244,7 @@ export function DecisionServer({
             <button
               className="ap-stop"
               disabled={busy}
-              onClick={() => void run(false, runtime)}
+              onClick={() => void save({ serve: false, runtime })}
             >
               Stop
             </button>

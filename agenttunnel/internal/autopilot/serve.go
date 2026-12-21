@@ -1,11 +1,11 @@
 package autopilot
 
 // Serve runs the decision model under the daemon: llama.cpp's llama-server with
-// d1 on the loopback port of the decision endpoint, either from PATH or as
-// llama.cpp's server image under Docker. The daemon starts it when the user
-// turns serving on, and stops only what it started: its own child process, and
-// under Docker the one container it names after the port. It never finds a
-// process by name.
+// a d1 model on the loopback port of the decision endpoint, either from PATH or
+// as llama.cpp's server image under Docker or Podman. The daemon starts it when
+// the user turns serving on, and stops only what it started: its own child
+// process, and under a container runtime the one container it names after the
+// port. It never finds a process by name.
 
 import (
 	"context"
@@ -20,13 +20,13 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 )
 
-// ServeModel is the llama.cpp model spec: the d1 2B decision model at Q4_K_M,
-// the quant LiquidAI documents as the default. llama-server downloads it into
-// its own cache on first start.
-const ServeModel = "LiquidAI/d1-2B-GGUF:Q4_K_M"
+// ServeModel is the default llama.cpp model spec: the d1 2B decision model at
+// Q4_K_M. llama-server downloads it into its own cache on first start.
+const ServeModel = contracts.DefaultAutopilotServeModel
 
-// ServeImage is llama.cpp's server image, run under Docker. Its model cache is
-// the named volume serveVolume, so a redeploy does not download again.
+// ServeImage is llama.cpp's server image, run under Docker or Podman. Its
+// model cache is the named volume serveVolume, so a redeploy does not download
+// again.
 const (
 	ServeImage  = "ghcr.io/ggml-org/llama.cpp:server"
 	serveVolume = "llama-cache"
@@ -55,7 +55,7 @@ type Status struct {
 }
 
 // run is one start of the model: its process, and the container when it runs
-// under Docker.
+// under Docker or Podman.
 type run struct {
 	cancel context.CancelFunc
 	// done is closed once the process has exited, or never started, and its
@@ -68,10 +68,11 @@ type run struct {
 type Server struct {
 	base   context.Context
 	notify func()
-	// binary and docker are the commands for each runtime, and prefix the
-	// arguments before their own. Only tests change them.
+	// binary, docker and podman are the commands for each runtime, and prefix
+	// the arguments before their own. Only tests change them.
 	binary string
 	docker string
+	podman string
 	prefix []string
 
 	mu      sync.Mutex
@@ -79,13 +80,18 @@ type Server struct {
 	cur     *run
 	port    string
 	runtime string
+	model   string
 	logs    logBuffer
 }
 
 // NewServer returns a stopped server. base bounds the model's lifetime, and
 // notify runs after every state change, never while the server's lock is held.
 func NewServer(base context.Context, notify func()) *Server {
-	return &Server{base: base, notify: notify, binary: "llama-server", docker: "docker", status: Status{State: Stopped}}
+	return &Server{
+		base: base, notify: notify,
+		binary: "llama-server", docker: "docker", podman: "podman",
+		status: Status{State: Stopped},
+	}
 }
 
 // Status reports the current state.
@@ -103,30 +109,35 @@ func (s *Server) Logs(since uint64) (seq uint64, text string, changed bool) {
 }
 
 // Apply makes the model match cfg: running on cfg's endpoint port in cfg's
-// runtime when Serve is set, stopped otherwise.
+// runtime with cfg's model when Serve is set, stopped otherwise.
 func (s *Server) Apply(cfg contracts.AutopilotConfig) {
 	if !cfg.Serve {
 		s.Stop()
 		return
 	}
+	runtime := contracts.AutopilotRuntimeLocal
+	switch cfg.Runtime {
+	case contracts.AutopilotRuntimeDocker, contracts.AutopilotRuntimePodman:
+		runtime = cfg.Runtime
+	}
+	model := cfg.ServeModel
+	if model == "" {
+		model = ServeModel
+	}
 	port, err := servePort(cfg.Endpoint)
 	if err != nil {
 		s.Stop()
-		s.fail(cfg.Runtime, err.Error())
+		s.fail(runtime, err.Error())
 		return
 	}
-	runtime := contracts.AutopilotRuntimeLocal
-	if cfg.Runtime == contracts.AutopilotRuntimeDocker {
-		runtime = contracts.AutopilotRuntimeDocker
-	}
 	s.mu.Lock()
-	if s.cur != nil && s.port == port && s.runtime == runtime {
+	if s.cur != nil && s.port == port && s.runtime == runtime && s.model == model {
 		s.mu.Unlock()
 		return
 	}
 	s.mu.Unlock()
 	s.Stop()
-	s.start(port, runtime)
+	s.start(port, runtime, model)
 }
 
 // Stop ends the model this server started, if any, and waits for it to exit,
@@ -148,21 +159,25 @@ func (s *Server) Stop() {
 	}
 }
 
-func (s *Server) start(port, runtime string) {
-	bin, args := s.binary, []string{"-hf", ServeModel, "--host", "127.0.0.1", "--port", port, "-b", "8192", "-ub", "8192"}
+func (s *Server) start(port, runtime, model string) {
+	bin, args := s.binary, []string{"-hf", model, "--host", "127.0.0.1", "--port", port, "-b", "8192", "-ub", "8192"}
 	container := ""
-	if runtime == contracts.AutopilotRuntimeDocker {
+	if runtime == contracts.AutopilotRuntimeDocker || runtime == contracts.AutopilotRuntimePodman {
 		container = containerName(port)
-		bin, args = s.docker, []string{"run", "--rm", "--name", container,
+		bin = s.containerBinary(runtime)
+		args = []string{"run", "--rm", "--name", container,
 			"-p", "127.0.0.1:" + port + ":8080", "-v", serveVolume + ":/root/.cache/huggingface",
-			ServeImage, "-hf", ServeModel, "--host", "0.0.0.0", "--port", "8080", "-b", "8192", "-ub", "8192"}
+			ServeImage, "-hf", model, "--host", "0.0.0.0", "--port", "8080", "-b", "8192", "-ub", "8192"}
 	}
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		if container != "" {
+		switch runtime {
+		case contracts.AutopilotRuntimeDocker:
 			s.fail(runtime, "docker is not on PATH: install Docker Desktop (or Docker Engine) and start it to deploy the decision model")
-		} else {
-			s.fail(runtime, "llama-server is not on PATH: install llama.cpp (build b11960 or newer) to serve the decision model")
+		case contracts.AutopilotRuntimePodman:
+			s.fail(runtime, "podman is not on PATH: install Podman (on macOS, `brew install podman` and start a machine) to deploy the decision model")
+		default:
+			s.fail(runtime, "llama-server is not on PATH: install llama.cpp (build b13377 or newer) to serve the decision model")
 		}
 		return
 	}
@@ -171,19 +186,19 @@ func (s *Server) start(port, runtime string) {
 	r := &run{cancel: cancel, done: make(chan struct{}), container: container}
 	s.logs.reset()
 	s.mu.Lock()
-	s.cur, s.port, s.runtime = r, port, runtime
+	s.cur, s.port, s.runtime, s.model = r, port, runtime, model
 	s.status = Status{State: Starting, Runtime: runtime}
 	s.mu.Unlock()
 	s.changed()
 
-	// Docker can take seconds to answer, so nothing waits on it here.
+	// A container engine can take seconds to answer, so nothing waits on it here.
 	go func() {
 		defer close(r.done)
 		if container != "" {
-			// A container outlives a killed docker client, and a crashed daemon
-			// may have left one on this port.
-			s.removeContainer(container)
-			defer s.removeContainer(container)
+			// A container outlives a killed client, and a crashed daemon may
+			// have left one on this port.
+			s.removeContainer(runtime, container)
+			defer s.removeContainer(runtime, container)
 		}
 		full := append(append([]string{}, s.prefix...), args...)
 		s.logs.line("$ " + bin + " " + strings.Join(args, " "))
@@ -201,10 +216,17 @@ func (s *Server) start(port, runtime string) {
 	}()
 }
 
+func (s *Server) containerBinary(runtime string) string {
+	if runtime == contracts.AutopilotRuntimePodman {
+		return s.podman
+	}
+	return s.docker
+}
+
 // removeContainer force-removes the daemon's own container. A missing one is
 // not an error.
-func (s *Server) removeContainer(name string) {
-	path, err := exec.LookPath(s.docker)
+func (s *Server) removeContainer(runtime, name string) {
+	path, err := exec.LookPath(s.containerBinary(runtime))
 	if err != nil {
 		return
 	}
@@ -254,8 +276,8 @@ func (s *Server) exited(r *run, runtime string, err error) {
 	}
 	s.cur = nil
 	name := "llama-server"
-	if runtime == contracts.AutopilotRuntimeDocker {
-		name = "docker"
+	if runtime == contracts.AutopilotRuntimeDocker || runtime == contracts.AutopilotRuntimePodman {
+		name = runtime
 	}
 	msg := fmt.Sprintf("%s exited: %v", name, err)
 	if last := lastLine(s.logs.text()); last != "" {

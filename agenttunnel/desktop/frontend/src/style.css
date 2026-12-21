@@ -2699,6 +2699,21 @@ body.is-resizing * {
   font-size: var(--fs-xs);
   word-break: break-word;
 }
+.ap-serve-model {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+.ap-serve-model > span {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.ap-serve-model > .dd {
+  flex: 1;
+  max-width: 320px;
+}
 .ap-serve-actions {
   display: flex;
   flex-wrap: wrap;
