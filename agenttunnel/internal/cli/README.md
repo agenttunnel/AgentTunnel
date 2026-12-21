@@ -280,11 +280,16 @@ accumulates.
 Autopilot is the experimental decision model that picks flows and models; its
 setup lives in settings, so these commands read and patch it whole:
 
-- `autopilot status`: the mode, serving state, decision server
-  and model, the rules, and the models it may pick (`--json` for machines).
+- `autopilot status`: the mode, serving state, decision server and models, the
+  rules, and the models it may pick (`--json` for machines).
 - `autopilot set [--mode off|shadow|on] [--serve|--no-serve]
-  [--endpoint <url>] [--decision-model <name>] [--rules <text>|--rules-file
-  <path>]`: change only the named fields; the rest survives.
+  [--runtime local|docker|podman] [--endpoint <url>] [--decision-model <name>]
+  [--serve-model <spec>] [--rules <text>|--rules-file <path>]`: change only the
+  named fields; the rest survives. `--runtime` picks local `llama-server` or
+  the `llama.cpp:server` image under Docker or Podman, and `--serve-model`
+  picks the model it serves (`LiquidAI/d1-2B-GGUF:Q4_K_M` by default;
+  `LiquidAI/d1-2B-GGUF:Q8_0`, `LiquidAI/d1-Omni-2B-GGUF:Q8_0` and
+  `LiquidAI/d1-omni-600M-GGUF:Q8_0` are the other choices).
 - `autopilot models`: the pick list.
 - `autopilot model add <harness> [model] [--note <text>]` /
   `autopilot model rm <harness> [model]`: edit the pick list.

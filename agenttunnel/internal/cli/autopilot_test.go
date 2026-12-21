@@ -14,7 +14,8 @@ import (
 func fakeAutopilotSettings() *tuiSettingsWire {
 	return &tuiSettingsWire{
 		Autopilot: tuiAutopilotWire{
-			Mode: "off", Serve: false, Runtime: "docker", Endpoint: "http://127.0.0.1:8080",
+			Mode: "off", Serve: false, Runtime: "docker", ServeModel: "LiquidAI/d1-2B-GGUF:Q4_K_M",
+			Endpoint:      "http://127.0.0.1:8080",
 			DecisionModel: "LiquidAI/d1-2B",
 			Rules:         "- Typos go to haiku\n- Use opus for architecture",
 			Models: []tuiAutopilotPick{
@@ -86,13 +87,22 @@ func TestAutopilotSet(t *testing.T) {
 		t.Fatal("--no-serve did not turn serving off")
 	}
 
-	// endpoint and decision model.
+	// endpoint, decision model, runtime and served model.
 	env3, _, _ := newFakeWorkflowsEnv(t, fake)
-	if err := runAutopilotSet(ctx, env3, []string{"--endpoint", "http://127.0.0.1:9999", "--decision-model", "other/model"}); err != nil {
+	if err := runAutopilotSet(ctx, env3, []string{"--endpoint", "http://127.0.0.1:9999", "--decision-model", "other/model", "--runtime", "podman", "--serve-model", "LiquidAI/d1-omni-600M-GGUF:Q8_0"}); err != nil {
 		t.Fatalf("set endpoint: %v", err)
 	}
-	if fake.settings.Autopilot.Endpoint != "http://127.0.0.1:9999" || fake.settings.Autopilot.DecisionModel != "other/model" {
+	if fake.settings.Autopilot.Endpoint != "http://127.0.0.1:9999" || fake.settings.Autopilot.DecisionModel != "other/model" ||
+		fake.settings.Autopilot.Runtime != "podman" || fake.settings.Autopilot.ServeModel != "LiquidAI/d1-omni-600M-GGUF:Q8_0" {
 		t.Fatalf("saved = %+v", fake.settings.Autopilot)
+	}
+	// --serve-model alone selects the preset's decision model name too.
+	env3b, _, _ := newFakeWorkflowsEnv(t, fake)
+	if err := runAutopilotSet(ctx, env3b, []string{"--serve-model", "LiquidAI/d1-Omni-2B-GGUF:Q8_0"}); err != nil {
+		t.Fatalf("set serve-model: %v", err)
+	}
+	if fake.settings.Autopilot.DecisionModel != "LiquidAI/d1-Omni-2B" {
+		t.Fatalf("decision model = %q, want the preset's model name", fake.settings.Autopilot.DecisionModel)
 	}
 
 	// rules from a file.
@@ -115,6 +125,8 @@ func TestAutopilotSet(t *testing.T) {
 		{"--mode", "bogus"},
 		{"--mode"},
 		{"--bogus"},
+		{"--runtime", "nerdctl"},
+		{"--serve-model", ""},
 		{"--rules", "x", "--rules-file", rulesPath},
 	} {
 		envBad, _, _ := newFakeWorkflowsEnv(t, fake)
@@ -204,8 +216,8 @@ func TestAutopilotModelsAddRemove(t *testing.T) {
 // the CLI never sees directly.
 func TestAutopilotWireRoundTripsWholeSetup(t *testing.T) {
 	daemon := contracts.AutopilotConfig{
-		Mode: "on", Serve: true, Runtime: "docker", Endpoint: "http://127.0.0.1:8080",
-		DecisionModel: "LiquidAI/d1-2B", Rules: "- plan first",
+		Mode: "on", Serve: true, Runtime: "podman", ServeModel: "LiquidAI/d1-omni-600M-GGUF:Q8_0",
+		Endpoint: "http://127.0.0.1:8080", DecisionModel: "LiquidAI/d1-omni-600M", Rules: "- plan first",
 		Models: []contracts.AutopilotModel{
 			{Harness: contracts.HarnessClaude, Model: "haiku", Note: "fast"},
 			{Harness: contracts.HarnessClaude, Model: "opus", Note: "hard", Disabled: true},
@@ -229,8 +241,8 @@ func TestAutopilotWireRoundTripsWholeSetup(t *testing.T) {
 	if err := json.Unmarshal(sent, &back); err != nil {
 		t.Fatalf("decode sent: %v", err)
 	}
-	if back.Runtime != daemon.Runtime {
-		t.Fatalf("runtime = %q, want %q", back.Runtime, daemon.Runtime)
+	if back.Runtime != daemon.Runtime || back.ServeModel != daemon.ServeModel {
+		t.Fatalf("runtime/model = %q/%q, want %q/%q", back.Runtime, back.ServeModel, daemon.Runtime, daemon.ServeModel)
 	}
 	if len(back.Models) != len(daemon.Models) || back.Models[1] != daemon.Models[1] {
 		t.Fatalf("models = %+v, want %+v", back.Models, daemon.Models)
@@ -260,8 +272,8 @@ func TestAutopilotSetKeepsDisabledAndRuntime(t *testing.T) {
 	if sent.Mode != "shadow" {
 		t.Fatalf("mode = %q", sent.Mode)
 	}
-	if sent.Runtime != fake.settings.Autopilot.Runtime {
-		t.Fatalf("runtime = %q, want %q", sent.Runtime, fake.settings.Autopilot.Runtime)
+	if sent.Runtime != fake.settings.Autopilot.Runtime || sent.ServeModel != fake.settings.Autopilot.ServeModel {
+		t.Fatalf("runtime/model = %q/%q, want %q/%q", sent.Runtime, sent.ServeModel, fake.settings.Autopilot.Runtime, fake.settings.Autopilot.ServeModel)
 	}
 	if len(sent.Models) != 2 || !sent.Models[1].Disabled {
 		t.Fatalf("models = %+v, want the disabled pick kept", sent.Models)

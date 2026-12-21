@@ -264,7 +264,7 @@ func TestTUIViewCheckpointsRewind(t *testing.T) {
 func TestTUIViewSettingsAutopilotSection(t *testing.T) {
 	m := tuiViewModel()
 	replies := tuiViewReplies()
-	replies["settings.get"] = `{"workdir":"/w","autoMode":false,"roles":[{"id":"executor","name":"Executor","harness":"claude","model":"m1","enabled":true}],"lead":{"harness":"","model":""},"staleAfterMinutes":10,"experimentalRoles":false,"workflows":false,"autopilot":{"mode":"off","serve":false,"endpoint":"http://127.0.0.1:8080","decisionModel":"LiquidAI/d1-2B","rules":"- Typos go to haiku","models":[{"harness":"claude","model":"haiku","note":"small and fast"}]},"autopilotServe":{"state":"stopped"}}`
+	replies["settings.get"] = `{"workdir":"/w","autoMode":false,"roles":[{"id":"executor","name":"Executor","harness":"claude","model":"m1","enabled":true}],"lead":{"harness":"","model":""},"staleAfterMinutes":10,"experimentalRoles":false,"workflows":false,"autopilot":{"mode":"off","serve":false,"serveModel":"LiquidAI/d1-2B-GGUF:Q4_K_M","endpoint":"http://127.0.0.1:8080","decisionModel":"LiquidAI/d1-2B","rules":"- Typos go to haiku","models":[{"harness":"claude","model":"haiku","note":"small and fast"}]},"autopilotServe":{"state":"stopped"}}`
 	replies["settings.set"] = replies["settings.get"]
 	c := &tuiFakeCaller{replies: replies}
 	m.view = tuiViewSettings
@@ -273,10 +273,13 @@ func TestTUIViewSettingsAutopilotSection(t *testing.T) {
 	st := tuiSettingsOf(m)
 
 	out := render(m, 100, 40)
-	for _, want := range []string{"Autopilot", "off", "LiquidAI/d1-2B", "claude/haiku", "Workflows"} {
+	for _, want := range []string{"Autopilot", "off", "LiquidAI/d1-2B", "serve model  LiquidAI/d1-2B-GGUF:Q4_K_M", "claude/haiku", "Workflows"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("settings missing %q:\n%s", want, out)
 		}
+	}
+	if n := strings.Count(out, "serve model"); n != 1 {
+		t.Fatalf("settings labels %d rows \"serve model\", want only the served spec:\n%s", n, out)
 	}
 
 	// A cycles the mode: off → shadow, one whole-config settings.set.

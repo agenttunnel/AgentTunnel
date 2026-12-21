@@ -4,7 +4,13 @@
 // rule re-renders nothing else.
 
 import { useState } from "react";
-import type { AutopilotView, AutopilotServeStatus, HarnessInfo, SettingsView } from "../lib/appTypes";
+import type {
+  AutopilotDecisionModelView,
+  AutopilotView,
+  AutopilotServeStatus,
+  HarnessInfo,
+  SettingsView,
+} from "../lib/appTypes";
 import type { Rpc } from "../lib/rpc";
 import { DecisionServer } from "./DecisionServer";
 import { AutopilotModelsPicker } from "./AutopilotModelsPicker";
@@ -25,6 +31,7 @@ export function AutopilotSection({
   rpc,
   saved,
   serving,
+  decisionModels,
   saveSettings,
   onSaved,
   harnesses,
@@ -32,6 +39,8 @@ export function AutopilotSection({
   rpc: Rpc | null;
   saved: AutopilotView;
   serving?: AutopilotServeStatus;
+  /** Decision models the daemon can serve. */
+  decisionModels: AutopilotDecisionModelView[];
   saveSettings: (patch: object) => Promise<SettingsView>;
   onSaved: () => void;
   /** Discovered models per harness, for the models multi-select. */
@@ -71,8 +80,9 @@ export function AutopilotSection({
         rpc={rpc}
         draft={draft}
         serving={serving}
-        apply={async (serve, runtime) => {
-          const next = { ...draft, serve, runtime };
+        models={decisionModels}
+        apply={async (patch) => {
+          const next = { ...draft, ...patch };
           setDraft(next);
           await save(next);
         }}
@@ -111,7 +121,7 @@ export function AutopilotSection({
             <input value={draft.endpoint} onChange={(e) => edit({ endpoint: e.target.value })} />
           </label>
           <label className="field">
-            <span>Decision model</span>
+            <span>Decision model name (sent to the decision server)</span>
             <input
               value={draft.decisionModel}
               onChange={(e) => edit({ decisionModel: e.target.value })}

@@ -67,10 +67,28 @@ func newTestServer(t *testing.T) (*Server, <-chan struct{}) {
 	t.Setenv("AT_SERVE_HELPER", "1")
 	changes := make(chan struct{}, 64)
 	s := NewServer(context.Background(), func() { changes <- struct{}{} })
-	s.binary, s.docker = os.Args[0], os.Args[0]
+	s.binary, s.docker, s.podman = os.Args[0], os.Args[0], os.Args[0]
 	// "--" ends the test binary's own flags, so llama-server flags pass through.
 	s.prefix = []string{"-test.run=^TestServeHelperProcess$", "--"}
 	return s, changes
+}
+
+// recordedCalls reads the helper's argument lines. The helper appends a line
+// before it listens, so a call is there by the time its /health answers.
+func recordedCalls(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
 }
 
 func freePort(t *testing.T) string {
@@ -140,6 +158,9 @@ func TestServeMissingBinaryFailsWithAHint(t *testing.T) {
 	if !strings.Contains(st.Error, "not on PATH") {
 		t.Fatalf("error %q does not say the binary is missing", st.Error)
 	}
+	if !strings.Contains(st.Error, "b13377") {
+		t.Fatalf("error %q does not name the minimum llama.cpp build", st.Error)
+	}
 }
 
 func TestServeRefusesANonLoopbackEndpoint(t *testing.T) {
@@ -186,6 +207,39 @@ func TestServeDockerRunsAndRemovesItsOwnContainer(t *testing.T) {
 	}
 }
 
+func TestServePodmanRunsAndRemovesItsOwnContainer(t *testing.T) {
+	s, changes := newTestServer(t)
+	// If the server tried Docker instead of Podman, it would fail to find it.
+	s.docker = "agenttunnel-no-such-docker"
+	record := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("AT_SERVE_RECORD", record)
+	port := freePort(t)
+	name := containerName(port)
+	model := "LiquidAI/d1-Omni-2B-GGUF:Q8_0"
+
+	s.Apply(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimePodman, ServeModel: model, Endpoint: "http://127.0.0.1:" + port})
+	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimePodman {
+		t.Fatalf("running status %+v, want the podman runtime", st)
+	}
+	s.Stop()
+
+	calls := recordedCalls(t, record)
+	rm := "rm -f " + name
+	// A leftover is removed before the run, and the container after it.
+	if len(calls) != 3 || calls[0] != rm || calls[2] != rm {
+		t.Fatalf("podman calls:\n%v\nwant %q, the run, %q", calls, rm, rm)
+	}
+	for _, want := range []string{"run --rm --name " + name, "-p 127.0.0.1:" + port + ":8080", ServeImage, model} {
+		if !strings.Contains(calls[1], want) {
+			t.Fatalf("podman run %q lacks %q", calls[1], want)
+		}
+	}
+	if conn, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+		conn.Close()
+		t.Fatal("port still answers after Stop")
+	}
+}
+
 func TestServeSwitchingRuntimeRestarts(t *testing.T) {
 	s, changes := newTestServer(t)
 	cfg := contracts.AutopilotConfig{Serve: true, Endpoint: "http://127.0.0.1:" + freePort(t)}
@@ -193,12 +247,56 @@ func TestServeSwitchingRuntimeRestarts(t *testing.T) {
 	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimeLocal {
 		t.Fatalf("status %+v, want the local runtime", st)
 	}
-	cfg.Runtime = contracts.AutopilotRuntimeDocker
-	s.Apply(cfg)
-	if st := waitState(t, s, changes, Running); st.Runtime != contracts.AutopilotRuntimeDocker {
-		t.Fatalf("status %+v, want the docker runtime", st)
+	for _, runtime := range []string{contracts.AutopilotRuntimeDocker, contracts.AutopilotRuntimePodman} {
+		cfg.Runtime = runtime
+		s.Apply(cfg)
+		if st := waitState(t, s, changes, Running); st.Runtime != runtime {
+			t.Fatalf("status %+v, want the %s runtime", st, runtime)
+		}
 	}
 	s.Stop()
+}
+
+func TestServeModelSelectionRestartsWithNewModel(t *testing.T) {
+	s, changes := newTestServer(t)
+	record := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("AT_SERVE_RECORD", record)
+	cfg := contracts.AutopilotConfig{Serve: true, Endpoint: "http://127.0.0.1:" + freePort(t)}
+
+	s.Apply(cfg)
+	waitState(t, s, changes, Running)
+	calls := recordedCalls(t, record)
+	if len(calls) != 1 || !strings.Contains(calls[0], "-hf "+ServeModel) {
+		t.Fatalf("first start calls = %q, want the default model %s", calls, ServeModel)
+	}
+
+	// Applying the same setup leaves the running model alone.
+	s.Apply(cfg)
+	if calls = recordedCalls(t, record); len(calls) != 1 {
+		t.Fatalf("same config restarted the model: %q", calls)
+	}
+
+	cfg.ServeModel = "LiquidAI/d1-2B-GGUF:Q8_0"
+	s.Apply(cfg)
+	waitState(t, s, changes, Running)
+	if calls = recordedCalls(t, record); len(calls) != 2 || !strings.Contains(calls[1], "-hf "+cfg.ServeModel) {
+		t.Fatalf("model switch calls = %q, want a restart with %s", calls, cfg.ServeModel)
+	}
+	s.Stop()
+}
+
+func TestServeMissingPodmanFailsWithAHint(t *testing.T) {
+	s, changes := newTestServer(t)
+	s.podman = "agenttunnel-no-such-podman"
+	s.Apply(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimePodman, Endpoint: "http://127.0.0.1:" + freePort(t)})
+
+	st := waitState(t, s, changes, Failed)
+	if !strings.Contains(st.Error, "podman is not on PATH") {
+		t.Fatalf("error %q does not say podman is missing", st.Error)
+	}
+	if _, text, _ := s.Logs(0); !strings.Contains(text, "podman is not on PATH") {
+		t.Fatalf("logs %q do not carry the failure", text)
+	}
 }
 
 func TestServeMissingDockerFailsWithAHint(t *testing.T) {

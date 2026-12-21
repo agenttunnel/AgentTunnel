@@ -57,6 +57,7 @@ type tuiAutopilotWire struct {
 	Mode          string             `json:"mode"`
 	Serve         bool               `json:"serve"`
 	Runtime       string             `json:"runtime,omitempty"`
+	ServeModel    string             `json:"serveModel,omitempty"`
 	Endpoint      string             `json:"endpoint"`
 	DecisionModel string             `json:"decisionModel"`
 	Rules         string             `json:"rules"`
@@ -464,7 +465,7 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 	if ap.Serve {
 		serve = "on"
 	}
-	serveRow := tuiText("  serve model ", tuiInk{fg: tuiColDim}).
+	serveRow := tuiText("  serve       ", tuiInk{fg: tuiColDim}).
 		join(tuiText(serve, tuiInk{fg: tuiColText}), tuiText("  (S toggles)", tuiInk{fg: tuiColFaint}))
 	if ap.Serve {
 		state := usageDash(st.cfg.AutopilotServe.State)
@@ -482,6 +483,7 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 	}
 	add(serveRow)
 	add(tuiKV("  server      ", usageDash(ap.Endpoint)))
+	add(tuiKV("  serve model ", usageDash(ap.ServeModel)))
 	add(tuiKV("  model       ", usageDash(ap.DecisionModel)))
 	rules := len(strings.Split(strings.TrimSpace(ap.Rules), "\n"))
 	if strings.TrimSpace(ap.Rules) == "" {

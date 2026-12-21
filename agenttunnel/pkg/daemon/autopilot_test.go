@@ -43,11 +43,18 @@ func TestAutopilotOverRPC(t *testing.T) {
 	c, _ := dialWS(t, d)
 
 	var view struct {
-		Autopilot contracts.AutopilotConfig `json:"autopilot"`
+		Autopilot               contracts.AutopilotConfig          `json:"autopilot"`
+		AutopilotDecisionModels []contracts.AutopilotDecisionModel `json:"autopilotDecisionModels"`
 	}
 	json.Unmarshal(call(t, c, "g", "settings.get", nil), &view)
 	if view.Autopilot.Mode != contracts.AutopilotOff || len(view.Autopilot.Models) == 0 {
 		t.Fatalf("default autopilot = %+v", view.Autopilot)
+	}
+	if view.Autopilot.Runtime != contracts.AutopilotRuntimeLocal || view.Autopilot.ServeModel != contracts.DefaultAutopilotServeModel {
+		t.Fatalf("default autopilot serving = %+v", view.Autopilot)
+	}
+	if len(view.AutopilotDecisionModels) < 4 {
+		t.Fatalf("decision models = %+v, want the catalog", view.AutopilotDecisionModels)
 	}
 	setup := contracts.AutopilotConfig{
 		Mode: contracts.AutopilotOn, Endpoint: "not a url",
@@ -58,8 +65,14 @@ func TestAutopilotOverRPC(t *testing.T) {
 		t.Fatal("a bad server URL was accepted")
 	}
 	setup.Endpoint = decisions.URL
+	badRuntime := setup
+	badRuntime.Runtime = "nerdctl"
+	if resp := callRaw(t, c, "bad-runtime", "settings.set", map[string]any{"autopilot": badRuntime}); resp.Error == nil {
+		t.Fatal("an unknown autopilot runtime was accepted")
+	}
+	setup.Runtime = contracts.AutopilotRuntimePodman
 	json.Unmarshal(call(t, c, "s", "settings.set", map[string]any{"autopilot": setup}), &view)
-	if view.Autopilot.Mode != contracts.AutopilotOn || view.Autopilot.Rules != setup.Rules {
+	if view.Autopilot.Mode != contracts.AutopilotOn || view.Autopilot.Rules != setup.Rules || view.Autopilot.Runtime != contracts.AutopilotRuntimePodman {
 		t.Fatalf("saved autopilot = %+v", view.Autopilot)
 	}
 

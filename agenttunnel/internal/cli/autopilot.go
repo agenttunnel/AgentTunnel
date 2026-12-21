@@ -24,14 +24,14 @@ func init() {
 		Usage:   "agenttunnel autopilot",
 		Subcommands: []Command{
 			{Name: "status", Summary: "Show the Autopilot setup and whether the decision model is serving", Usage: "agenttunnel autopilot status", Run: runAutopilotStatus},
-			{Name: "set", Summary: "Change the mode, serving, endpoint, decision model, or rules", Usage: autopilotSetUsage, Run: runAutopilotSet},
+			{Name: "set", Summary: "Change the mode, serving, runtime, model, endpoint, or rules", Usage: autopilotSetUsage, Run: runAutopilotSet},
 			{Name: "models", Summary: "List the models Autopilot may pick", Usage: "agenttunnel autopilot models", Run: runAutopilotModels},
 			{Name: "model", Summary: "Add or remove one model Autopilot may pick", Usage: "agenttunnel autopilot model <add|rm> <harness> [model] [--note <text>]", Run: runAutopilotModel},
 		},
 	})
 }
 
-const autopilotSetUsage = "agenttunnel autopilot set [--mode off|shadow|on] [--serve|--no-serve] [--endpoint <url>] [--decision-model <name>] [--rules <text>|--rules-file <path>]"
+const autopilotSetUsage = "agenttunnel autopilot set [--mode off|shadow|on] [--serve|--no-serve] [--runtime local|docker|podman] [--endpoint <url>] [--decision-model <name>] [--serve-model <spec>] [--rules <text>|--rules-file <path>]"
 
 // autopilotView is what `autopilot status` prints: the saved config plus the
 // daemon's serving state.
@@ -39,6 +39,7 @@ type autopilotView struct {
 	Mode          string                     `json:"mode"`
 	Serve         bool                       `json:"serve"`
 	Runtime       string                     `json:"runtime,omitempty"`
+	ServeModel    string                     `json:"serveModel,omitempty"`
 	Endpoint      string                     `json:"endpoint"`
 	DecisionModel string                     `json:"decisionModel"`
 	Rules         string                     `json:"rules"`
@@ -92,7 +93,7 @@ func runAutopilotStatus(ctx context.Context, env *Env, args []string) error {
 
 func autopilotStatusView(cfg tuiAutopilotWire, serve tuiAutopilotServe) autopilotView {
 	view := autopilotView{
-		Mode: cfg.Mode, Serve: cfg.Serve, Runtime: cfg.Runtime, Endpoint: cfg.Endpoint,
+		Mode: cfg.Mode, Serve: cfg.Serve, Runtime: cfg.Runtime, ServeModel: cfg.ServeModel, Endpoint: cfg.Endpoint,
 		DecisionModel: cfg.DecisionModel, Rules: cfg.Rules,
 		Models: make([]contracts.AutopilotModel, 0, len(cfg.Models)),
 	}
@@ -126,6 +127,7 @@ func printAutopilotStatus(w io.Writer, cfg tuiAutopilotWire, serve tuiAutopilotS
 	}
 	fmt.Fprintf(w, "serve            %s\n", serveWord)
 	fmt.Fprintf(w, "server           %s\n", usageDash(cfg.Endpoint))
+	fmt.Fprintf(w, "serve model      %s\n", usageDash(cfg.ServeModel))
 	fmt.Fprintf(w, "decision model   %s\n", usageDash(cfg.DecisionModel))
 	fmt.Fprintf(w, "rules            %d lines\n", autopilotRuleLines(cfg.Rules))
 	fmt.Fprintf(w, "models it may pick (%d):\n", len(cfg.Models))
@@ -158,10 +160,14 @@ type autopilotSetOptions struct {
 	modeSet       bool
 	serve         bool
 	serveSet      bool
+	runtime       string
+	runtimeSet    bool
 	endpoint      string
 	endpointSet   bool
 	decisionModel string
 	decisionSet   bool
+	serveModel    string
+	serveModelSet bool
 	rules         string
 	rulesSet      bool
 }
@@ -196,6 +202,20 @@ func parseAutopilotSetArgs(args []string) (autopilotSetOptions, error) {
 			default:
 				return opts, usageError("unknown autopilot mode %q; want off, shadow or on", opts.mode)
 			}
+		case flag == "--runtime":
+			value, next, err := usageFlagValue(args, i, "--runtime")
+			if err != nil {
+				return opts, err
+			}
+			if opts.runtimeSet {
+				return opts, usageError("--runtime is given twice (usage: %s)", autopilotSetUsage)
+			}
+			opts.runtime, opts.runtimeSet, i = strings.TrimSpace(value), true, next
+			switch opts.runtime {
+			case contracts.AutopilotRuntimeLocal, contracts.AutopilotRuntimeDocker, contracts.AutopilotRuntimePodman:
+			default:
+				return opts, usageError("unknown autopilot runtime %q; want local, docker or podman", opts.runtime)
+			}
 		case flag == "--endpoint":
 			value, next, err := usageFlagValue(args, i, "--endpoint")
 			if err != nil {
@@ -214,6 +234,18 @@ func parseAutopilotSetArgs(args []string) (autopilotSetOptions, error) {
 				return opts, usageError("--decision-model is given twice (usage: %s)", autopilotSetUsage)
 			}
 			opts.decisionModel, opts.decisionSet, i = strings.TrimSpace(value), true, next
+		case flag == "--serve-model":
+			value, next, err := usageFlagValue(args, i, "--serve-model")
+			if err != nil {
+				return opts, err
+			}
+			if opts.serveModelSet {
+				return opts, usageError("--serve-model is given twice (usage: %s)", autopilotSetUsage)
+			}
+			opts.serveModel, opts.serveModelSet, i = strings.TrimSpace(value), true, next
+			if opts.serveModel == "" {
+				return opts, usageError("--serve-model needs a model spec, such as %s", contracts.DefaultAutopilotServeModel)
+			}
 		case flag == "--rules":
 			value, next, err := usageFlagValue(args, i, "--rules")
 			if err != nil {
@@ -240,7 +272,7 @@ func parseAutopilotSetArgs(args []string) (autopilotSetOptions, error) {
 			return opts, usageError("unknown flag %q (usage: %s)", arg, autopilotSetUsage)
 		}
 	}
-	if !opts.modeSet && !opts.serveSet && !opts.endpointSet && !opts.decisionSet && !opts.rulesSet {
+	if !opts.modeSet && !opts.serveSet && !opts.runtimeSet && !opts.endpointSet && !opts.decisionSet && !opts.serveModelSet && !opts.rulesSet {
 		return opts, usageError("nothing to change (usage: %s)", autopilotSetUsage)
 	}
 	return opts, nil
@@ -268,11 +300,22 @@ func runAutopilotSet(ctx context.Context, env *Env, args []string) error {
 	if opts.serveSet {
 		cfg.Serve = opts.serve
 	}
+	if opts.runtimeSet {
+		cfg.Runtime = opts.runtime
+	}
 	if opts.endpointSet {
 		cfg.Endpoint = opts.endpoint
 	}
 	if opts.decisionSet {
 		cfg.DecisionModel = opts.decisionModel
+	}
+	if opts.serveModelSet {
+		cfg.ServeModel = opts.serveModel
+		if !opts.decisionSet {
+			if m, ok := contracts.AutopilotDecisionModelFor(opts.serveModel); ok {
+				cfg.DecisionModel = m.Model
+			}
+		}
 	}
 	if opts.rulesSet {
 		cfg.Rules = opts.rules
