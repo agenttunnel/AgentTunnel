@@ -35,10 +35,18 @@ func newOwnerFixture(t *testing.T) (*domain.Engine, *Dispatcher) {
 	eng.Start(ctx)
 	t.Cleanup(eng.Close)
 
+	const script = `case "$0" in
+*"Name this coding session"*)
+  case "$0" in
+  *"Current title: DONE"*) printf '{"type":"text","text":"REVIEWED"}\n' ;;
+  *) printf '{"type":"text","text":"DONE"}\n' ;;
+  esac ;;
+*) printf '{"type":"text","text":"DONE"}\n' ;;
+esac`
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
 		return providers.CommandSpec{
 			Binary:    "sh",
-			Args:      []string{"-c", `printf '{"type":"text","text":"DONE"}\n'`, spec.Prompt},
+			Args:      []string{"-c", script, spec.Prompt},
 			PromptVia: "arg",
 		}, nil
 	}, providers.JSONLineTranslator{})
@@ -250,10 +258,10 @@ func TestSubthreadOwnerIsOrchestrator(t *testing.T) {
 	//     "subthread"). It lands after PostMessage's MailboxPosted event and
 	//     after that function's logstore write, which is the write that used to
 	//     race the temp-directory cleanup;
-	//   - the child's second rename. RunTurn starts the summary-informed title
-	//     goroutine after the turn and joins nothing, so only a second
-	//     ThreadRenamed on the child proves that writer is finished. (The fake
-	//     harness always answers the title prompt with "DONE", so both
+	//   - the child's second rename. RunTurn starts the after-turn title review
+	//     after the turn and joins nothing, so only a second ThreadRenamed on
+	//     the child proves that writer is finished. (The fake harness answers
+	//     the start title with "DONE" and the review with "REVIEWED", so both
 	//     generations rename deterministically.)
 	// Either marker can commit last, so both are awaited in one loop; the
 	// deadline is a failure timeout, never a wait.

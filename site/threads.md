@@ -20,8 +20,8 @@ A thread runs in one of two modes:
 - **Create** from the app, or with `agenttunnel open <dir>` or
   `agenttunnel-desktop <dir>`. A new thread can start as a draft, or you can
   pick its mode, models, and schedule first.
-- **Rename** in the thread menu. The daemon also generates a title from the
-  first request.
+- **Rename** in the thread menu. The daemon generates a title from the first
+  request and reviews it after every turn, keeping it when it still fits.
 - **Archive** hides a thread from the active board; restore it from the
   Archived column.
 - **Fork** copies a thread. In the app, use **Branch from here** on a message to

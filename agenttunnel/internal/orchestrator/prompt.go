@@ -538,17 +538,38 @@ func BuildOrchestratorPrompt(in OrchestratorPrompt) string {
 	return SplitOrchestratorPrompt(in).String()
 }
 
+// titleInstructions closes every title prompt: a short, bare title line.
+const titleInstructions = "\n\nReply with only the title: 3 to 6 words, no quotes, no trailing punctuation, no label such as \"Title:\"."
+
 // BuildTitlePrompt asks the model for a short name for the session.
 func BuildTitlePrompt(userMessage, summary string) string {
 	var b strings.Builder
 	b.WriteString("Name this coding session.\n\nThe user asked:\n")
 	b.WriteString(clip(userMessage, 500))
+	writeTitleSummary(&b, summary)
+	b.WriteString(titleInstructions)
+	return b.String()
+}
+
+// BuildTitleReviewPrompt asks the model to review the thread's current title
+// after a completed turn, keeping it when it still fits. It carries the same
+// opening as BuildTitlePrompt so off-turn title sessions stay recognizable.
+func BuildTitleReviewPrompt(currentTitle, userMessage, summary string) string {
+	var b strings.Builder
+	b.WriteString("Name this coding session.\n\nCurrent title: ")
+	b.WriteString(clip(currentTitle, 100))
+	b.WriteString("\nReview the title after this turn. If it still describes the thread, reply with the current title unchanged. If this turn moved the thread to a different task, reply with a better title.\n\nThe user asked:\n")
+	b.WriteString(clip(userMessage, 500))
+	writeTitleSummary(&b, summary)
+	b.WriteString(titleInstructions)
+	return b.String()
+}
+
+func writeTitleSummary(b *strings.Builder, summary string) {
 	if strings.TrimSpace(summary) != "" {
 		b.WriteString("\n\nWhat the team did:\n")
 		b.WriteString(clip(summary, 800))
 	}
-	b.WriteString("\n\nReply with only the title: 3 to 6 words, no quotes, no trailing punctuation, no label such as \"Title:\".")
-	return b.String()
 }
 
 // renderHistory writes messages as "- author: text" lines, oldest first. It keeps

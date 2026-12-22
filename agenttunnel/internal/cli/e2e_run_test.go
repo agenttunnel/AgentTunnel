@@ -51,10 +51,28 @@ printf '{"type":"text","text":"followed job finished"}\n'`
 	testRunEndToEnd(t, script, true, release)
 }
 
+func titleAwareCLIScript(prompt, fresh, normal string) string {
+	if !strings.Contains(prompt, "Name this coding session") {
+		return normal
+	}
+	title := fresh
+	for _, line := range strings.Split(prompt, "\n") {
+		if rest, ok := strings.CutPrefix(line, "Current title: "); ok {
+			title = strings.TrimSpace(rest)
+			break
+		}
+	}
+	frame, err := json.Marshal(map[string]string{"type": "text", "text": title})
+	if err != nil {
+		return normal
+	}
+	return "printf '%s\\n' '" + strings.ReplaceAll(string(frame), "'", `'\''`) + "'"
+}
+
 func testRunEndToEnd(t *testing.T, script string, follow bool, release ...func()) {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareCLIScript(spec.Prompt, "nightly-audit", script)}, PromptVia: "stdin"}, nil
 	}, providers.JSONLineTranslator{})
 
 	stateDir := t.TempDir()

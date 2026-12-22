@@ -32,8 +32,8 @@ printf '{"type":"text","text":"done"}\n'`
 // each. One pass per turn keeps a turn to one harness run.
 func newCheckpointDaemon(t *testing.T, stateDir string) *Daemon {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", ckScript}, PromptVia: "stdin"}, nil
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareScript(spec.Prompt, "Feature", ckScript)}, PromptVia: "stdin"}, nil
 	}, providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: stateDir,

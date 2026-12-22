@@ -260,28 +260,31 @@ func (o *Orchestrator) runSoloTurn(ctx context.Context, threadID contracts.Threa
 	return nil
 }
 
-// startTitle is the title preamble RunTurn shares with the solo and plan
-// turns: a thread that still carries its placeholder name is titled from the
-// first prompt alone, off the turn, and the returned func refines the title
-// from the turn's summary once it lands. The two generations are ordered so
-// the summary-informed title is the one that stays. The role feeds only the
-// fallback in generateTitle's runtime resolution; solo and plan threads
-// resolve their own runtime.
+// startTitle is the title preamble RunTurn shares with the solo, plan and
+// design turns: a thread that still carries its placeholder name is titled from
+// the first prompt alone, off the turn. The returned func reviews the title
+// after the completed turn, on every turn: it waits for any placeholder naming
+// to land first, then asks the model to keep the current title or replace it.
+// The role feeds only the fallback in generateTitle's runtime resolution; solo,
+// plan and design threads resolve their own runtime.
 func (o *Orchestrator) startTitle(threadID contracts.ThreadID, title, userMessage string) (retitle func(summary string)) {
-	if !isDefaultTitle(title) {
-		return func(string) {}
+	var role contracts.Role
+	if o.runner.roles != nil {
+		role, _ = o.runner.roles.Get(contracts.RoleOrchestrator)
 	}
-	role, _ := o.runner.roles.Get(contracts.RoleOrchestrator)
-	titleDone := make(chan struct{})
-	go func() {
-		defer close(titleDone)
-		o.runner.generateTitle(context.Background(), threadID, role, userMessage, "")
-	}()
-	return func(summary string) {
+	var titleDone chan struct{}
+	if isDefaultTitle(title) {
+		titleDone = make(chan struct{})
+		done := titleDone
 		go func() {
-			<-titleDone
-			o.runner.generateTitle(context.Background(), threadID, role, userMessage, summary)
+			defer close(done)
+			o.runner.generateTitle(context.Background(), threadID, role, title, userMessage, "")
 		}()
+	}
+	return func(summary string) {
+		o.runner.queueTitleReview(threadID, titleDone, func() {
+			o.runner.reviewTitle(context.Background(), threadID, role, userMessage, summary)
+		})
 	}
 }
 

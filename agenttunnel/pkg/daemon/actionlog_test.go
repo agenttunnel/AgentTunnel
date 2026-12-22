@@ -16,9 +16,7 @@ import (
 // A run must leave a structured, greppable record of what happened.
 func TestDaemonWritesAnActionLog(t *testing.T) {
 	stateDir := t.TempDir()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", e2eScript}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(e2eScript), providers.JSONLineTranslator{})
 
 	d, err := New(context.Background(), Options{
 		StateDir: stateDir,

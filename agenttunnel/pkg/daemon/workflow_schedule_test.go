@@ -18,9 +18,7 @@ import (
 // state the way a restart does.
 func newTestDaemonIn(t *testing.T, dir string) *Daemon {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", e2eScript}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(e2eScript), providers.JSONLineTranslator{})
 	opts := Options{}
 	opts.StateDir = dir
 	opts.Token = "secret"
