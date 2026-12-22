@@ -80,6 +80,17 @@ export function stripFindings(text: string): string {
   return text.replace(CLOSED_FENCE, "").replace(OPEN_FENCE, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/** A review thread's chat shows the reviewer's prose, with a filed-findings
+ * fence pointed at the Review view instead of rendered as raw JSON. */
+export function reviewChatText(author: string, text: string): string {
+  if (author !== "solo") return text;
+  const filed = parseFindings([text]).length;
+  const prose = stripFindings(text);
+  if (filed === 0) return prose;
+  const note = `Filed ${filed} ${filed === 1 ? "finding" : "findings"} — see Review.`;
+  return prose ? `${prose}\n\n${note}` : note;
+}
+
 /** One request a review covers: a PR or MR link, or a plain branch with no link. */
 export type ReviewRequest = { url: string; branch: string; base: string };
 /** What a fix is briefed with: every request the review covers, the first PR first. */
@@ -132,4 +143,21 @@ export function fixTask(findings: readonly Finding[], review: ReviewOf): string 
 export function fixTitle(findings: readonly Finding[]): string {
   const t = findings.length === 1 ? `Fix: ${findings[0].title}` : `Fix ${findings.length} review findings`;
   return t.slice(0, 80);
+}
+
+/** The findings as Markdown for the clipboard: a header naming the review,
+ * then one item per finding with its severity, location, title and detail. */
+export function findingsClipboardText(findings: readonly Finding[], review: ReviewOf): string {
+  if (findings.length === 0) return "";
+  const title = review.title?.trim();
+  const lines = [title ? `## Review findings — ${title}` : "## Review findings"];
+  if (review.requests.length > 0) lines.push(`Review of ${reviewSubject(review.requests)}.`, "");
+  const multi = review.requests.length > 1;
+  for (const f of findings) {
+    const location = f.file ? ` — \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
+    const request = multi ? ` — ${requestLabel(review.requests[requestIndexOf(review.requests, f.pr)].url)}` : "";
+    lines.push(`- **[${f.severity}]** ${f.title}${location}${request}`);
+    if (f.detail) lines.push(...f.detail.split("\n").map((line) => `  ${line}`));
+  }
+  return lines.join("\n");
 }

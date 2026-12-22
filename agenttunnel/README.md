@@ -244,10 +244,14 @@ Agents coordinate beyond the turn loop:
   plan, and two to four planners on different models draft independently and
   merge into one plan that records where they differed. Plans are kept in
   shared context as `plan` and revised turn by turn, with read-only git only.
-  *Implement* is the build, and *review* checks a branch or PR. A design hands
-  off to a plan or an implement thread with `pipeline.advance` (`mode` `plan`
-  or `implement`); if the design already has a child in the other mode, the
-  advance is refused.
+  *Implement* is the build, and *review* checks a branch or PR. A review thread
+  has the normal thread view with a Chat tab for discussing the PR and its
+  findings with the reviewer, and a Review tab for the diff, findings and fixes;
+  the Review tab also shows the AutoPilot log. Findings can be copied to the
+  clipboard, and several can be published as comments in one batch. A design
+  hands off to a plan or an implement thread with `pipeline.advance` (`mode`
+  `plan` or `implement`); if the design already has a child in the other mode,
+  the advance is refused.
 - **Pipeline** — plan → build → review as linked threads (`pipelineFrom`).
   `pipeline.advance` hands a stage's output forward: a plan starts a build
   thread that implements it, a build starts a review that reads the build's own
@@ -265,6 +269,7 @@ A decision model picks, from your rules, quota and the request:
 
 - solo, team or plan-first on a thread's first turn, and the model to use. Work
   with independent parts that can run in parallel goes to a team, whatever its size;
+  on a review thread it picks only the reviewer's model, keeping the review solo;
 - whether that request should be split into subthreads: if so, the lead or solo
   agent is told to start them, and if not, it is not offered them for that turn;
 - whether one of your saved workflows should take that request instead, when
@@ -282,8 +287,9 @@ more files and 300 or more lines count towards a review, and decide it when the
 model cannot be reached. A turn that failed, was stopped or changed only Markdown
 is not reviewed. In a subthread or a workflow stage it only recommends one.
 
-Each decision is a note in the thread. *Shadow* records them and changes
-nothing; *On* applies them. A model you change on a thread afterwards is kept.
+Each decision is a note in the thread, shown in its Chat tab and in a review
+thread's AutoPilot log. *Shadow* records them and changes nothing; *On* applies
+them. A model you change on a thread afterwards is kept.
 
 The models it may pick are a multi-select in Settings → Autopilot; switching
 one off keeps it with its note. A thread can also carry its own list
@@ -402,7 +408,9 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   request link into a worktree, `review.branch` diffs the branch against its
   base, `review.fix` hands an issue to a subthread or a new thread cut from the
   reviewed branch), and `review.publish` posts one finding as a comment on the
-  request, inline when the forge accepts the line. `review.openMany` opens up to 8 requests on one review
+  request, inline when the forge accepts the line; `review.publishMany` posts
+  several findings in one call, each on its own request, and reports a result
+  per finding. `review.openMany` opens up to 8 requests on one review
   thread, which reads them together: the first is its worktree, the rest its
   `checkouts`, and `review.branch` takes an `index` to diff each. `thread.setInterview` takes `agents`
   (1–4) for reviewers that read the change in parallel before the solo reviewer

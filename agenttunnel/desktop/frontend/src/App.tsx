@@ -171,7 +171,8 @@ import {
 } from "./components/Transcript";
 import { MasterChat } from "./components/MasterChat";
 import { ReviewOrigin } from "./components/ReviewOrigin";
-import { ReviewWorkspace } from "./components/ReviewWorkspace";
+import { ReviewWorkspace, REVIEW_ASKS } from "./components/ReviewWorkspace";
+import { parseFindings, reviewChatText } from "./lib/reviewFindings";
 import { PipelineBar } from "./components/PipelineBar";
 import { WorkflowLink } from "./components/WorkflowLink";
 import { DesignBoard } from "./components/DesignBoard";
@@ -441,7 +442,10 @@ export default function App() {
   const shownPanel = tab === "panel" ? asideActive : null;
   // The event subscription closes over the first render's tab, so it reads visibility here.
   const diffVisibleRef = useRef(false);
-  diffVisibleRef.current = tab === "review" || shownPanel === "diff";
+  // A review thread's Review tab is its own workspace (review.branch), not the
+  // working-tree diff the generic Review tab reads.
+  const reviewThread = !!thread?.interview;
+  diffVisibleRef.current = (tab === "review" && !reviewThread) || shownPanel === "diff";
   const [diff, setDiff] = useState<Diff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [draft, setDraft] = useThreadScoped<DraftLike | null>(activeId, null);
@@ -851,14 +855,31 @@ export default function App() {
     [forkFromMessage, scrollToMessage, editPrompt, openReview, askRewind, openChanges],
   );
 
+  // A review thread's chat shows the reviewer's prose, not its findings JSON:
+  // the findings live in the Review tab. Other threads show messages as sent.
+  const chatMessages = useMemo(
+    () =>
+      thread?.interview
+        ? (thread.messages ?? []).map((m) => ({ ...m, text: reviewChatText(m.author, m.text) }))
+        : (thread?.messages ?? []),
+    [thread?.messages, thread?.interview],
+  );
+  const reviewFindingsCount = useMemo(
+    () =>
+      thread?.interview
+        ? parseFindings((thread.messages ?? []).filter((m) => m.author === "solo").map((m) => m.text)).length
+        : 0,
+    [thread?.interview, thread?.messages],
+  );
+
   // Flat DOM position and total of the rendered messages, so each row knows
   // whether a prev/next neighbor exists. Props only — a position map in a
   // context would re-render every row each refresh.
   const messageIndex = useMemo(() => {
     const map = new Map<string, number>();
-    (thread?.messages ?? []).forEach((m, i) => map.set(m.id, i));
+    chatMessages.forEach((m, i) => map.set(m.id, i));
     return map;
-  }, [thread?.messages]);
+  }, [chatMessages]);
   const messageTotal = messageIndex.size;
 
   // The connection details transcript images fetch with, memoized so memoized
@@ -874,7 +895,7 @@ export default function App() {
   // Turn groupings memoized on the message list: App re-renders on keystrokes
   // and live log lines, but only a changed transcript regroups, so memoized
   // turns and their message rows stay untouched.
-  const turnBlocks = useMemo(() => groupTurns(thread?.messages ?? []), [thread?.messages]);
+  const turnBlocks = useMemo(() => groupTurns(chatMessages), [chatMessages]);
 
   const loadDiff = useCallback(async (id: string | null) => {
     const rpc = rpcRef.current;
@@ -1624,8 +1645,8 @@ export default function App() {
 
   // The diff backs both the center Review tab and the aside Diff panel.
   useEffect(() => {
-    if (tab === "review" || shownPanel === "diff") loadDiff(activeId);
-  }, [tab, shownPanel, activeId, loadDiff]);
+    if ((tab === "review" && !reviewThread) || shownPanel === "diff") loadDiff(activeId);
+  }, [tab, shownPanel, activeId, reviewThread, loadDiff]);
 
   // The PR panel loads when shown and refreshes while visible; a minute keeps
   // CI status fresh without hammering the forge CLI.
@@ -4426,12 +4447,6 @@ export default function App() {
     lastMsg.author !== "user" &&
     lastMsg.author !== "shell" &&
     pendingQuestions === 0;
-  // A thread in review mode has its own screen in place of the chat and tabs,
-  // from the moment its setup is done.
-  const reviewMode =
-    !!thread?.interview &&
-    !!activeId &&
-    ((thread.messages?.length ?? 0) > 0 || running.length > 0 || setupReadyId === activeId);
   // A plan thread, or one that was, has a design to show.
   const designThread = !!thread && modeOf(thread) === "design";
   const hasDesign = !!thread?.planRuntimes?.length || !!thread?.shared?.plan || designThread || !!thread?.shared?.design;
@@ -4537,8 +4552,8 @@ export default function App() {
         onDrop={panes.drop}
         renderFocused={() => (
         <>
-        <div className="thread-bar" hidden={reviewMode}>
-        <div className="chat-head" hidden={reviewMode}>
+        <div className="thread-bar">
+        <div className="chat-head">
           <DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />
           <div className="tabs" role="tablist" aria-label="Thread view">
             <div
@@ -4557,14 +4572,16 @@ export default function App() {
                 Design
               </div>
             )}
-            {(minimal.shows("review") || tab === "review") && !activeSummary?.general && (
+            {(minimal.shows("review") || tab === "review" || reviewThread) && !activeSummary?.general && (
             <div
               className={`tab ${tab === "review" ? "on" : ""}${soloTint ? ` ${soloTint}` : ""}`}
               {...tabProps(tab === "review", () => setTab("review"))}
-              title="Review"
+              title={reviewThread ? "The PR diff, findings and fixes" : "Review"}
             >
               Review
-              {comments.length > 0 && <span className="pill">{comments.length}</span>}
+              {reviewThread
+                ? reviewFindingsCount > 0 && <span className="pill">{reviewFindingsCount}</span>
+                : comments.length > 0 && <span className="pill">{comments.length}</span>}
             </div>
             )}
             {(minimal.shows("files") || tab === "files") && (
@@ -4765,17 +4782,17 @@ export default function App() {
             )}
           </div>
         </div>
-        {!reviewMode && pipelineBar}
+        {pipelineBar}
         </div>
 
-        {!reviewMode && activeId && (
+        {activeId && (
           <ReviewOrigin threads={threads} threadId={activeId} onOpenThread={selectThreadStable} />
         )}
 
         {/* Kept mounted while hidden so unsaved buffers survive a tab switch.
             `active` gates the first fs.list load until the tab is first shown. */}
         {activeId && (
-          <div className="files-center" hidden={tab !== "files" || reviewMode}>
+          <div className="files-center" hidden={tab !== "files"}>
             <FileEditor
               key={activeId}
               rpc={rpcRef.current}
@@ -4786,24 +4803,7 @@ export default function App() {
           </div>
         )}
 
-        {reviewMode && thread && rpcRef.current ? (
-          <ReviewWorkspace
-            key={thread.id}
-            rpc={rpcRef.current}
-            thread={thread}
-            summary={activeSummary}
-            threads={threads}
-            working={running.length > 0 || busy}
-            reply={reply}
-            onSend={(text) => activeId && void sendGroup(activeId, text)}
-            onStop={stopTurnStable}
-            onOpenThread={selectThreadStable}
-            onThreadsChanged={refreshThreadList}
-            onError={setError}
-            lead={<DrawerToggle side="sidebar" open={drawers.open === "sidebar"} onToggle={drawers.toggle} />}
-            pipeline={pipelineBar}
-          />
-        ) : tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
+        {tab === "files" ? null : tab === "design" && hasDesign && thread && rpcRef.current ? (
           designThread ? (
             <DesignBoard
               key={thread.id}
@@ -5009,6 +5009,15 @@ export default function App() {
                   threadId={activeId}
                 />
               )}
+              {reviewThread && !running.length && !busy && !setupMode && !chatEmpty && (
+                <div className="rv-asks review-chat-asks" aria-label="Quick questions for the reviewer">
+                  {REVIEW_ASKS.map((ask) => (
+                    <button key={ask} type="button" onClick={() => activeId && void sendGroup(activeId, ask)}>
+                      {ask}
+                    </button>
+                  ))}
+                </div>
+              )}
               {/* Open questions sit last, next to the composer, so the working
                   log can never push them out of view. */}
               {(thread?.questions ?? []).map(
@@ -5140,6 +5149,20 @@ export default function App() {
             <div className="stream" />
           )
         ) : tab === "review" ? (
+          reviewThread && thread && rpcRef.current ? (
+            <ReviewWorkspace
+              key={thread.id}
+              rpc={rpcRef.current}
+              thread={thread}
+              summary={activeSummary}
+              threads={threads}
+              working={running.length > 0 || busy}
+              onSend={(text) => activeId && void sendGroup(activeId, text)}
+              onOpenThread={selectThreadStable}
+              onThreadsChanged={refreshThreadList}
+              onError={setError}
+            />
+          ) : (
           <div className="stream" key={activeId ?? ""} ref={reviewScroll.ref} onScroll={reviewScroll.onScroll}>
             {running.length > 0 && activeId && (
               <ReviewLive
@@ -5176,6 +5199,7 @@ export default function App() {
             />
             {reviewComments}
           </div>
+          )
         ) : tab === "board" ? (
           <div className="board-view">
             <KanbanBoard
