@@ -207,6 +207,113 @@ func TestAutopilotRoutesTheFirstTurn(t *testing.T) {
 	}
 }
 
+// reviewHarness is a solo review thread over prRepo: its reviewer starts on
+// "mine" and the decision server sees the questions Autopilot asks.
+func reviewRouteHarness(t *testing.T, mode contracts.AutopilotMode, answers map[string]string) (*Runner, *domain.Engine, context.Context, func() []string) {
+	t.Helper()
+	r, eng, ctx := modelHarness(t)
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Questions map[string]json.RawMessage `json:"questions"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		out := map[string]any{}
+		mu.Lock()
+		for name := range body.Questions {
+			asked = append(asked, name)
+		}
+		mu.Unlock()
+		for name := range body.Questions {
+			choice := answers[name]
+			if choice == "" && name == "model" {
+				choice = "opencode/small"
+			}
+			out[name] = map[string]any{"choice": choice, "confidence": 0.9}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": out})
+	}))
+	t.Cleanup(srv.Close)
+	useAutopilot(r, mode, srv.URL)
+	r.settings.SetWorkdir(prRepo(t))
+	setSoloRuntime(t, eng, ctx, contracts.LeadRuntime{Harness: contracts.HarnessOpenCode, Model: "mine"})
+	on := true
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "iv", Type: contracts.CmdInterviewSet, ThreadID: "t1", Interview: &on}); err != nil {
+		t.Fatal(err)
+	}
+	return r, eng, ctx, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+}
+
+// A review thread is already a solo interview: Autopilot picks only its
+// reviewer model, keeping review mode and asking no flow, split or workflow.
+func TestAutopilotRoutesAReviewThreadsReviewer(t *testing.T) {
+	r, eng, ctx, asked := reviewRouteHarness(t, contracts.AutopilotOn, map[string]string{"model": "opencode/small"})
+	beginTurn(t, eng, ctx, "turn", "Take in this PR.")
+	if err := New(r).RunTurn(ctx, "t1", "Take in this PR."); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if !state.Interview || state.Mode() != contracts.ModeReview || state.Planning() {
+		t.Fatalf("review mode changed: interview=%v mode=%q plan=%v", state.Interview, state.Mode(), state.Planning())
+	}
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" {
+		t.Fatalf("solo runtime = %+v", state.SoloRuntime)
+	}
+	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
+		t.Fatalf("reviewer = %s on %q (%s)", a.Status, a.Model, a.Reason)
+	}
+	if got := asked(); !slices.Equal(got, []string{"model"}) {
+		t.Fatalf("questions = %v, want only the model", got)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "for this review") || !strings.Contains(notes[0], "opencode/small") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+// Shadow mode records the would-pick on a review thread and changes nothing.
+func TestAutopilotShadowReviewThreadChangesNothing(t *testing.T) {
+	r, eng, ctx, _ := reviewRouteHarness(t, contracts.AutopilotShadow, map[string]string{"model": "opencode/small"})
+	beginTurn(t, eng, ctx, "turn", "Take in this PR.")
+	if err := New(r).RunTurn(ctx, "t1", "Take in this PR."); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "mine" {
+		t.Fatalf("shadow changed the reviewer: %+v", state.SoloRuntime)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "would pick") || !strings.Contains(notes[0], "opencode/small") || !strings.Contains(notes[0], "for this review") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+// Recovery switches a rate-limited review thread to another model and writes
+// the switch into its solo runtime, as it does for any other solo thread.
+func TestAutopilotRecoversAReviewThread(t *testing.T) {
+	r, eng, ctx, _ := reviewRouteHarness(t, contracts.AutopilotOn, map[string]string{"model": "opencode/big", "action": "switch"})
+	beginTurn(t, eng, ctx, "turn", "Take in this PR.")
+	if err := New(r).RunTurn(ctx, "t1", "Take in this PR."); err != nil {
+		t.Fatalf("run turn: %v", err)
+	}
+	state, notes := autopilotNotes(t, eng, ctx)
+	if state.SoloRuntime == nil || state.SoloRuntime.Model != "small" || !state.Interview {
+		t.Fatalf("after recovery: interview=%v solo=%+v", state.Interview, state.SoloRuntime)
+	}
+	if a := state.Agents["agent-orchestrator"]; a.Status != contracts.AgentSucceeded || a.Model != "small" {
+		t.Fatalf("reviewer = %s on %q (%s)", a.Status, a.Model, a.Reason)
+	}
+	if len(notes) != 2 || !strings.Contains(notes[1], "opencode/big is rate limited") || !strings.Contains(notes[1], "switch to opencode/small") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
 func TestAutopilotKeepsTheFirstTurnsPick(t *testing.T) {
 	r, eng, ctx := modelHarness(t)
 	// The decision model would pick "big" for every turn, but only the first
