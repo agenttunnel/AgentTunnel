@@ -1,7 +1,7 @@
 // The findings a review agent reports ride in a ```findings fence.
 // Run with: npm test (bun test tests, no extra dependencies).
 import { expect, test } from "bun:test";
-import { fixTask, parseFindings, requestIndexOf, reviewSubject, stripFindings } from "../src/lib/reviewFindings";
+import { fixTask, findingsClipboardText, parseFindings, requestIndexOf, reviewChatText, reviewSubject, stripFindings } from "../src/lib/reviewFindings";
 
 const fence = (body: string) => "```findings\n" + body + "\n```";
 
@@ -42,6 +42,23 @@ test("stripping removes the fence, finished or still streaming, and keeps the pr
   expect(stripFindings(done)).toBe("Before.\n\nAfter.");
   expect(stripFindings("Before.\n\n```findings\n[{\"title\":\"x")).toBe("Before.");
   expect(stripFindings("```ts\nconst a = 1;\n```")).toBe("```ts\nconst a = 1;\n```");
+});
+
+test("review chat turns a findings fence into a pointer to the Review view", () => {
+  const body = fence(
+    JSON.stringify([
+      { severity: "high", file: "a.go", line: 3, title: "Leak", detail: "x" },
+      { severity: "low", file: "b.go", line: 5, title: "Typo", detail: "y" },
+    ]),
+  );
+  const text = "## Summary\nIt reads the cache.\n\n" + body;
+  expect(reviewChatText("solo", text)).toBe("## Summary\nIt reads the cache.\n\nFiled 2 findings — see Review.");
+  expect(reviewChatText("solo", "Just prose.")).toBe("Just prose.");
+  expect(reviewChatText("user", text)).toBe(text);
+  expect(reviewChatText("autopilot", "Autopilot picked a model.")).toBe("Autopilot picked a model.");
+  expect(reviewChatText("solo", fence(JSON.stringify([{ file: "a.go", line: 1, title: "One" }])))).toBe(
+    "Filed 1 finding — see Review.",
+  );
 });
 
 test("a fix task names the issue, where it is, and what is being reviewed", () => {
@@ -182,4 +199,28 @@ test("requestIndexOf maps a finding's PR to its request, first PR by default", (
 test("reviewSubject names each link, or the branch when there is none", () => {
   expect(reviewSubject(REQUESTS)).toBe("https://github.com/o/r/pull/7, https://github.com/o/r/pull/8");
   expect(reviewSubject([{ url: "", branch: "feature", base: "main" }])).toBe("branch feature");
+});
+
+test("the clipboard copy names the review and each finding's place", () => {
+  const findings = [
+    { key: "a", severity: "high" as const, pr: 8, file: "a.go", line: 3, title: "Nil deref", detail: "p can be nil\nline two" },
+    { key: "b", severity: "nit" as const, pr: 0, file: "", line: 0, title: "Rename", detail: "" },
+  ];
+  const multi = findingsClipboardText(findings, { requests: REQUESTS, title: "Review #7, #8" });
+  expect(multi).toBe(
+    [
+      "## Review findings — Review #7, #8",
+      "Review of https://github.com/o/r/pull/7, https://github.com/o/r/pull/8.",
+      "",
+      "- **[high]** Nil deref — `a.go:3` — PR #8",
+      "  p can be nil",
+      "  line two",
+      "- **[nit]** Rename — PR #7",
+    ].join("\n"),
+  );
+  const single = findingsClipboardText(findings.slice(0, 1), { requests: [REQUESTS[0]] });
+  expect(single).toContain("## Review findings\n");
+  expect(single).toContain("- **[high]** Nil deref — `a.go:3`");
+  expect(single).not.toContain("PR #");
+  expect(findingsClipboardText([], { requests: REQUESTS })).toBe("");
 });

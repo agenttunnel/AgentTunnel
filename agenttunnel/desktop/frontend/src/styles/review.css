@@ -1,7 +1,8 @@
-/* Review mode: the desk where a pull request is read. Its layout is its own
-   (index rail, diff, reviewer margin) so a review never reads as a chat
-   thread. Controls are the app's shared button and input family; the only
-   local rules are the bars that line up across the three columns. Scoped under .rv. */
+/* Review view: the desk where a pull request is read. Its layout is its own
+   (index rail beside the diff) so the review view stays distinct from the
+   thread's Chat tab. Controls are the app's shared button and input family; the
+   only local rules are the bars that line up across the two columns. Scoped
+   under .rv. */
 .rv {
   --rv-ink: var(--text);
   --rv-paper: var(--panel);
@@ -114,18 +115,17 @@
   flex: none;
 }
 
-/* The three-column desk; one pane at a time when the window is narrow. */
+/* The two-column desk; one pane at a time when the window is narrow. */
 .rv-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr) 350px;
+  grid-template-columns: 290px minmax(0, 1fr);
 }
 .rv-switch {
   display: none;
 }
-.rv-rail,
-.rv-margin {
+.rv-rail {
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -134,25 +134,20 @@
 .rv-rail {
   border-right: 1px solid var(--rv-rule);
 }
-.rv-margin {
-  border-left: 1px solid var(--rv-rule);
-}
-/* One column at full width. The other two step aside; reading columns keep a
+/* One column at full width. The other steps aside; reading columns keep a
    comfortable measure instead of running edge to edge. */
 .rv[data-expanded] .rv-body {
   grid-template-columns: minmax(0, 1fr);
 }
-.rv[data-expanded] :is(.rv-rail, .rv-diff, .rv-margin) {
+.rv[data-expanded] :is(.rv-rail, .rv-diff) {
   display: none;
   border: 0;
 }
 .rv[data-expanded="rail"] .rv-rail,
-.rv[data-expanded="diff"] .rv-diff,
-.rv[data-expanded="chat"] .rv-margin {
+.rv[data-expanded="diff"] .rv-diff {
   display: flex;
 }
-.rv[data-expanded="rail"] .rv-rail-body,
-.rv[data-expanded="chat"] :is(.rv-notes, .rv-asks, .rv-ask) {
+.rv[data-expanded="rail"] .rv-rail-body {
   width: 100%;
   max-width: 920px;
   margin-inline: auto;
@@ -177,14 +172,6 @@
   border-bottom: 1px solid var(--rv-rule);
   background: var(--surface-1);
 }
-.rv-margin-head h2 {
-  margin: 0;
-  font: var(--fw-semibold) var(--fs-xs)/1 var(--sans);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--rv-muted);
-}
-
 @container rv (max-width: 1099px) {
   .rv-switch {
     display: flex;
@@ -204,14 +191,12 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .rv-rail,
-  .rv-diff,
-  .rv-margin {
+  .rv-diff {
     display: none;
     border: 0;
   }
   .rv[data-pane="rail"] .rv-rail,
-  .rv[data-pane="diff"] .rv-diff,
-  .rv[data-pane="chat"] .rv-margin {
+  .rv[data-pane="diff"] .rv-diff {
     display: flex;
   }
   /* One pane is already the whole width. */
@@ -366,6 +351,12 @@
   margin: var(--sp-2) 0 0;
   color: var(--dim);
 }
+.rv .rv-publish-error {
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  color: var(--rv-red);
+  font: var(--fs-sm)/1.45 var(--sans);
+}
 .rv-finding-foot {
   display: flex;
   flex-wrap: wrap;
@@ -382,6 +373,39 @@
 }
 .rv-state.done {
   color: var(--rv-add-ink);
+}
+
+/* AutoPilot log: the decisions that shaped this review, in order */
+.rv-autopilot-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.rv-autopilot-log-row {
+  background: var(--rv-paper);
+  border: 1px solid var(--rv-rule);
+  border-left: 4px solid var(--rv-pen);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+}
+.rv-autopilot-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.rv-autopilot-log-head time {
+  color: var(--rv-muted);
+  font: var(--fs-xs) var(--rv-mono);
+  font-variant-numeric: tabular-nums;
+}
+.rv-autopilot-log-row p {
+  margin: var(--sp-1) 0 0;
+  color: var(--dim);
+  font: var(--fs-sm)/1.5 var(--sans);
 }
 
 /* Fixes */
@@ -607,76 +631,7 @@
   font: var(--fs-md)/var(--lh-base) var(--sans);
 }
 
-/* The reviewer's margin */
-.rv-notes {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.rv-you {
-  align-self: flex-end;
-  max-width: 88%;
-  margin: 0;
-  padding: 6px 10px;
-  color: var(--accent-ink);
-  background: var(--rv-pen);
-  border-radius: 10px 10px 2px 10px;
-  white-space: pre-wrap;
-}
-.rv-reply {
-  padding-left: var(--sp-3);
-  border-left: 3px solid var(--rv-red);
-  font: var(--fs-md)/var(--lh-base) var(--sans);
-}
-.rv-reply.report {
-  border-left-color: var(--rv-add-ink);
-}
-.rv-reply h3 {
-  margin: 0 0 var(--sp-1);
-  font: 700 var(--fs-xs) var(--rv-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--rv-add-ink);
-}
-.rv-reply :is(h1, h2, h3, h4) {
-  font-family: inherit;
-  color: var(--rv-ink);
-}
-.rv-reply :is(p, ul, ol) {
-  margin: 0.4em 0;
-}
-.rv-reply pre {
-  background: var(--log-code-bg, var(--surface-2));
-  color: var(--rv-ink);
-  border: 1px solid var(--rv-rule);
-  border-radius: var(--r-md);
-  padding: 8px 10px;
-  overflow: auto;
-}
-.rv-reply a {
-  color: var(--rv-pen);
-}
-.rv-filed {
-  color: var(--rv-red);
-  font: var(--fs-base) var(--sans);
-}
-.rv-working {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  color: var(--rv-amber);
-  font: var(--fs-base) var(--sans);
-}
-.rv-live {
-  padding-left: var(--sp-3);
-  border-left: 3px dotted var(--rv-rule);
-  color: var(--rv-muted);
-  font: var(--fs-base)/var(--lh-base) var(--sans);
-}
+/* Quick questions in the thread's Chat tab */
 .rv-asks {
   display: flex;
   flex-wrap: wrap;
@@ -688,22 +643,9 @@
   border-radius: var(--r-pill);
   padding: 3px var(--sp-2);
 }
-/* The composer: the note fills the row and Send stands as tall as it. */
-.rv-ask {
-  display: flex;
-  gap: var(--sp-2);
-  align-items: stretch;
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
-  border-top: 1px solid var(--rv-rule);
-  background: var(--surface-1);
-}
-.rv-ask textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 56px;
-}
-.rv-ask button {
-  min-width: 64px;
+.review-chat-asks {
+  padding: 2px 0;
+  margin: 4px 0 12px;
 }
 .rv-prs {
   display: flex;
