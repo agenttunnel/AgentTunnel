@@ -1,5 +1,13 @@
 name: PR Vouch
 
+# pull_request_target is allowed only by the repo Actions event policy
+# "Allow pull_request_target for PR triage workflows" (Settings -> Actions
+# -> Policies, created 2026-12-19). GitHub blocks pull_request_target by
+# default in public repositories (enforced 2026-12-02); without the policy
+# every pull_request_target run dies as "startup_failure" with zero jobs
+# and no annotation. This workflow never checks out PR code, so it qualifies
+# for the elevated event.
+
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]

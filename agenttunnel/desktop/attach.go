@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -94,20 +95,39 @@ func hostFromWS(ws string) string {
 // they survive restarts without touching daemon settings.
 type prefs struct {
 	KeepRunning bool `json:"keepRunning"`
+	// Island is the status island: the notch pill and its list. The island
+	// shipped before this flag, so it defaults to on — a missing file or one
+	// key short (written before the island existed) keeps it, and only an
+	// explicit false turns it off.
+	Island bool `json:"island"`
 }
 
 func prefsPath(stateDir string) string { return filepath.Join(stateDir, "desktop-prefs.json") }
 
 // loadPrefs returns the saved desktop preferences. A missing or malformed file
 // reads as defaults: the shell must boot even when its own state is unreadable.
+// The island flag defaults to on (see prefs), so an old file keeps the pill.
 func loadPrefs(stateDir string) prefs {
-	var p prefs
+	p := prefs{Island: true}
 	data, err := os.ReadFile(prefsPath(stateDir))
 	if err != nil {
 		return p
 	}
 	_ = json.Unmarshal(data, &p)
 	return p
+}
+
+// prefsMu serialises read-modify-write updates of desktop-prefs.json, so
+// saving one flag never drops another written at the same moment.
+var prefsMu sync.Mutex
+
+// updatePrefs changes one field of the saved preferences, keeping the rest.
+func updatePrefs(stateDir string, change func(*prefs)) error {
+	prefsMu.Lock()
+	defer prefsMu.Unlock()
+	p := loadPrefs(stateDir)
+	change(&p)
+	return savePrefs(stateDir, p)
 }
 
 // savePrefs writes the desktop preferences atomically as 0600, matching the

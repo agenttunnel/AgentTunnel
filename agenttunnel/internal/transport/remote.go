@@ -35,6 +35,17 @@ type RemoteStatus struct {
 	Items []RemoteItem `json:"items"`
 }
 
+// withoutQR is the status a relayed client may see. A pairing QR is a secret: a
+// client that reaches this daemon through the relay must never be handed another
+// surface's link. The receiver is shared by other clients, so it is copied.
+func (st RemoteStatus) withoutQR() RemoteStatus {
+	items := append([]RemoteItem(nil), st.Items...)
+	for i := range items {
+		items[i].QR = ""
+	}
+	return RemoteStatus{Items: items}
+}
+
 // RemoteControl is the WhatsApp bridge as the RPC surface drives it. Nil means
 // the daemon has no bridge, which reports the item as off.
 type RemoteControl interface {

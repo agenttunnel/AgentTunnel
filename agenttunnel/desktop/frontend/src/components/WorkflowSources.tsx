@@ -36,10 +36,12 @@ export function WorkflowSources({
   rpc,
   threads,
   onAdd,
+  onOpenThread,
 }: {
   rpc: Rpc | null;
   threads: { id: string; title: string }[];
   onAdd: (d: DraggedSource) => void;
+  onOpenThread: (threadId: string) => void;
 }) {
   const [tab, setTab] = useState<"knowledge" | "deliverable">("knowledge");
   const [query, setQuery] = useState("");
@@ -63,7 +65,7 @@ export function WorkflowSources({
       {tab === "knowledge" ? (
         <KnowledgeCards rpc={rpc} query={query} onAdd={onAdd} />
       ) : (
-        <DeliverableCards rpc={rpc} threads={threads} query={query} onAdd={onAdd} />
+        <DeliverableCards rpc={rpc} threads={threads} query={query} onAdd={onAdd} onOpenThread={onOpenThread} />
       )}
     </aside>
   );
@@ -102,11 +104,13 @@ function DeliverableCards({
   threads,
   query,
   onAdd,
+  onOpenThread,
 }: {
   rpc: Rpc | null;
   threads: { id: string; title: string }[];
   query: string;
   onAdd: (d: DraggedSource) => void;
+  onOpenThread: (threadId: string) => void;
 }) {
   const [items, setItems] = useState<Deliverable[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -148,7 +152,22 @@ function DeliverableCards({
           {...cardProps({ source: { type: "deliverable", ref: file.path, threadId: file.threadId }, label: file.name }, onAdd)}
         >
           <span className="wf-src-title">{file.name}</span>
-          <span className="wf-src-summary">{thread}</span>
+          <span className="wf-src-thread">
+            <span className="wf-src-summary">{thread}</span>
+            {/* The card adds itself as context on click or Enter; this button only opens the thread. */}
+            <button
+              type="button"
+              className="ghost sm"
+              draggable={false}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenThread(file.threadId);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              Open thread
+            </button>
+          </span>
         </li>
       ))}
     </ul>

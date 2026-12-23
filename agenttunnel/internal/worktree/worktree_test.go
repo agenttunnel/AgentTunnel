@@ -52,7 +52,7 @@ func TestCreateCutsFreshBranchOutsideRepo(t *testing.T) {
 	if ref.Base != "main" {
 		t.Fatalf("base = %q, want main", ref.Base)
 	}
-	if ref.Branch != "agenttunnel/fix-the-login-bug-01234567" {
+	if ref.Branch != "fix-the-login-bug-01234567" {
 		t.Fatalf("branch = %q", ref.Branch)
 	}
 	if ref.Branch == ref.Base {
@@ -319,10 +319,12 @@ func TestListKeepsGitOrderWithMoreWorktreesThanWorkers(t *testing.T) {
 func TestSlugNamesFromWholeWords(t *testing.T) {
 	long := "Fix the peer mailbox so lead messages are never dropped when a subagent restarts"
 	cases := map[string]string{
-		"Fix the login bug!": "fix-the-login-bug",
-		"  ":                 "thread",
-		"数据":                 "thread",
-		long:                 "fix-the-peer-mailbox-so-lead-messages",
+		"Fix the login bug!":           "fix-the-login-bug",
+		"  ":                           "thread",
+		"AgentTunnel":                  "thread",
+		"Speed up AgentTunnel startup": "speed-up-startup",
+		"数据":                           "thread",
+		long:                           "fix-the-peer-mailbox-so-lead-messages",
 		"supercalifragilisticexpialidocious-and-then-some-more-words-here": "supercalifragilisticexpialidocious-and",
 	}
 	for in, want := range cases {
@@ -438,6 +440,10 @@ func TestCreateForkCarriesUncommittedWorkAndLeavesSourceAlone(t *testing.T) {
 	if err := os.Remove(filepath.Join(src.Path, "committed.txt")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(src.Path, ".deliverables", "th_source0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(src.Path, filepath.Join(".deliverables", "th_source0", "copy.md"), "copy\n")
 	before := runGit(t, src.Path, "status", "--porcelain")
 
 	fork, err := CreateFork(ctx, repo, "fork", "th_fork0000", src)
@@ -458,6 +464,9 @@ func TestCreateForkCarriesUncommittedWorkAndLeavesSourceAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fork.Path, "committed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a file deleted in the source is still in the fork: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fork.Path, ".deliverables")); !os.IsNotExist(err) {
+		t.Fatalf("the fork copied the deliverables folder: %v", err)
 	}
 	if after := runGit(t, src.Path, "status", "--porcelain"); after != before {
 		t.Fatalf("source status changed:\n%s\nwant\n%s", after, before)

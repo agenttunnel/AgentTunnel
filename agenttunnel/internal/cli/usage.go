@@ -18,7 +18,7 @@ func init() {
 	Register(Command{
 		Name:    "usage",
 		Summary: "Show token usage, cost, and subscription limits",
-		Usage:   "agenttunnel usage [--thread <ref>] [--project <id>] [--limits]",
+		Usage:   "agenttunnel usage [--thread <ref>] [--project <id>] [--monthly] [--limits]",
 		Run:     runUsage,
 	})
 }
@@ -54,6 +54,7 @@ func connectReadOnly(ctx context.Context, env *Env) (*Client, error) {
 type usageOptions struct {
 	thread  string
 	project string
+	monthly bool
 	limits  bool
 }
 
@@ -64,6 +65,8 @@ func parseUsageArgs(args []string) (usageOptions, error) {
 		switch {
 		case arg == "--limits":
 			opts.limits = true
+		case arg == "--monthly":
+			opts.monthly = true
 		case arg == "--thread" || strings.HasPrefix(arg, "--thread="):
 			value, next, err := usageFlagValue(args, i, "--thread")
 			if err != nil {
@@ -77,7 +80,7 @@ func parseUsageArgs(args []string) (usageOptions, error) {
 			}
 			opts.project, i = value, next
 		default:
-			return opts, usageError("unknown argument %q (usage: agenttunnel usage [--thread <ref>] [--project <id>] [--limits])", arg)
+			return opts, usageError("unknown argument %q (usage: agenttunnel usage [--thread <ref>] [--project <id>] [--monthly] [--limits])", arg)
 		}
 	}
 	opts.thread = strings.TrimSpace(opts.thread)
@@ -143,6 +146,17 @@ type usageHarnessStat struct {
 	Usage     contracts.TokenUsage `json:"usage"`
 }
 
+// usageMonthlyStat mirrors domain.MonthlyStat: one month's usage on one
+// harness and model (stats.monthly).
+type usageMonthlyStat struct {
+	Month   string               `json:"month"`
+	Harness string               `json:"harness"`
+	Model   string               `json:"model"`
+	Usage   contracts.TokenUsage `json:"usage"`
+	Threads int                  `json:"threads"`
+	Events  int                  `json:"events"`
+}
+
 // --- command ---
 
 func runUsage(ctx context.Context, env *Env, args []string) error {
@@ -161,6 +175,9 @@ func runUsage(ctx context.Context, env *Env, args []string) error {
 // renderUsage performs the RPCs and renders (or, with --json, prints) the
 // requested view. A caller-supplied client keeps it testable without a daemon.
 func renderUsage(ctx context.Context, env *Env, c cliCaller, opts usageOptions) error {
+	if opts.monthly {
+		return renderMonthlyUsage(ctx, env, c, opts)
+	}
 	switch {
 	case opts.thread != "":
 		id, err := resolveThreadReference(ctx, c, opts.thread)
@@ -216,6 +233,90 @@ func renderUsage(ctx context.Context, env *Env, c cliCaller, opts usageOptions) 
 		appendTeams(ctx, env, c)
 		return appendLimits(ctx, env, c, opts)
 	}
+}
+
+// renderMonthlyUsage answers `--monthly`: stats.monthly scoped like the other
+// views, so --thread and --project narrow it the usual way.
+func renderMonthlyUsage(ctx context.Context, env *Env, c cliCaller, opts usageOptions) error {
+	var params map[string]string
+	switch {
+	case opts.thread != "":
+		id, err := resolveThreadReference(ctx, c, opts.thread)
+		if err != nil {
+			return err
+		}
+		params = map[string]string{"threadId": id}
+	case opts.project != "":
+		params = map[string]string{"projectId": opts.project}
+	}
+	var raw json.RawMessage
+	if err := c.Call(ctx, "stats.monthly", params, &raw); err != nil {
+		return err
+	}
+	if env.JSON {
+		if !opts.limits {
+			return writeRawJSON(env.Out, raw)
+		}
+		var limits json.RawMessage
+		if err := c.Call(ctx, "usage.limits", nil, &limits); err != nil {
+			return err
+		}
+		return env.PrintJSON(map[string]json.RawMessage{"monthly": raw, "limits": limits})
+	}
+	var stats []usageMonthlyStat
+	if err := json.Unmarshal(raw, &stats); err != nil {
+		return fmt.Errorf("stats.monthly: decode result: %w", err)
+	}
+	renderMonthlyStats(env.Out, stats)
+	return appendLimits(ctx, env, c, opts)
+}
+
+// renderMonthlyStats prints one row per month, harness and model, oldest
+// month first, with a per-month total under each month's rows.
+func renderMonthlyStats(w io.Writer, stats []usageMonthlyStat) {
+	fmt.Fprintln(w, "MONTHLY USAGE")
+	if len(stats) == 0 {
+		fmt.Fprintln(w, "\nno usage recorded yet")
+		return
+	}
+	rows := make([][]string, 0, len(stats))
+	var month string
+	var monthTotal contracts.TokenUsage
+	flush := func() {
+		if month == "" {
+			return
+		}
+		rows = append(rows, []string{
+			month + " total", "-", "-",
+			usageTokenCount(monthTotal.InputTokens),
+			usageTokenCount(monthTotal.OutputTokens),
+			usageTokenCount(monthTotal.CachedTokens),
+			fmt.Sprintf("%d", monthTotal.ToolUses),
+			usageCost(monthTotal.CostUSD),
+		})
+	}
+	for _, s := range stats {
+		if s.Month != month {
+			flush()
+			month, monthTotal = s.Month, contracts.TokenUsage{}
+		}
+		monthTotal = monthTotal.Add(s.Usage)
+		model := s.Model
+		if model == "" {
+			model = "(default)"
+		}
+		rows = append(rows, []string{
+			s.Month, usageDash(s.Harness), model,
+			usageTokenCount(s.Usage.InputTokens),
+			usageTokenCount(s.Usage.OutputTokens),
+			usageTokenCount(s.Usage.CachedTokens),
+			fmt.Sprintf("%d", s.Usage.ToolUses),
+			usageCost(s.Usage.CostUSD),
+		})
+	}
+	flush()
+	fmt.Fprintln(w)
+	renderDockerTable(w, []string{"MONTH", "HARNESS", "MODEL", "INPUT", "OUTPUT", "CACHE", "TOOLS", "COST"}, rows)
 }
 
 // appendTeams adds the team rollup to the environment view, best effort: an

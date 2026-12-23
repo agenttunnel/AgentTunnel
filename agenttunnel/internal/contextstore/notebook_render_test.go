@@ -1,6 +1,7 @@
 package contextstore
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -52,5 +53,34 @@ func TestRenderUnderBudgetIsUnchanged(t *testing.T) {
 	n.Append("b", "two", "y")
 	if got, want := n.Render(), "## Shared context\n\n### a\n- [x] one\n\n### b\n- [y] two\n"; got != want {
 		t.Fatalf("render = %q, want %q", got, want)
+	}
+}
+
+// Results an agent depends on are never dropped for newer ones, however many
+// there are: they share the budget instead.
+func TestRenderWithAlwaysKeepsDependencies(t *testing.T) {
+	n := NewNotebook()
+	var always []string
+	for i := range 20 {
+		key := fmt.Sprintf("dep%d", i)
+		n.Set(key, fmt.Sprintf("DEP%d. ", i)+strings.Repeat("d", 4200), "a")
+		always = append(always, key)
+	}
+	for i := range 9 {
+		n.Set(fmt.Sprintf("new%d", i), strings.Repeat("x", 4200), "b")
+	}
+	if strings.Contains(n.Render(), "DEP0.") {
+		t.Fatal("test setup: the plain rendering should have dropped the oldest entry")
+	}
+	for _, keys := range [][]string{always[:1], always} {
+		out := n.RenderWith(RenderOptions{Always: keys})
+		for i := range keys {
+			if !strings.Contains(out, fmt.Sprintf("DEP%d.", i)) {
+				t.Fatalf("%d dependencies: dep%d missing", len(keys), i)
+			}
+		}
+		if len(out) > renderBudgetBytes+4096 {
+			t.Fatalf("%d dependencies: rendering is %d bytes", len(keys), len(out))
+		}
 	}
 }

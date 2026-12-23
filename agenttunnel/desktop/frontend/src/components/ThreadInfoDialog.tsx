@@ -1,3 +1,6 @@
+import { useState } from "react";
+import type { Rpc } from "../lib/rpc";
+import { ArtifactList } from "./ArtifactList";
 import {
   addUsage,
   deriveThreadUsage,
@@ -66,6 +69,9 @@ export function ThreadInfoDialog({
   onClose,
   harnesses,
   orchestrator,
+  rpc,
+  threadId,
+  onOpenAgent,
 }: {
   thread: StateLike | null;
   loading: boolean;
@@ -76,7 +82,13 @@ export function ThreadInfoDialog({
   harnesses: HarnessVersion[];
   /** The orchestrator role's settings, the runtime a thread with no override uses. */
   orchestrator?: RuntimeLike;
+  /** Reads the thread's artifact list and audit. */
+  rpc: Rpc | null;
+  threadId: string;
+  /** Opens a subagent's detail; omitted when this thread's agents are not open in the app. */
+  onOpenAgent?: (agentId: string) => void;
 }) {
+  const [showArtifacts, setShowArtifacts] = useState(false);
   const usage = deriveThreadUsage(thread);
   const all = addUsage(usage.orchestrator, usage.subagents);
   const agents = (thread?.agentOrder ?? [])
@@ -162,6 +174,11 @@ export function ThreadInfoDialog({
                   </div>
                 )}
               </div>
+              {/* Collapsed by default: the list fetches only while it is open. */}
+              <button type="button" className="ghost sm" aria-expanded={showArtifacts} onClick={() => setShowArtifacts((v) => !v)}>
+                {showArtifacts ? "Hide artifacts" : "Artifacts and audit"}
+              </button>
+              {showArtifacts && <ArtifactList rpc={rpc} scope={{ threadId }} onOpenAgent={onOpenAgent} />}
             </section>
           )}
 

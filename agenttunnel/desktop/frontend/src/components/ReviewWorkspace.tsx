@@ -411,303 +411,303 @@ export function ReviewWorkspace({
       </nav>
 
       <div className="rv-body">
-      <aside className="rv-rail">
-        <div className="rv-tabs rv-bar" role="tablist" aria-label="Review index">
-          {(
-            [
-              ["findings", "Findings", openList.length],
-              ["fixes", "Fixes", fixList.length + strays.length],
-              ["files", "Files", files.length],
-            ] as const
-          ).map(([id, label, n]) => (
-            <button key={id} type="button" role="tab" aria-selected={rail === id} className={rail === id ? "on" : ""} onClick={() => setRail(id)}>
-              {label}
-              {n > 0 && <span className="rv-count">{n}</span>}
-            </button>
-          ))}
-          {expandButton("rail")}
-        </div>
-
-        {rail === "findings" && openList.length > 1 && (
-          <div className={`rv-group${picks.length > 0 ? " on" : ""}`}>
-            {picks.length === 0 ? (
-              <>
-                <span>Tick findings to fix them together in one thread.</span>
-                <button type="button" className="ghost" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
-                  Select all
-                </button>
-              </>
-            ) : (
-              <>
-                <strong>{picks.length} selected</strong>
-                {kinds.map((kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    disabled={!!spawning || (kind === "subthread" && !canSubthread)}
-                    title={kindWhy(kind)}
-                    onClick={() => void fixGroup("group", picks, kind)}
-                  >
-                    {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
-                  </button>
-                ))}
-                <button type="button" className="ghost" onClick={() => setSelected(new Set())}>
-                  Clear
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="rv-rail-body">
-          {rail === "findings" &&
-            (findings.length === 0 ? (
-              <p className="rv-hint">
-                {working
-                  ? "The reviewer is reading the change. Its findings land here."
-                  : messages.length === 0
-                    ? "Findings appear once the reviewer has read the change."
-                    : "No findings. Ask the reviewer to look harder at an area, or read the diff yourself."}
-              </p>
-            ) : (
-              findings.map((f) => {
-                const link = linkOf.get(f.key);
-                const dismissed = isDismissed(f.key);
-                const child = link ? childOf(link) : undefined;
-                const busy = (child?.runningAgents ?? 0) > 0;
-                const others = link ? link.findings.length - 1 : 0;
-                const comment = thread.reviewPublished?.find((x) => x.key === f.key)?.url || sent[f.key];
-                return (
-                  <article key={f.key} className={`rv-finding sev-${f.severity}${dismissed ? " set-aside" : ""}${selected.has(f.key) && !link && !dismissed ? " picked" : ""}`}>
-                    <div className="rv-finding-top">
-                      {!link && !dismissed && (
-                        <input
-                          type="checkbox"
-                          className="rv-pick"
-                          checked={selected.has(f.key)}
-                          onChange={() => toggle(f.key)}
-                          aria-label={`Select "${f.title}" to fix together`}
-                        />
-                      )}
-                      <button type="button" className="rv-finding-head" onClick={() => show(f)}>
-                        <span className="rv-sev">{f.severity}</span>
-                        {multi && <span className="rv-kind">{requestLabel(requests[prIndexOf(f)].url)}</span>}
-                        <strong>{f.title}</strong>
-                        {f.file && (
-                          <code>
-                            {f.file}
-                            {f.line ? `:${f.line}` : ""}
-                          </code>
-                        )}
-                      </button>
-                    </div>
-                    {f.detail && <p>{f.detail}</p>}
-                    <div className="rv-finding-foot">
-                      {dismissed ? (
-                        <>
-                          <span className="rv-state">Set aside</span>
-                          <button type="button" onClick={() => saveLocal(Object.fromEntries(Object.entries(local).filter(([k]) => k !== f.key)))}>
-                            Reopen
-                          </button>
-                        </>
-                      ) : link ? (
-                        <>
-                          <span className={`rv-state ${!child ? "" : busy ? "busy" : "done"}`}>
-                            {!child ? "Fix thread removed" : busy ? "Fixing" : "Fix ready"} · {link.kind}
-                            {others > 0 && ` · with ${others} more`}
-                          </span>
-                          {child && (
-                            <button
-                              type="button"
-                              className="rv-trace"
-                              title="Open the thread fixing this"
-                              onClick={() => onOpenThread(link.threadId)}
-                            >
-                              → {child.title}
-                            </button>
-                          )}
-                          {child && !busy && (
-                            <button
-                              type="button"
-                              disabled={working}
-                              onClick={() => recheck(titlesOf(link, findings), link, child)}
-                            >
-                              Re-check
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {kinds.map((kind) => (
-                            <button
-                              key={kind}
-                              type="button"
-                              disabled={!!spawning || (kind === "subthread" && !canSubthread)}
-                              title={kindWhy(kind)}
-                              onClick={() => void fixGroup(f.key, [f], kind)}
-                            >
-                              {spawning === `${f.key}:${kind}` ? "Starting…" : FIX_LABEL[kind]}
-                            </button>
-                          ))}
-                          <button type="button" className="ghost" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
-                            Set aside
-                          </button>
-                        </>
-                      )}
-                      {requests[prIndexOf(f)].url &&
-                        (comment ? (
-                          <button type="button" title={comment} onClick={() => openExternal(comment)}>
-                            Published ↗
-                          </button>
-                        ) : (
-                          <button type="button" disabled={comment === ""} onClick={() => void publish(f)}>
-                            {comment === "" ? "Publishing…" : `Publish to ${forgeOf(f)}`}
-                          </button>
-                        ))}
-                    </div>
-                  </article>
-                );
-              })
+        <aside className="rv-rail">
+          <div className="rv-tabs rv-bar" role="tablist" aria-label="Review index">
+            {(
+              [
+                ["findings", "Findings", openList.length],
+                ["fixes", "Fixes", fixList.length + strays.length],
+                ["files", "Files", files.length],
+              ] as const
+            ).map(([id, label, n]) => (
+              <button key={id} type="button" role="tab" aria-selected={rail === id} className={rail === id ? "on" : ""} onClick={() => setRail(id)}>
+                {label}
+                {n > 0 && <span className="rv-count">{n}</span>}
+              </button>
             ))}
+            {expandButton("rail")}
+          </div>
 
-          {rail === "fixes" && (
-            <>
-              <form
-                className="rv-custom"
-                onSubmit={(e) => e.preventDefault()}
-              >
-                <textarea
-                  value={custom}
-                  onChange={(e) => setCustom(e.target.value)}
-                  placeholder="Something you spotted? Describe the fix to hand off…"
-                  rows={3}
-                />
-                <div>
+          {rail === "findings" && openList.length > 1 && (
+            <div className={`rv-group${picks.length > 0 ? " on" : ""}`}>
+              {picks.length === 0 ? (
+                <>
+                  <span>Tick findings to fix them together in one thread.</span>
+                  <button type="button" className="ghost sm" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
+                    Select all
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong>{picks.length} selected</strong>
                   {kinds.map((kind) => (
                     <button
                       key={kind}
                       type="button"
-                      disabled={!custom.trim() || !!spawning || (kind === "subthread" && !canSubthread)}
+                      className="sm"
+                      disabled={!!spawning || (kind === "subthread" && !canSubthread)}
                       title={kindWhy(kind)}
-                      onClick={async () => {
-                        const text = custom.trim();
-                        const task = `${text}\n\n(From the review "${thread.title}" of ${reviewSubject(requests)}.)`;
-                        if (await spawn("custom", task, text.split("\n")[0].slice(0, 80), kind, [])) setCustom("");
-                      }}
+                      onClick={() => void fixGroup("group", picks, kind)}
                     >
-                      {kind === "build" ? "Build" : kind === "subthread" ? "Subthread" : "New thread"}
+                      {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                     </button>
                   ))}
-                </div>
-              </form>
-              {fixList.length + strays.length === 0 && <p className="rv-hint">Fixes you start from here are listed with their progress.</p>}
-              {fixList.map((link, i) => (
-                <FixRow
-                  key={`${link.threadId}:${i}`}
-                  link={link}
-                  findings={link.findings.map((ref) => ({ ref, finding: findings.find((f) => f.key === ref.key) }))}
-                  child={childOf(link)}
-                  onShow={show}
-                  onOpen={onOpenThread}
-                  onRecheck={working ? undefined : recheck}
-                />
-              ))}
-              {strays.map((t) => (
-                <FixRow
-                  key={t.id}
-                  link={{ threadId: t.id, kind: "subthread", findings: [] }}
-                  findings={[]}
-                  child={t}
-                  onShow={show}
-                  onOpen={onOpenThread}
-                  onRecheck={working ? undefined : recheck}
-                />
-              ))}
-            </>
+                  <button type="button" className="ghost sm" onClick={() => setSelected(new Set())}>
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
           )}
 
-          {rail === "files" &&
-            (files.length === 0 ? (
-              <p className="rv-hint">{loadError ? "No diff to list." : "Reading the diff…"}</p>
-            ) : (
-              files.map((f) => {
-                const slash = f.path.lastIndexOf("/");
-                const here = findings.filter((x) => x.file === f.path && prIndexOf(x) === shown).length;
-                return (
-                  <button
-                    key={f.path}
-                    type="button"
-                    className={`rv-file${f.path === file?.path ? " on" : ""}`}
-                    onClick={() => {
-                      setPicked(f.path);
-                      setPane("diff");
-                    }}
-                  >
-                    <span className={`rv-status ${fileStatus(f)}`}>{fileStatus(f)[0].toUpperCase()}</span>
-                    <span className="rv-path">
-                      <i>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</i>
-                      {f.path.slice(slash + 1)}
-                    </span>
-                    {here > 0 && <span className="rv-flag" title={`${here} findings`}>{here}</span>}
-                    <span className="rv-delta">
-                      <b className="add">+{f.additions}</b> <b className="del">−{f.deletions}</b>
-                    </span>
-                  </button>
-                );
-              })
-            ))}
-        </div>
-      </aside>
+          <div className="rv-rail-body">
+            {rail === "findings" &&
+              (findings.length === 0 ? (
+                <p className="rv-hint">
+                  {working
+                    ? "The reviewer is reading the change. Its findings land here."
+                    : messages.length === 0
+                      ? "Findings appear once the reviewer has read the change."
+                      : "No findings. Ask the reviewer to look harder at an area, or read the diff yourself."}
+                </p>
+              ) : (
+                findings.map((f) => {
+                  const link = linkOf.get(f.key);
+                  const dismissed = isDismissed(f.key);
+                  const child = link ? childOf(link) : undefined;
+                  const busy = (child?.runningAgents ?? 0) > 0;
+                  const others = link ? link.findings.length - 1 : 0;
+                  const comment = thread.reviewPublished?.find((x) => x.key === f.key)?.url || sent[f.key];
+                  return (
+                    <article key={f.key} className={`rv-finding sev-${f.severity}${dismissed ? " set-aside" : ""}${selected.has(f.key) && !link && !dismissed ? " picked" : ""}`}>
+                      <div className="rv-finding-top">
+                        {!link && !dismissed && (
+                          <input
+                            type="checkbox"
+                            className="rv-pick"
+                            checked={selected.has(f.key)}
+                            onChange={() => toggle(f.key)}
+                            aria-label={`Select "${f.title}" to fix together`}
+                          />
+                        )}
+                        <button type="button" className="rv-finding-head" onClick={() => show(f)}>
+                          <span className="rv-sev">{f.severity}</span>
+                          {multi && <span className="rv-kind">{requestLabel(requests[prIndexOf(f)].url)}</span>}
+                          <strong>{f.title}</strong>
+                          {f.file && (
+                            <code>
+                              {f.file}
+                              {f.line ? `:${f.line}` : ""}
+                            </code>
+                          )}
+                        </button>
+                      </div>
+                      {f.detail && <p>{f.detail}</p>}
+                      <div className="rv-finding-foot">
+                        {dismissed ? (
+                          <>
+                            <span className="rv-state">Set aside</span>
+                            <button type="button" className="sm" onClick={() => saveLocal(Object.fromEntries(Object.entries(local).filter(([k]) => k !== f.key)))}>
+                              Reopen
+                            </button>
+                          </>
+                        ) : link ? (
+                          <>
+                            <span className={`rv-state ${!child ? "" : busy ? "busy" : "done"}`}>
+                              {!child ? "Fix thread removed" : busy ? "Fixing" : "Fix ready"} · {link.kind}
+                              {others > 0 && ` · with ${others} more`}
+                            </span>
+                            {child && (
+                              <button
+                                type="button"
+                                className="rv-trace sm"
+                                title="Open the thread fixing this"
+                                onClick={() => onOpenThread(link.threadId)}
+                              >
+                                → {child.title}
+                              </button>
+                            )}
+                            {child && !busy && (
+                              <button
+                                type="button"
+                                className="sm"
+                                disabled={working}
+                                onClick={() => recheck(titlesOf(link, findings), link, child)}
+                              >
+                                Re-check
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {kinds.map((kind) => (
+                              <button
+                                key={kind}
+                                type="button"
+                                className="sm"
+                                disabled={!!spawning || (kind === "subthread" && !canSubthread)}
+                                title={kindWhy(kind)}
+                                onClick={() => void fixGroup(f.key, [f], kind)}
+                              >
+                                {spawning === `${f.key}:${kind}` ? "Starting…" : FIX_LABEL[kind]}
+                              </button>
+                            ))}
+                            <button type="button" className="ghost sm" onClick={() => saveLocal({ ...local, [f.key]: "dismissed" })}>
+                              Set aside
+                            </button>
+                          </>
+                        )}
+                        {requests[prIndexOf(f)].url &&
+                          (comment ? (
+                            <button type="button" className="sm" title={comment} onClick={() => openExternal(comment)}>
+                              Published ↗
+                            </button>
+                          ) : (
+                            <button type="button" className="sm" disabled={comment === ""} onClick={() => void publish(f)}>
+                              {comment === "" ? "Publishing…" : `Publish to ${forgeOf(f)}`}
+                            </button>
+                          ))}
+                      </div>
+                    </article>
+                  );
+                })
+              ))}
 
-      <main className="rv-diff">
-        {loadError ? (
-          <div className="rv-empty">
-            <p>Could not read the diff: {loadError}</p>
-            <button type="button" onClick={() => readDiff(shown)}>
-              Try again
-            </button>
-          </div>
-        ) : !branch ? (
-          <div className="rv-empty">Reading the diff…</div>
-        ) : !file ? (
-          <div className="rv-empty">This branch has no changes against {branch.base}.</div>
-        ) : (
-          <>
-            <div className="rv-file-head rv-bar">
-              <code>{file.path}</code>
-              <span className="rv-delta">
-                <b className="add">+{file.additions}</b> <b className="del">−{file.deletions}</b>
-              </span>
-              {expandButton("diff")}
-            </div>
-            {branch.clipped && (
-              <p className="rv-clip">This diff is very large, so only its first part is shown here. The reviewer reads the rest from the checkout.</p>
+            {rail === "fixes" && (
+              <>
+                <form className="rv-custom" onSubmit={(e) => e.preventDefault()}>
+                  <textarea
+                    value={custom}
+                    onChange={(e) => setCustom(e.target.value)}
+                    placeholder="Something you spotted? Describe the fix to hand off…"
+                    rows={3}
+                  />
+                  <div>
+                    {kinds.map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        disabled={!custom.trim() || !!spawning || (kind === "subthread" && !canSubthread)}
+                        title={kindWhy(kind)}
+                        onClick={async () => {
+                          const text = custom.trim();
+                          const task = `${text}\n\n(From the review "${thread.title}" of ${reviewSubject(requests)}.)`;
+                          if (await spawn("custom", task, text.split("\n")[0].slice(0, 80), kind, [])) setCustom("");
+                        }}
+                      >
+                        {kind === "build" ? "Build" : kind === "subthread" ? "Subthread" : "New thread"}
+                      </button>
+                    ))}
+                  </div>
+                </form>
+                {fixList.length + strays.length === 0 && <p className="rv-hint">Fixes you start from here are listed with their progress.</p>}
+                {fixList.map((link, i) => (
+                  <FixRow
+                    key={`${link.threadId}:${i}`}
+                    link={link}
+                    findings={link.findings.map((ref) => ({ ref, finding: findings.find((f) => f.key === ref.key) }))}
+                    child={childOf(link)}
+                    onShow={show}
+                    onOpen={onOpenThread}
+                    onRecheck={working ? undefined : recheck}
+                  />
+                ))}
+                {strays.map((t) => (
+                  <FixRow
+                    key={t.id}
+                    link={{ threadId: t.id, kind: "subthread", findings: [] }}
+                    findings={[]}
+                    child={t}
+                    onShow={show}
+                    onOpen={onOpenThread}
+                    onRecheck={working ? undefined : recheck}
+                  />
+                ))}
+              </>
             )}
-            <div className="rv-scroll">
-              <ReviewDiff
-                key={`${shown}:${file.path}`}
-                file={file}
-                notes={findings.filter((f) => f.file === file.path && prIndexOf(f) === shown && !isDismissed(f.key))}
-                focus={focus}
-                onNote={() => {
-                  setRail("findings");
-                  if (expanded === "diff") setExpanded(null);
-                }}
-              />
-            </div>
-          </>
-        )}
-      </main>
 
-      <Margin
-        thread={thread}
-        findingCount={findings.length}
-        working={working}
-        reply={reply}
-        onSend={onSend}
-        onStop={onStop}
-        expand={expandButton("chat")}
-      />
+            {rail === "files" &&
+              (files.length === 0 ? (
+                <p className="rv-hint">{loadError ? "No diff to list." : "Reading the diff…"}</p>
+              ) : (
+                files.map((f) => {
+                  const slash = f.path.lastIndexOf("/");
+                  const here = findings.filter((x) => x.file === f.path && prIndexOf(x) === shown).length;
+                  return (
+                    <button
+                      key={f.path}
+                      type="button"
+                      className={`rv-file${f.path === file?.path ? " on" : ""}`}
+                      onClick={() => {
+                        setPicked(f.path);
+                        setPane("diff");
+                      }}
+                    >
+                      <span className={`rv-status ${fileStatus(f)}`}>{fileStatus(f)[0].toUpperCase()}</span>
+                      <span className="rv-path">
+                        <i>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</i>
+                        {f.path.slice(slash + 1)}
+                      </span>
+                      {here > 0 && <span className="rv-flag" title={`${here} findings`}>{here}</span>}
+                      <span className="rv-delta">
+                        <b className="add">+{f.additions}</b> <b className="del">−{f.deletions}</b>
+                      </span>
+                    </button>
+                  );
+                })
+              ))}
+          </div>
+        </aside>
+
+        <main className="rv-diff">
+          {loadError ? (
+            <div className="rv-empty">
+              <p>Could not read the diff: {loadError}</p>
+              <button type="button" onClick={() => readDiff(shown)}>
+                Try again
+              </button>
+            </div>
+          ) : !branch ? (
+            <div className="rv-empty">Reading the diff…</div>
+          ) : !file ? (
+            <div className="rv-empty">This branch has no changes against {branch.base}.</div>
+          ) : (
+            <>
+              <div className="rv-file-head rv-bar">
+                <code>{file.path}</code>
+                <span className="rv-delta">
+                  <b className="add">+{file.additions}</b> <b className="del">−{file.deletions}</b>
+                </span>
+                {expandButton("diff")}
+              </div>
+              {branch.clipped && (
+                <p className="rv-clip">This diff is very large, so only its first part is shown here. The reviewer reads the rest from the checkout.</p>
+              )}
+              <div className="rv-scroll">
+                <ReviewDiff
+                  key={`${shown}:${file.path}`}
+                  file={file}
+                  notes={findings.filter((f) => f.file === file.path && prIndexOf(f) === shown && !isDismissed(f.key))}
+                  focus={focus}
+                  onNote={() => {
+                    setRail("findings");
+                    if (expanded === "diff") setExpanded(null);
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </main>
+
+        <Margin
+          thread={thread}
+          findingCount={findings.length}
+          working={working}
+          reply={reply}
+          onSend={onSend}
+          onStop={onStop}
+          expand={expandButton("chat")}
+        />
       </div>
     </div>
   );

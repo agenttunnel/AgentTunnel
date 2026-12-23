@@ -23,6 +23,9 @@ export type Agent = {
   /** The harness's own id for the latest run; set once the harness reports it. */
   harnessSession?: string;
   task: string;
+  /** Babysitter pairing: on a babysitter this names the executor it watches; on that
+   * executor it names the babysitter. Absent when unpaired. */
+  babysit?: string;
   dependsOn?: string[];
   status: string;
   reason?: string;
@@ -64,7 +67,11 @@ export type ThreadState = {
   autoMode: boolean;
   /** The thread's own auto-mode allowlist; empty inherits the environment's. */
   autoApprovedModels?: Record<string, string[]> | null;
+  /** The models Autopilot may pick for this thread; absent inherits Settings' list. */
+  autopilotModels?: AutopilotModelView[] | null;
   peerMailbox: boolean;
+  /** Opted out of Autopilot; absent means it follows the environment's setting. */
+  autopilotOff?: boolean;
   /** Ralph loop: a solo turn re-runs until its reply reports done. */
   ralph?: boolean;
   /** Seconds between workflow status reports while a turn runs; 0 is off. */
@@ -79,6 +86,8 @@ export type ThreadState = {
   planRuntimes?: LeadRuntimeView[];
   /** Design mode: one designer that draws mermaid diagrams and changes nothing. Absent means not a design thread. */
   designRuntime?: LeadRuntimeView;
+  /** How many designers AutoPilot elects per turn; 0 or absent is one. Absent means not a design thread. */
+  designers?: number;
   /** A PR interview: the solo agent reads the branch against main and answers as the PR. */
   interview?: boolean;
   /** The pull or merge request a review opened on; absent for the project's own branch. */
@@ -188,6 +197,8 @@ export type ThreadSummary = {
   planRuntimes?: LeadRuntimeView[];
   /** Design mode runtime; absent means not a design thread. */
   designRuntime?: LeadRuntimeView;
+  /** How many designers AutoPilot elects per turn; 0 or absent is one. Absent means not a design thread. */
+  designers?: number;
   /** Set while the thread is scheduled: it starts once these threads finish. */
   waiting?: { dependsOn: string[]; prompt: string };
   /** Thread ids whose completion has triggered relaunches of this one. */
@@ -204,7 +215,19 @@ export type ThreadSummary = {
 export type Project = { id: string; name: string; path: string; threads: number };
 
 /** The top-level pages shown when no project is open. */
-export type HomePage = "home" | "projects" | "threads" | "inherited" | "orchestrator" | "worktrees" | "pulls" | "deliverables" | "stats" | "knowledge" | "workflows";
+export type HomePage =
+  | "home"
+  | "projects"
+  | "threads"
+  | "inherited"
+  | "orchestrator"
+  | "worktrees"
+  | "clusters"
+  | "pulls"
+  | "deliverables"
+  | "stats"
+  | "knowledge"
+  | "workflows";
 export const HOME_LABEL: Record<HomePage, string> = {
   home: "Home",
   projects: "Projects",
@@ -212,6 +235,7 @@ export const HOME_LABEL: Record<HomePage, string> = {
   inherited: "Inherited context",
   orchestrator: "Orchestrator",
   worktrees: "Worktrees",
+  clusters: "Clusters",
   pulls: "Pull requests",
   deliverables: "Deliverables",
   stats: "Stats",
@@ -245,16 +269,29 @@ export type RoleConfigView = {
   required: boolean;
   experimental: boolean;
 };
-export type AutopilotModelView = { harness: string; model?: string; note?: string };
+export type AutopilotModelView = { harness: string; model?: string; note?: string; disabled?: boolean };
+export type AutopilotDecisionModelView = {
+  spec: string;
+  model: string;
+  label: string;
+  size: string;
+  note: string;
+};
+export type AutopilotRuntime = "local" | "docker" | "podman";
 export type AutopilotServeStatus = {
   state: "stopped" | "starting" | "running" | "failed";
+  runtime?: AutopilotRuntime;
   error?: string;
 };
 /** The experimental Autopilot's setup. */
 export type AutopilotView = {
   mode: "off" | "shadow" | "on";
-  /** The daemon runs the decision model itself as a llama-server child. */
+  /** The daemon runs the decision model itself, as a llama-server child or a Docker/Podman container. */
   serve: boolean;
+  /** How the served model runs. Absent on a daemon that predates container serving. */
+  runtime?: AutopilotRuntime;
+  /** Hugging Face spec of the model the daemon serves. Absent on a daemon that predates model choices. */
+  serveModel?: string;
   endpoint: string;
   decisionModel: string;
   rules: string;
@@ -265,6 +302,8 @@ export type SettingsView = {
   autopilot?: AutopilotView;
   /** Where the daemon-run decision model is. Absent on a daemon that predates serving. */
   autopilotServe?: AutopilotServeStatus;
+  /** Decision models the daemon can serve. Absent on a daemon that predates model choices. */
+  autopilotDecisionModels?: AutopilotDecisionModelView[];
   workdir: string;
   autoMode: boolean;
   /** Every harness key, each with its sorted approved model list. Saved per harness. */

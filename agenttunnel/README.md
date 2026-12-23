@@ -28,7 +28,7 @@ stays light.
 agenttunnel/
   cmd/atd/            the daemon entrypoint (HTTP + WebSocket server)
   cmd/agenttunnel/    the CLI, TUI, and service commands
-  cmd/atrelay/        the self-hosted relay for phones
+  cmd/atrelay/        the self-hosted relay for phones and remote desktops
   internal/
     contracts/        wire types: roles, harnesses, commands, events, usage, logs
     domain/           event-sourced core: Decider (pure) + Projector + Engine
@@ -46,6 +46,7 @@ agenttunnel/
     cli/              CLI and TUI
     webui/            the embedded web client
     relay/            daemon side of the relay connection
+    remotelink/       desktop side: drives a paired daemon on another machine
   pkg/daemon/         public assembly (engine + orchestrator + HTTP surface)
   pkg/relay/          relay server
   desktop/            Wails v3 desktop client (embeds or attaches to the daemon)
@@ -258,19 +259,37 @@ Agents coordinate beyond the turn loop:
 ## Autopilot (experimental)
 
 Off by default; turn it on under Settings → Autopilot (`settings.set` with
-`autopilot` for a headless daemon). A decision model picks, from your rules,
-quota and the request:
+`autopilot` for a headless daemon). A new thread follows that setting; its
+setup page can turn Autopilot off for that thread alone (`thread.setAutopilot`).
+A decision model picks, from your rules, quota and the request:
 
-- solo, team or plan-first on a thread's first turn, and the model to use;
+- solo, team or plan-first on a thread's first turn, and the model to use. Work
+  with independent parts that can run in parallel goes to a team, whatever its size;
+- whether that request should be split into subthreads: if so, the lead or solo
+  agent is told to start them, and if not, it is not offered them for that turn;
+- whether one of your saved workflows should take that request instead, when
+  workflows are on. Only workflows with a default for every input are offered,
+  not to a request with images or on a loop thread. A run that cannot start is
+  stopped and the thread works the request;
 - the model of each task a lead dispatches;
 - whether to resume, switch harness or model, or stop when a run fails or is
   rate limited (at most two retries per run).
 
-After a turn that changes sensitive paths, 8 or more files or 300 or more lines,
-it recommends a review. That one is a rule, not the model, and it starts nothing.
+When an implementation turn finishes, it also decides whether the change gets a
+review. If so, it opens the thread's review thread under it, the same one the
+Review stage opens, or asks an existing one for another pass. Sensitive paths, 8 or
+more files and 300 or more lines count towards a review, and decide it when the
+model cannot be reached. A turn that failed, was stopped or changed only Markdown
+is not reviewed. In a subthread or a workflow stage it only recommends one.
 
 Each decision is a note in the thread. *Shadow* records them and changes
 nothing; *On* applies them. A model you change on a thread afterwards is kept.
+
+The models it may pick are a multi-select in Settings → Autopilot; switching
+one off keeps it with its note. A thread can also carry its own list
+(`thread.setAutopilotModels`, the Models panel in a thread): the environment's
+setup stays as it is, and an empty list goes back to it. Mode, rules and the
+decision server are the environment's either way.
 
 The daemon runs no model itself. Point it at any server that answers
 `POST /v1/systemone`. That server receives your request text and a failed run's
@@ -279,32 +298,53 @@ error output, so keep it local unless you trust it:
 ```bash
 # vLLM >= 0.32 (needs more than 8 GB of RAM for this model)
 vllm serve LiquidAI/d1-3B
-# or llama.cpp >= b11960, which runs the 2B model on a laptop;
+# or llama.cpp >= b13377, which runs the 2B model on a laptop;
 # set the server to http://127.0.0.1:8080 and the model to LiquidAI/d1-2B
 llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192 --port 8080
 ```
 
-Serve in Settings → Autopilot runs the same 2B model from the daemon: it starts
-`llama-server` on `127.0.0.1:8080` with `LiquidAI/d1-2B-GGUF:Q4_K_M` and stops
-only that process. It needs llama.cpp on PATH (on macOS, `brew install llama.cpp`).
-The model downloads on the first start, so the status reads "starting" until it
-is ready.
+Settings → Autopilot can run a model for you. The model selector offers four
+open-weight LiquidAI d1 models that fit comfortably on a 24 GB Mac: the default
+`d1 2B · Q4_K_M` (about 1.3 GB), `d1 2B · Q8_0` (about 2.05 GB, higher
+precision), `d1 Omni 2B · Q8_0` (about 2.17 GB, text, images, audio and video)
+and `d1 Omni 600M · Q8_0` (about 670 MB, the fastest). The sizes include the
+projector llama-server downloads with the weights. All answer
+`/v1/systemone` through llama.cpp. **Deploy with Docker** and **Deploy with
+Podman** start llama.cpp's server image as the container
+`agenttunnel-autopilot-<port>`, published on `127.0.0.1:8080`, with the selected
+model cached in the `llama-cache` volume. **Use local llama-server instead**
+runs `llama-server` from PATH (on macOS, `brew install llama.cpp`). Either way
+the daemon stops only what it started: Stop, or the daemon shutting down, removes
+that container. The card shows the state and tails the model's output, which
+`autopilot.logs` serves to a headless client; `settings.set` with
+`autopilot.serve`, `autopilot.runtime` (`"docker"`, `"podman"` or `"local"`) and
+`autopilot.serveModel` (the Hugging Face spec) deploys without the desktop app.
+The CLI does the same with `agenttunnel autopilot set --serve --runtime podman
+--serve-model LiquidAI/d1-2B-GGUF:Q4_K_M`. Changing the model while it runs
+restarts it with the new one. The model downloads on the first start, so the
+status reads "starting" until it is ready.
 
-To run the model in Docker instead, use llama.cpp's server image. Keep Serve off,
-because the daemon only starts a local `llama-server` process and cannot start a
-container. The endpoint stays at the default, `http://127.0.0.1:8080`:
+To run the container yourself instead, keep serving off and use the endpoint's
+default, `http://127.0.0.1:8080`:
 
 ```bash
+# Docker
 docker run -d --name agenttunnel-decision --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v llama-cache:/root/.cache/huggingface \
+  ghcr.io/ggml-org/llama.cpp:server -hf LiquidAI/d1-2B-GGUF:Q4_K_M -b 8192 -ub 8192
+# Podman, with the same arguments
+podman run -d --name agenttunnel-decision --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v llama-cache:/root/.cache/huggingface \
   ghcr.io/ggml-org/llama.cpp:server -hf LiquidAI/d1-2B-GGUF:Q4_K_M -b 8192 -ub 8192
 ```
 
 The `-p` mapping keeps the port on loopback, even though the image listens on
-0.0.0.0 inside the container. The first start downloads about 1.3 GB into the
-volume; later starts are ready in a few seconds. It runs on CPU only, with no
-Metal GPU, so it is slower than a native install. Measured on Docker Desktop
-(Apple silicon): about 1.4 GiB of RAM with one decision request.
+0.0.0.0 inside the container. Swap the `-hf` spec for another model from the
+selector to serve that one. The first start downloads the model (about 1.3 GB
+for the default) into the volume; later starts are ready in a few seconds. It
+runs on CPU only, with no Metal GPU, so it is slower than a native install.
+Measured on Docker Desktop (Apple silicon) for the default model: about 1.4 GiB
+of RAM with one decision request.
 
 d1 is under Liquid's LFM Open License, which does not cover commercial use by
 companies with $10M or more in annual revenue.
@@ -349,9 +389,9 @@ not the full inventory. `internal/transport/rpc.go` is authoritative.
   steering, and follow-ups reset when the thread advances),
   `thread.runCommand`, `thread.council.start`.
 - **Thread runtime**: `thread.setAutoMode`, `thread.setAutoApprovedModels`,
-  `thread.setPeerMailbox`, `thread.setLeads`, `thread.setLeadRuntime`,
-  `thread.setSolo`, `thread.setPlan`, `thread.setRoleRuntime`,
-  `thread.setStatusPeriod`.
+  `thread.setAutopilotModels`, `thread.setPeerMailbox`, `thread.setLeads`,
+  `thread.setLeadRuntime`, `thread.setSolo`, `thread.setPlan`,
+  `thread.setRoleRuntime`, `thread.setStatusPeriod`.
 - **Scheduling**: `thread.schedule`, `thread.unschedule`.
 - **Checkpoints**: `thread.checkpoints`, `thread.checkpoint.diff`,
   `thread.rewind`.

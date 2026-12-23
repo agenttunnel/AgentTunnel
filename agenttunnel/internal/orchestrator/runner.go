@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/agenttunnel/agenttunnel-go/internal/knowledge"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/actionlog"
+	"github.com/agenttunnel/agenttunnel-go/internal/artifact"
+	"github.com/agenttunnel/agenttunnel-go/internal/autopilot"
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -77,9 +81,18 @@ type Deps struct {
 	// Limits reports subscription quota, which Autopilot weighs. Nil means no
 	// quota is known.
 	Limits *providers.LimitsProvider
+	// Catalog prices usage a harness reported at $0 (codex never reports a
+	// cost) against the shared model catalog. Nil leaves costs as reported.
+	Catalog *providers.ModelCatalogProvider
+	// Workflows lists the saved workflows Autopilot may hand a request to. Nil
+	// offers none.
+	Workflows func() []autopilot.Workflow
 	// Knowledge is the environment's knowledge graph, where each turn's
 	// output is filed as a card. Nil files nothing.
 	Knowledge *knowledge.Graph
+	// Artifacts is the ledger of stage artifacts. Nil leaves the project
+	// artifacts section of a thread's first prompt empty.
+	Artifacts *artifact.Store
 }
 
 // Runner executes dispatched tasks with dependency-aware, bounded concurrency,
@@ -97,6 +110,7 @@ type Runner struct {
 	settings  *settings.Store
 	knowledge *knowledge.Graph
 	models    *models.Service
+	catalog   *providers.ModelCatalogProvider
 	tools     *toolbox.Box
 	steering  *steering.Box
 	audit     actionlog.Func
@@ -118,6 +132,8 @@ type Runner struct {
 	// this turn was asked even after the user steers or another message lands.
 	turnMu       sync.Mutex
 	turnRequests map[contracts.ThreadID]string
+	// turnImages holds the images that request, and the steering since, came with.
+	turnImages map[contracts.ThreadID][]providers.ImageInput
 
 	// steers holds the team lead's steers to subagents, read when each
 	// subagent's next run prompt is built.
@@ -130,12 +146,25 @@ type Runner struct {
 	notebooks     map[contracts.ThreadID]*notebookSlot
 	notebookStore *contextstore.NotebookStore
 
+	// babysitMu guards pairs, the babysitter pairings of the batch currently
+	// running per thread, keyed by thread then by the babysittered agent's
+	// roster name. A pairing is coordination, not scheduling: it never
+	// becomes a dependency, so the pair runs concurrently and neither waits
+	// on the other.
+	babysitMu sync.Mutex
+	pairs     map[contracts.ThreadID]map[string]contracts.DispatchTask
+
 	// btwSessions holds each thread's /btw side-conversation memory. The
 	// runner is shared daemon-wide, so a session is keyed by thread ID, never
 	// by agent: agent ids are thread-agnostic and would collide across
 	// threads.
 	btwMu       sync.Mutex
 	btwSessions map[contracts.ThreadID]*btwSession
+
+	// wfAskSessions holds each workflow run's remembered questions, keyed by
+	// run id. The lock is never held across a model call.
+	wfAskMu       sync.Mutex
+	wfAskSessions map[string][]btwExchange
 
 	// curator single-flights the auto context manager per thread.
 	curator contextCurator
@@ -155,7 +184,10 @@ type Runner struct {
 	// other orchestrator.
 	background *Orchestrator
 
-	limits *providers.LimitsProvider
+	limits    *providers.LimitsProvider
+	workflows func() []autopilot.Workflow
+	artifacts *artifact.Store
+
 	// pilot is Autopilot's memory between decisions.
 	pilot autopilotState
 }
@@ -167,6 +199,9 @@ func NewRunner(d Deps) *Runner {
 	}
 	r := &Runner{
 		limits:        d.Limits,
+		catalog:       d.Catalog,
+		workflows:     d.Workflows,
+		artifacts:     d.Artifacts,
 		engine:        d.Engine,
 		registry:      d.Registry,
 		roles:         d.Roles,
@@ -190,7 +225,9 @@ func NewRunner(d Deps) *Runner {
 		steers:        newSteerQueue(),
 		notebooks:     map[contracts.ThreadID]*notebookSlot{},
 		notebookStore: d.Notebooks,
+		pairs:         map[contracts.ThreadID]map[string]contracts.DispatchTask{},
 		btwSessions:   map[contracts.ThreadID]*btwSession{},
+		wfAskSessions: map[string][]btwExchange{},
 		launchTurn:    d.LaunchThreadTurn,
 	}
 	r.background = New(r)
@@ -313,9 +350,142 @@ func (r *Runner) Mailbox() *contextstore.Mailbox { return r.mailbox }
 // Logs exposes the per-agent log store.
 func (r *Runner) Logs() *logstore.Store { return r.logs }
 
+// ensureBabysitterMailbox turns the thread's peer mailbox on before a paired
+// babysitter runs, so its tips and the executor's questions can flow. The
+// durable CmdPeerMailboxSet is recorded only when the thread has it off, so a
+// restart does not replay a redundant enable and a thread that opted out
+// explicitly is the only one whose flag flips.
+func (r *Runner) ensureBabysitterMailbox(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) {
+	for _, t := range tasks {
+		if t.Role != contracts.RoleBabysitter || strings.TrimSpace(t.Babysit) == "" {
+			continue
+		}
+		if r.peerMailboxFor(ctx, threadID) {
+			return
+		}
+		on := true
+		if err := r.engine.Dispatch(context.WithoutCancel(ctx), contracts.Command{
+			ID: r.nextID(), Type: contracts.CmdPeerMailboxSet, ThreadID: threadID, PeerMailbox: &on,
+		}); err != nil {
+			r.auditLog("babysitter.mailbox-enable-failed", map[string]any{
+				"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit, "error": err.Error(),
+			})
+			continue
+		}
+		r.auditLog("babysitter.mailbox-enabled", map[string]any{
+			"threadId": string(threadID), "babysitter": t.Name, "babysit": t.Babysit,
+		})
+		return
+	}
+}
+
+// registerPairs merges a batch's babysitter pairings into the thread's live
+// roster for the prompts of the runs it starts, and returns the cleanup that
+// forgets this batch's entries when the batch ends. Merging (rather than
+// replacing the roster) keeps two overlapping batches on one thread from
+// stealing each other's pairings: each cleanup removes only its own keys, so
+// completion order between batches does not matter. A key both batches claim
+// (the same babysit ref) belongs to the later registration until its cleanup
+// removes it; the earlier batch's pairing for that ref is gone with it, which
+// only matters if one thread runs two babysitters over one executor at once.
+// The batch's tasks are the roster a pairing resolves against, so both sides
+// of a pair read the same batch.
+func (r *Runner) registerPairs(threadID contracts.ThreadID, tasks []contracts.DispatchTask) func() {
+	roster := make(map[string]contracts.DispatchTask, len(tasks))
+	for _, t := range tasks {
+		if t.Role == contracts.RoleBabysitter && strings.TrimSpace(t.Babysit) != "" {
+			roster[t.Babysit] = t
+		}
+	}
+	if len(roster) == 0 {
+		return func() {}
+	}
+	r.babysitMu.Lock()
+	if r.pairs == nil {
+		r.pairs = map[contracts.ThreadID]map[string]contracts.DispatchTask{}
+	}
+	live, ok := r.pairs[threadID]
+	if !ok {
+		live = map[string]contracts.DispatchTask{}
+		r.pairs[threadID] = live
+	}
+	for key, t := range roster {
+		live[key] = t
+	}
+	r.babysitMu.Unlock()
+	keys := make([]string, 0, len(roster))
+	for key := range roster {
+		keys = append(keys, key)
+	}
+	return func() {
+		r.babysitMu.Lock()
+		defer r.babysitMu.Unlock()
+		current, ok := r.pairs[threadID]
+		if !ok {
+			return
+		}
+		for _, key := range keys {
+			delete(current, key)
+		}
+		if len(current) == 0 {
+			delete(r.pairs, threadID)
+		}
+	}
+}
+
+// babysitterRoster snapshots the pairings of the batch running on a thread.
+func (r *Runner) babysitterRoster(threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	r.babysitMu.Lock()
+	defer r.babysitMu.Unlock()
+	out := make(map[string]contracts.DispatchTask, len(r.pairs[threadID]))
+	for name, t := range r.pairs[threadID] {
+		out[name] = t
+	}
+	return out
+}
+
+// promptBabysitterRoster is the appendix roster for one run: the live batch
+// roster merged with the pairings recorded on the thread's projected agent
+// rows, batch-wins-over-projected, both halves keyed by the paired
+// executor's canonical ref (the babysitter's Babysit); projected rows only
+// fill keys the batch does not already claim. That is what lets an executor
+// re-run or a revived agent in a later pass — with its pair absent from the
+// batch — still get its appendix. Because the shared key is the executor,
+// not the babysitter, two babysitters on one executor do collide here:
+// dispatch refuses that within a batch, but a second pairing made in a
+// later pass collapses onto whichever projected row AgentOrder visits
+// first, while the projector's executor row records the newest babysitter
+// — so this roster and projected state can disagree on which babysitter a
+// pair names.
+func (r *Runner) promptBabysitterRoster(ctx context.Context, threadID contracts.ThreadID) map[string]contracts.DispatchTask {
+	out := r.babysitterRoster(threadID)
+	if r.engine == nil {
+		return out
+	}
+	st, err := r.engine.State(ctx, threadID)
+	if err != nil || st == nil || !st.Exists {
+		return out
+	}
+	for _, id := range st.AgentOrder {
+		a := st.Agents[id]
+		if a.Role != contracts.RoleBabysitter || strings.TrimSpace(a.Babysit) == "" {
+			continue
+		}
+		ref := strings.TrimSpace(a.Babysit)
+		// The batch roster key for this babysitter is its ref; only fill keys
+		// the batch does not already claim, so the live run wins.
+		if _, claimed := out[ref]; claimed {
+			continue
+		}
+		out[ref] = contracts.DispatchTask{AgentID: a.ID, Name: a.Name, Role: a.Role, Babysit: a.Babysit}
+	}
+	return out
+}
+
 // Dispatch registers each task as an agent in the engine (creating the agent
 // records) before execution.
 func (r *Runner) Dispatch(ctx context.Context, threadID contracts.ThreadID, tasks []contracts.DispatchTask) error {
+	r.ensureBabysitterMailbox(ctx, threadID, tasks)
 	for _, t := range tasks {
 		task := t
 		if task.Harness == "" {
@@ -376,6 +546,7 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 	if len(tasks) == 0 {
 		return results, nil
 	}
+	defer r.registerPairs(threadID, tasks)()
 	status := r.threadStatuses(ctx, threadID, tasks)
 	for _, t := range tasks {
 		status[t.Name] = contracts.AgentPending
@@ -400,8 +571,14 @@ func (r *Runner) RunCollect(ctx context.Context, threadID contracts.ThreadID, ta
 			status[t.Name] = contracts.AgentFailed
 			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, d.err.Error())
 		default:
-			status[t.Name] = contracts.AgentSucceeded
-			r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
+			// A clean exit is not a finished task: the agent's own report decides.
+			if reason := unfinishedReport(t.Role, d.findings); reason != "" {
+				status[t.Name] = contracts.AgentFailed
+				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentFailed, reason)
+			} else {
+				status[t.Name] = contracts.AgentSucceeded
+				r.setStatus(ctx, threadID, t.AgentID, contracts.AgentSucceeded, "")
+			}
 			if d.findings != "" {
 				results[t.Name] = d.findings
 			}
@@ -586,7 +763,7 @@ stream:
 		}
 		r.recordEvent(ctx, threadID, t.AgentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, t.AgentID, t.Role, false, *ev.Usage)
+			r.recordUsage(ctx, threadID, t.AgentID, t.Role, false, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" {
 			// A protocol action frame is a tool call, not a finding: routes
@@ -702,12 +879,18 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	inherited, _ := r.inherited.Render()
 	peerMailbox := r.peerMailboxFor(ctx, threadID)
 	reviews := r.openReviewsFor(ctx, threadID, t.Role)
-	shared := r.notebookFor(threadID).Render()
+	var shared string
+	var curatedTo time.Time
+	var images []providers.ImageInput
 	if curate {
-		shared = curatorInput(r.notebookFor(threadID))
+		shared, curatedTo = curatorInput(r.notebookFor(threadID))
+	} else {
+		shared = r.sharedFor(threadID, t.DependsOn)
+		images = r.turnImagesFor(threadID)
 	}
 	steering := r.steers.Drain(threadID, t.AgentID)
 	prompt := BuildSubagentPrompt(role, t.Task, r.userRequestFor(ctx, threadID), inherited, shared, reviews, peerMailbox, r.teammateMessages(threadID, t.AgentID, peerMailbox), steering)
+	prompt += babysitterAppendix(t, r.promptBabysitterRoster(ctx, threadID))
 	prompt += r.generalAppendix(ctx, threadID, false)
 	if r.fluidUI() {
 		prompt += "\n\n## Fluid UI\n" + fluidUIHelp + fluidUISubagent
@@ -735,12 +918,12 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 	var err error
 	run := func(rt contracts.LeadRuntime, note string) error {
 		if note == "" {
-			out, err = r.runSubagent(ctx, threadID, t, spec, fresh)
+			out, err = r.runSubagent(ctx, threadID, t, r.withImages(spec, images), r.withImages(fresh, images))
 		} else {
 			again := fresh
 			again.Harness, again.Model, again.Variant = rt.Harness, rt.Model, rt.Variant
 			again.Prompt += note
-			out, err = r.runAgent(ctx, threadID, t, again)
+			out, err = r.runAgent(ctx, threadID, t, r.withImages(again, images))
 		}
 		return cmp.Or(err, out.werr)
 	}
@@ -762,7 +945,7 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 
 	if curate {
 		if summary != "" {
-			r.notebookFor(threadID).Set(ContextKey, summary, string(t.AgentID))
+			r.notebookFor(threadID).SetAt(ContextKey, summary, string(t.AgentID), curatedTo)
 			r.setSharedContext(ctx, threadID, ContextKey, summary, t.AgentID)
 		}
 	} else if summary != "" || werr != nil {
@@ -774,6 +957,53 @@ func (r *Runner) runTask(ctx context.Context, threadID contracts.ThreadID, t con
 		r.storeResult(ctx, threadID, t, stored)
 	}
 	return summary, werr
+}
+
+// sharedFor renders the thread's notebook for an agent's prompt. The results of
+// the tasks it depends on are always in it, and the notes and results the
+// curated summary already covers are left to the summary.
+func (r *Runner) sharedFor(threadID contracts.ThreadID, dependsOn []string) string {
+	always := make([]string, len(dependsOn))
+	for i, name := range dependsOn {
+		always[i] = resultKeyPrefix + name
+	}
+	return r.notebookFor(threadID).RenderWith(contextstore.RenderOptions{
+		Always: always,
+		Fold:   func(key string) bool { return key == notesKey || strings.HasPrefix(key, resultKeyPrefix) },
+	})
+}
+
+// withImages gives a run the turn's images: natively, and as a path note too
+// when its harness may not take them.
+func (r *Runner) withImages(spec providers.SessionSpec, images []providers.ImageInput) providers.SessionSpec {
+	spec.Images = images
+	if r.registry.ImageSupport(spec.Harness) != providers.ImagesSupported {
+		spec.Prompt += imagesNote(images)
+	}
+	return spec
+}
+
+// reportStatus matches the STATUS field of the report executors and testers end
+// with, whether it has its own line or follows the other fields.
+var reportStatus = regexp.MustCompile("\\bSTATUS[\\s*_`]*:[\\s*_`]*([A-Za-z]+)([^\\n]*)")
+
+// unfinishedReport is why an agent that exited cleanly did not finish its task,
+// by its own report: the last STATUS it gave says blocked, partial or failed.
+// "" when it finished, gave no status, or has a role that reports none.
+func unfinishedReport(role contracts.RoleID, findings string) string {
+	if role != contracts.RoleExecutor && role != contracts.RoleTester {
+		return ""
+	}
+	all := reportStatus.FindAllStringSubmatch(findings, -1)
+	if len(all) == 0 {
+		return ""
+	}
+	last := all[len(all)-1]
+	switch strings.ToLower(last[1]) {
+	case "blocked", "partial", "partially", "incomplete", "fail", "failed":
+		return clip("reported "+last[1]+last[2], rosterReasonBytes)
+	}
+	return ""
 }
 
 // storeResult records a task's result_<name>. A rerun under the same name
@@ -822,12 +1052,13 @@ func (r *Runner) postAgentCall(threadID contracts.ThreadID, from contracts.Agent
 // routedPrintedKind reports whether a printed tool command from a subagent is
 // an action to route rather than findings. Dispatch and spawn become gated
 // spawn requests in the drain, and approve/reject from a non-lead are ignored
-// with an audit; message forwards through the mailbox. Review calls apply at
-// once rather than queueing. Every other kind a subagent prints stays its
-// findings.
+// with an audit; message forwards through the mailbox. Inbox rides the queue
+// so the drain can refuse it where the caller reads it — a printed line can
+// never read mid-run. Review calls apply at once rather than queueing. Every
+// other kind a subagent prints stays its findings.
 func routedPrintedKind(k toolbox.Kind) bool {
 	switch k {
-	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject,
+	case toolbox.KindMessage, toolbox.KindDispatch, toolbox.KindSpawn, toolbox.KindApprove, toolbox.KindReject, toolbox.KindInbox,
 		toolbox.KindReviewComment, toolbox.KindReviewReply, toolbox.KindReviewResolve:
 		return true
 	default:
@@ -874,17 +1105,21 @@ func (r *Runner) runOrchestratorPass(ctx context.Context, threadID contracts.Thr
 	harness, model, variant := r.leadRuntime(ctx, threadID, lead, role)
 	var text string
 	var calls []ToolCall
-	_, err := r.recovering(ctx, threadID, agentID, r.userRequestFor(ctx, threadID), contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant},
+	start := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	rt, err := r.recovering(ctx, threadID, agentID, r.userRequestFor(ctx, threadID), start,
 		func(rt contracts.LeadRuntime, note string) (err error) {
 			attempt := prompt
 			if note != "" {
 				// The move lasts the turn, so later passes stay off the failed model.
 				r.moveLead(threadID, agentID, rt)
-				attempt.Dynamic += note + " Anything you already dispatched is queued; do not dispatch it again."
+				attempt.add(note + " Anything you already dispatched is queued; do not dispatch it again.")
 			}
 			text, calls, err = r.orchestratorAttempt(ctx, threadID, lead, agentID, role, attempt, pass, images)
 			return err
 		})
+	if rt != start {
+		r.keepSwitch(ctx, threadID, contracts.Command{Type: contracts.CmdLeadRuntimeSet, LeadRuntime: &contracts.LeadRuntimeSet{Index: lead, Runtime: rt}})
+	}
 	return text, calls, err
 }
 
@@ -896,7 +1131,7 @@ func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.Thr
 	}
 	if rules, listing := r.generalPrompt(ctx, threadID, true); rules != "" {
 		prompt.Static += "\n" + rules
-		prompt.Dynamic += "\n" + listing
+		prompt.add("\n" + listing)
 	}
 	env := r.toolEnv(threadID, agentID)
 	env = append(env, "AT_ROLE=orchestrator", "AT_PASS="+strconv.Itoa(pass))
@@ -921,7 +1156,7 @@ func (r *Runner) orchestratorAttempt(ctx context.Context, threadID contracts.Thr
 		r.auditLog("session.fallback", map[string]any{"agentId": string(agentID), "pass": pass, "resume": spec.Resume, "error": err.Error()})
 		text, calls, produced, err = r.orchestratorRun(ctx, threadID, agentID, pass, passSpec(base, nil, prompt), fp)
 	}
-	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(err, calls) {
+	if err != nil && produced && ctx.Err() == nil && !r.autopilotTakes(ctx, threadID, err, calls) {
 		// A pass that spoke or dispatched before its harness exited badly
 		// keeps what it did: failing the turn would throw away the lead's
 		// dispatches and the work behind them. The lead sees the error in its
@@ -985,7 +1220,7 @@ func (r *Runner) orchestratorRun(ctx context.Context, threadID contracts.ThreadI
 		}
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, agentID, contracts.RoleOrchestrator, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, agentID, contracts.RoleOrchestrator, true, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		text.add(ev)
 	}
@@ -1130,7 +1365,7 @@ func (r *Runner) runSession(ctx context.Context, threadID contracts.ThreadID, ag
 		run.produced = run.produced || stdoutOutput(ev)
 		r.recordEvent(ctx, threadID, agentID, ev)
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage)
+			r.recordUsage(ctx, threadID, agentID, role, lead, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		text.add(ev)
 	}
@@ -1501,10 +1736,31 @@ func (r *Runner) setTurnRequest(threadID contracts.ThreadID, text string) {
 	r.turnRequests[threadID] = text
 }
 
+// addTurnImages adds images the user attached to the running turn, its steering
+// included, to what its subagents are shown.
+func (r *Runner) addTurnImages(threadID contracts.ThreadID, images []providers.ImageInput) {
+	if len(images) == 0 {
+		return
+	}
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turnImages == nil {
+		r.turnImages = map[contracts.ThreadID][]providers.ImageInput{}
+	}
+	r.turnImages[threadID] = append(r.turnImages[threadID], images...)
+}
+
+func (r *Runner) turnImagesFor(threadID contracts.ThreadID) []providers.ImageInput {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	return slices.Clone(r.turnImages[threadID])
+}
+
 func (r *Runner) clearTurnRequest(threadID contracts.ThreadID) {
 	r.turnMu.Lock()
 	defer r.turnMu.Unlock()
 	delete(r.turnRequests, threadID)
+	delete(r.turnImages, threadID)
 }
 
 // userRequestFor is the request a subagent's task is judged against: the
@@ -1666,7 +1922,18 @@ func (r *Runner) autoAllowed(ctx context.Context, threadID contracts.ThreadID, h
 	return false
 }
 
-func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, role contracts.RoleID, orchestrator bool, u contracts.TokenUsage) {
+// recordUsage ledgers one usage frame and appends it to the thread log.
+// harness and model name the run that produced it; a frame-reported model
+// (ev.Model) wins over the requested one when the caller passes it through
+// model. When the harness reported no cost — codex never does — the spend
+// is priced from the model catalog, so it does not read as $0.0000. A cost
+// the harness did report is authoritative and never recomputed.
+func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, role contracts.RoleID, orchestrator bool, u contracts.TokenUsage, harness contracts.Harness, model string) {
+	if u.CostUSD == 0 && r.catalog != nil && model != "" {
+		if price := r.catalog.Price(ctx, harness, model); price != nil {
+			u.CostUSD = price.CostUSD(u)
+		}
+	}
 	r.ledger.Record(agent, role, orchestrator, u)
 
 	// Stamp the spend with the turn it belongs to, so usage can be read per turn.
@@ -1678,6 +1945,16 @@ func (r *Runner) recordUsage(ctx context.Context, threadID contracts.ThreadID, a
 		ThreadID: threadID,
 		Usage:    &contracts.UsageRecorded{AgentID: agent, Role: role, Usage: u, Turn: turn},
 	})
+}
+
+// usageModel is the model a usage frame prices against: the model the
+// harness reported running, when a frame names one, else the model the
+// run was asked for.
+func usageModel(ev providers.Event, requested string) string {
+	if ev.Model != "" {
+		return ev.Model
+	}
+	return requested
 }
 
 // recordModel stores the model a harness reported for an agent. The decider
@@ -1939,7 +2216,7 @@ func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID,
 	var text []string
 	for ev := range events {
 		if ev.Usage != nil {
-			r.recordUsage(ctx, threadID, orchAgent, contracts.RoleOrchestrator, true, *ev.Usage)
+			r.recordUsage(ctx, threadID, orchAgent, contracts.RoleOrchestrator, true, *ev.Usage, spec.Harness, usageModel(ev, spec.Model))
 		}
 		if ev.Kind == contracts.LogText && strings.TrimSpace(ev.Text) != "" {
 			text = append(text, ev.Text)

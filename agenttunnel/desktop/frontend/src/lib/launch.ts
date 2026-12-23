@@ -27,10 +27,15 @@ export type LaunchConfig = {
   /** The plan panel, one runtime per planner. One planner is a solo plan. */
   plan: LeadRuntimeView[];
   design: LeadRuntimeView;
+  /** How many designers AutoPilot elects per turn in design mode; 1 is the picked designer alone. */
+  designers: number;
 };
 
 /** The most planners a plan panel holds; mirrors contracts.MaxPlanners. */
 export const MAX_PLANNERS = 4;
+
+/** The most designers AutoPilot elects; mirrors contracts.MaxDesigners. */
+export const MAX_DESIGNERS = 4;
 
 /** The first message of a PR interview: the daemon reads the branch, and the
  * agent ingests it and writes the summary and diagrams. A review launched with
@@ -48,12 +53,20 @@ export function planHint(count: number): string {
 /** What a lead panel explains: a lead without an override inherits the role. */
 export const LEADS_HINT = "Each lead runs the Orchestrator's runtime unless you override it here.";
 
+/** What the designer count explains; the setup view, the wizard and the
+ * launcher all render it. */
+export function designHint(count: number): string {
+  return count > 1
+    ? "AutoPilot elects this many designers; they propose, discuss, and converge on one design."
+    : "One designer draws the design. Raise the count and AutoPilot elects a panel that proposes, discusses, and converges on one design.";
+}
+
 /** The modes as rows: label, one-line explanation, and whether it needs a
  * harness to start. Review needs one too: its agent answers as the PR. */
 export const LAUNCH_MODES: { mode: LaunchMode; label: string; sub: string }[] = [
   { mode: "implement", label: "Implement", sub: "An orchestrator plans the work and dispatches a team." },
   { mode: "plan", label: "Plan", sub: "Planners read the repo and draft a plan. Nothing is changed." },
-  { mode: "design", label: "Design", sub: "A designer draws the system as diagrams you can edit. Nothing is changed." },
+  { mode: "design", label: "Design", sub: "Designers draw the system as diagrams you can edit. Nothing is changed." },
   { mode: "review", label: "PR review", sub: "A solo agent reads a pull request and answers as it." },
 ];
 
@@ -85,6 +98,7 @@ export function defaultConfig(mode: LaunchMode, harness: string, team: LaunchTea
     leads: [rt],
     plan: [rt],
     design: rt,
+    designers: 1,
   };
 }
 
@@ -132,7 +146,10 @@ export function launchCalls(threadId: string, cfg: LaunchConfig): LaunchCall[] {
       params: { threadId, runtimes: cfg.plan.map(flat) },
     });
   } else if (cfg.mode === "design") {
-    calls.push({ method: "thread.setDesign", params: { threadId, ...flat(cfg.design) } });
+    calls.push({
+      method: "thread.setDesign",
+      params: { threadId, ...flat(cfg.design), designers: cfg.designers },
+    });
   } else if (cfg.mode === "review") {
     calls.push({ method: "thread.setSolo", params: { threadId, ...flat(cfg.solo) } });
     calls.push({ method: "thread.setInterview", params: { threadId, enabled: true } });
@@ -160,6 +177,8 @@ export function launchCalls(threadId: string, cfg: LaunchConfig): LaunchCall[] {
  * checked there. */
 export function configProblem(cfg: LaunchConfig, harnesses: string[]): string | null {
   if (cfg.mode === "plan" && cfg.plan.length === 0) return "Pick at least one planner.";
+  if (cfg.mode === "design" && (cfg.designers < 1 || cfg.designers > MAX_DESIGNERS))
+    return `Designers must be between 1 and ${MAX_DESIGNERS}.`;
   const inherited = cfg.mode === "implement" && cfg.team === "team";
   if (!inherited && modeRuntimes(cfg).some((rt) => !rt.harness)) return "Pick a harness first.";
   for (const rt of modeRuntimes(cfg)) {
@@ -176,6 +195,8 @@ export type LastLaunch = {
   mode?: LaunchMode;
   team?: LaunchTeam;
   runtimes?: Partial<Record<LaunchMode, LeadRuntimeView[]>>;
+  /** How many designers the last design launch ran with. */
+  designers?: number;
 };
 
 /** Parses the saved launch, tolerating anything a previous version wrote. */
@@ -195,13 +216,15 @@ export function initialConfig(last: LastLaunch, fallbackHarness: string): Launch
   const mode = last.mode && LAUNCH_MODES.some((m) => m.mode === last.mode) ? last.mode : "implement";
   const team = last.team === "solo" ? "solo" : "team";
   const base = defaultConfig(mode, fallbackHarness, team);
+  const savedDesigners =
+    typeof last.designers === "number" && last.designers >= 1 ? Math.min(last.designers, MAX_DESIGNERS) : 1;
   const saved = last.runtimes?.[mode];
-  if (!saved || saved.length === 0) return base;
-  if (mode === "plan") return { ...base, plan: saved.slice(0, MAX_PLANNERS) };
-  if (mode === "design") return { ...base, design: saved[0] };
-  if (mode === "review") return { ...base, solo: saved[0] };
-  if (team === "solo") return { ...base, solo: saved[0] };
-  return { ...base, leads: saved };
+  if (!saved || saved.length === 0) return { ...base, designers: savedDesigners };
+  if (mode === "plan") return { ...base, plan: saved.slice(0, MAX_PLANNERS), designers: savedDesigners };
+  if (mode === "design") return { ...base, design: saved[0], designers: savedDesigners };
+  if (mode === "review") return { ...base, solo: saved[0], designers: savedDesigners };
+  if (team === "solo") return { ...base, solo: saved[0], designers: savedDesigners };
+  return { ...base, leads: saved, designers: savedDesigners };
 }
 
 /** What the next launch remembers: the chosen mode and team, and each mode's
@@ -209,5 +232,10 @@ export function initialConfig(last: LastLaunch, fallbackHarness: string): Launch
 export function nextLastLaunch(prev: LastLaunch, cfg: LaunchConfig): LastLaunch {
   const runtimes: Partial<Record<LaunchMode, LeadRuntimeView[]>> = { ...prev.runtimes };
   runtimes[cfg.mode] = modeRuntimes(cfg);
-  return { mode: cfg.mode, team: cfg.team, runtimes };
+  return {
+    mode: cfg.mode,
+    team: cfg.team,
+    runtimes,
+    designers: cfg.mode === "design" ? cfg.designers : prev.designers,
+  };
 }

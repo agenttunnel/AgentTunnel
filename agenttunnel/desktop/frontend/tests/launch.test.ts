@@ -42,6 +42,7 @@ test("a fresh config pins the first harness everywhere and no model", () => {
   expect(cfg.leads).toEqual([{ harness: "claude" }]);
   expect(cfg.plan).toEqual([{ harness: "claude" }]);
   expect(cfg.design).toEqual({ harness: "claude" });
+  expect(cfg.designers).toBe(1);
 });
 
 test("switching modes carries the harness already pinned, keeping models", () => {
@@ -109,11 +110,29 @@ test("plan pins the whole panel, one call", () => {
   ]);
 });
 
-test("design pins the designer", () => {
+test("design pins the designer and the designer count", () => {
   const cfg = { ...defaultConfig("design", "codex"), design: { harness: "codex", model: "gpt" } };
   expect(launchCalls("t1", cfg)).toEqual([
-    { method: "thread.setDesign", params: { threadId: "t1", harness: "codex", model: "gpt", variant: "" } },
+    {
+      method: "thread.setDesign",
+      params: { threadId: "t1", harness: "codex", model: "gpt", variant: "", designers: 1 },
+    },
   ]);
+});
+
+test("a multi-designer launch sends the count with the picked runtime", () => {
+  const cfg = {
+    ...defaultConfig("design", "claude"),
+    design: { harness: "claude", model: "opus" },
+    designers: 3,
+  };
+  expect(launchCalls("t1", cfg)).toEqual([
+    {
+      method: "thread.setDesign",
+      params: { threadId: "t1", harness: "claude", model: "opus", variant: "", designers: 3 },
+    },
+  ]);
+  expect(configProblem(cfg, HARNESSES)).toBeNull();
 });
 
 test("review turns solo on before the interview, because the interview needs solo", () => {
@@ -166,6 +185,17 @@ test("an unknown or disabled harness is refused", () => {
   expect(configProblem(defaultConfig("design", "nope"), HARNESSES)).toBe("Unknown harness “nope”.");
   // A disabled harness is not in the enabled list, so a config pinning it fails.
   expect(configProblem(defaultConfig("plan", "codex"), ["claude"])).toBe("Unknown harness “codex”.");
+});
+
+test("a designer count outside 1..4 is refused in design mode", () => {
+  expect(configProblem({ ...defaultConfig("design", "claude"), designers: 0 }, HARNESSES)).toBe(
+    "Designers must be between 1 and 4.",
+  );
+  expect(configProblem({ ...defaultConfig("design", "claude"), designers: 5 }, HARNESSES)).toBe(
+    "Designers must be between 1 and 4.",
+  );
+  // The count only means something in design mode, so other modes never refuse.
+  expect(configProblem({ ...defaultConfig("implement", "claude"), designers: 0 }, HARNESSES)).toBeNull();
 });
 
 test("a plan with no planners is refused", () => {
@@ -240,6 +270,37 @@ test("the next launch remembers each mode's runtime and the latest choice", () =
   expect(next.mode).toBe("design");
   expect(next.team).toBe("team");
   expect(next.runtimes?.design).toEqual([{ harness: "claude", model: "opus" }]);
+  expect(next.designers).toBe(1);
   // Other modes' remembered runtimes survive the merge.
   expect(next.runtimes?.review).toEqual([{ harness: "codex" }]);
+});
+
+test("a saved designer count is remembered and capped", () => {
+  const cfg = initialConfig(
+    { mode: "design", designers: 3, runtimes: { design: [{ harness: "codex" }] } },
+    "claude",
+  );
+  expect(cfg.designers).toBe(3);
+  const capped = initialConfig(
+    { mode: "design", designers: 9, runtimes: { design: [{ harness: "codex" }] } },
+    "claude",
+  );
+  expect(capped.designers).toBe(4);
+});
+
+test("a non-design launch keeps the saved designer count", () => {
+  const design = { ...defaultConfig("design", "claude"), designers: 3 };
+  const afterDesign = nextLastLaunch({}, design);
+  expect(afterDesign.designers).toBe(3);
+  const solo = { ...defaultConfig("implement", "claude", "solo"), designers: 1 };
+  expect(nextLastLaunch(afterDesign, solo).designers).toBe(3);
+});
+
+test("a saved designer count is restored whatever the saved mode", () => {
+  const cfg = initialConfig(
+    { mode: "implement", team: "solo", designers: 3, runtimes: { implement: [{ harness: "codex" }] } },
+    "claude",
+  );
+  expect(cfg.mode).toBe("implement");
+  expect(cfg.designers).toBe(3);
 });

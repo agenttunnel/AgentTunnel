@@ -31,7 +31,7 @@ func TestValidate(t *testing.T) {
 				Nodes: []Node{node("p", KindPrompt), node("a", KindImplement), node("b", KindImplement)},
 				Edges: []Edge{edge("p", "a"), edge("a", "b"), edge("b", "a")},
 			},
-			want: "loop that no revise edge closes",
+			want: "the arrows form a cycle",
 		},
 		{
 			name: "two prompt nodes",

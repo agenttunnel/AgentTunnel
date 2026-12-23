@@ -14,8 +14,11 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,10 +102,10 @@ func CreateFrom(ctx context.Context, repo, text, threadID, start, base string) (
 	}
 
 	name := slug(text) + "-" + shortID(threadID)
-	branch, path := "agenttunnel/"+name, filepath.Join(Dir(repo), name)
+	branch, path := name, filepath.Join(Dir(repo), name)
 	for i := 2; exists(ctx, repo, branch) || pathExists(path); i++ {
-		branch = fmt.Sprintf("agenttunnel/%s-%d", name, i)
-		path = filepath.Join(Dir(repo), fmt.Sprintf("%s-%d", name, i))
+		branch = fmt.Sprintf("%s-%d", name, i)
+		path = filepath.Join(Dir(repo), branch)
 	}
 
 	if _, err := gitWorktree(ctx, repo, "add", "-b", branch, path, start); err != nil {
@@ -167,24 +170,256 @@ func CreateFork(ctx context.Context, repo, text, threadID string, src contracts.
 }
 
 // workingDiff is everything in dir that head does not hold, untracked files
-// included, as a binary patch. It stages into a throwaway index, never dir's.
+// included, as a binary patch. The deliverables folder holds artifact copies,
+// not work, so it is left out. It stages into a throwaway index and object
+// store, never dir's.
 func workingDiff(ctx context.Context, dir, head string) ([]byte, error) {
-	tmp, err := os.MkdirTemp("", "agenttunnel-fork-")
+	snap, err := snapshotTree(ctx, dir, head, deliverablesFolder)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
-	for _, args := range [][]string{{"read-tree", head}, {"add", "-A"}} {
+	defer snap.close()
+	return gitRun(ctx, dir, snap.env, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, snap.tree)
+}
+
+// treeSnapshot is a temporary tree of dir's current contents. Its new blobs and
+// trees live in a throwaway object store; the repository's objects are read
+// through alternates, so the shared object database gains nothing.
+type treeSnapshot struct {
+	tree string
+	tmp  string
+	env  []string
+}
+
+func (s *treeSnapshot) close() { _ = os.RemoveAll(s.tmp) }
+
+// snapshotTree writes the tree dir holds now (head plus every change, untracked
+// files included) and returns it. Paths in exclude, given as pathspecs, are left
+// out. It stages into a throwaway index and object store, never dir's index or
+// the repository's object database.
+func snapshotTree(ctx context.Context, dir, head string, exclude ...string) (*treeSnapshot, error) {
+	out, err := git(ctx, dir, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	objects := strings.TrimSpace(out)
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(dir, objects)
+	}
+	if objects, err = filepath.Abs(objects); err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "agenttunnel-snapshot-")
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*treeSnapshot, error) {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	objectDir := filepath.Join(tmp, "objects")
+	if err := os.MkdirAll(objectDir, 0o755); err != nil {
+		return fail(err)
+	}
+	env := []string{
+		"GIT_INDEX_FILE=" + filepath.Join(tmp, "index"),
+		"GIT_OBJECT_DIRECTORY=" + objectDir,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects,
+	}
+	add := []string{"add", "-A"}
+	if len(exclude) > 0 {
+		add = append(add, "--", ".")
+		for _, p := range exclude {
+			add = append(add, ":(exclude)"+p)
+		}
+	}
+	for _, args := range [][]string{{"read-tree", head}, add} {
 		if _, err := gitRun(ctx, dir, env, nil, args...); err != nil {
-			return nil, err
+			return fail(err)
 		}
 	}
 	tree, err := gitRun(ctx, dir, env, nil, "write-tree")
 	if err != nil {
+		return fail(err)
+	}
+	return &treeSnapshot{tree: strings.TrimSpace(string(tree)), tmp: tmp, env: env}, nil
+}
+
+// Snapshot is the work a checkout holds beyond its base: the branch and commit
+// it is on, the commit it forked from, and the files and patch between the two,
+// committed or not. Patch is capped to bound memory; PatchSHA256 still covers
+// every byte git produced and PatchTruncated marks the cut.
+type Snapshot struct {
+	Branch         string
+	Head           string
+	Base           string
+	Files          []FileStat
+	Patch          []byte
+	PatchSHA256    string
+	PatchTruncated bool
+}
+
+// FileStat is one changed file and its line counts. A binary file counts zero.
+type FileStat struct {
+	Path    string
+	Added   int
+	Removed int
+}
+
+// deliverablesFolder holds a thread's readable copies of its artifacts. It is
+// the work's byproduct, not the work, so a snapshot leaves it out.
+const deliverablesFolder = ".deliverables"
+
+// maxPatchBytes caps the patch kept in a Snapshot, matching the artifact
+// ledger's cap. The full diff is still streamed into PatchSHA256.
+const maxPatchBytes = 256 << 10
+
+// Capture reads what dir holds beyond its base. The base is the commit the
+// branch forked from: the one recorded for it by gh, else the default branch's.
+// dir is not a git checkout gives nil and no error.
+func Capture(ctx context.Context, dir string) (*Snapshot, error) {
+	if _, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree"); err != nil {
+		return nil, nil
+	}
+	head, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
 		return nil, err
 	}
-	return gitRun(ctx, dir, nil, nil, "diff", "--binary", "--no-color", "--no-ext-diff", head, strings.TrimSpace(string(tree)))
+	head = strings.TrimSpace(head)
+	branch, err := git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "HEAD" {
+		branch = "" // detached
+	}
+	base, err := snapshotBase(ctx, dir, branch)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := snapshotTree(ctx, dir, head, deliverablesFolder)
+	if err != nil {
+		return nil, err
+	}
+	defer tree.close()
+	stat, err := gitRun(ctx, dir, tree.env, nil, "diff", "--numstat", "-z", "--no-renames", base, tree.tree)
+	if err != nil {
+		return nil, err
+	}
+	patch, sum, truncated, err := gitDiffCapped(ctx, dir, tree.env, base, tree.tree, maxPatchBytes)
+	if err != nil {
+		return nil, err
+	}
+	return &Snapshot{
+		Branch: branch, Head: head, Base: base, Files: parseNumstat(string(stat)),
+		Patch: patch, PatchSHA256: sum, PatchTruncated: truncated,
+	}, nil
+}
+
+// gitDiffCapped streams git's binary diff into a bounded buffer and hashes the
+// whole stream, so a large patch never has to fit in memory.
+func gitDiffCapped(ctx context.Context, dir string, env []string, base, tree string, limit int) ([]byte, string, bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--binary", "--no-color", "--no-ext-diff", base, tree)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", false, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, "", false, err
+	}
+	h := sha256.New()
+	var buf bytes.Buffer
+	truncated := false
+	chunk := make([]byte, 32<<10)
+	for {
+		n, rerr := stdout.Read(chunk)
+		if n > 0 {
+			h.Write(chunk[:n])
+			if !truncated {
+				room := limit - buf.Len()
+				if n <= room {
+					buf.Write(chunk[:n])
+				} else {
+					if room > 0 {
+						buf.Write(chunk[:room])
+					}
+					truncated = true
+				}
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, "", false, rerr
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return nil, "", false, err
+		}
+		return nil, "", false, fmt.Errorf("git diff: %s", msg)
+	}
+	sum := ""
+	if buf.Len() > 0 || truncated {
+		sum = hex.EncodeToString(h.Sum(nil))
+	}
+	return buf.Bytes(), sum, truncated, nil
+}
+
+// snapshotBase is the commit HEAD forked from. The branch's recorded gh-merge-base
+// comes first, so a stacked branch is measured against its parent; the default
+// branch is the fallback when that is missing or no longer exists.
+func snapshotBase(ctx context.Context, dir, branch string) (string, error) {
+	var refs []string
+	if branch != "" {
+		if out, err := git(ctx, dir, "config", "--get", "branch."+branch+"."+mergeBaseKey); err == nil {
+			if ref := strings.TrimSpace(out); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	if _, ref, err := defaultBase(ctx, dir); err == nil {
+		refs = append(refs, ref)
+	}
+	for _, ref := range refs {
+		if out, err := git(ctx, dir, "merge-base", "HEAD", ref); err == nil {
+			return strings.TrimSpace(out), nil
+		}
+	}
+	// A repository whose default is neither main nor master (trunk, develop) has
+	// no base to measure against. HEAD is one: the snapshot then holds the work
+	// not yet committed, and the stage still completes.
+	out, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// parseNumstat reads `git diff --numstat -z`: each record is "added\tremoved\tpath"
+// and NUL-terminated, so a path with odd characters comes through as written.
+func parseNumstat(out string) []FileStat {
+	var files []FileStat
+	for _, rec := range strings.Split(out, "\x00") {
+		fields := strings.SplitN(rec, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		added, _ := strconv.Atoi(fields[0]) // "-" for binary files
+		removed, _ := strconv.Atoi(fields[1])
+		files = append(files, FileStat{Path: fields[2], Added: added, Removed: removed})
+	}
+	return files
 }
 
 // mergeBaseKey is the per-branch git config gh reads as a pull request's base.
@@ -516,12 +751,13 @@ func pathExists(p string) bool {
 const slugMax = 40
 
 // slug turns a thread's title or first prompt into a branch-safe fragment. A
-// cut at slugMax keeps only whole words, so the name never ends mid-word.
+// cut at slugMax keeps only whole words, so the name never ends mid-word. The
+// app's own name is left out: a branch says what the work is, not what made it.
 func slug(text string) string {
 	var b strings.Builder
 	dash := true
 	truncated := false
-	for _, r := range strings.ToLower(text) {
+	for _, r := range strings.ReplaceAll(strings.ToLower(text), "agenttunnel", "") {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			dash = false

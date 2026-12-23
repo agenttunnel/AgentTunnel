@@ -47,3 +47,38 @@ func TestStoreRoleOverride(t *testing.T) {
 		t.Fatalf("role override = %+v ok=%v", cfg, ok)
 	}
 }
+
+func TestAutopilotRuntimeIsLocalDockerOrPodman(t *testing.T) {
+	s := New("")
+	cfg := s.Autopilot()
+	if cfg.Runtime != contracts.AutopilotRuntimeLocal {
+		t.Fatalf("default runtime %q, want local", cfg.Runtime)
+	}
+	if cfg.ServeModel != contracts.DefaultAutopilotServeModel {
+		t.Fatalf("default serve model %q, want %q", cfg.ServeModel, contracts.DefaultAutopilotServeModel)
+	}
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimeDocker})
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimeDocker {
+		t.Fatalf("runtime %q, want docker", got)
+	}
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, Runtime: contracts.AutopilotRuntimePodman})
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimePodman {
+		t.Fatalf("runtime %q, want podman", got)
+	}
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, Runtime: "nerdctl"})
+	if got := s.Autopilot().Runtime; got != contracts.AutopilotRuntimeLocal {
+		t.Fatalf("unknown runtime kept as %q, want local", got)
+	}
+}
+
+func TestAutopilotServeModelPicksDecisionModel(t *testing.T) {
+	s := New("")
+	s.SetAutopilot(contracts.AutopilotConfig{Serve: true, ServeModel: "LiquidAI/d1-omni-600M-GGUF:Q8_0"})
+	cfg := s.Autopilot()
+	if cfg.ServeModel != "LiquidAI/d1-omni-600M-GGUF:Q8_0" {
+		t.Fatalf("serve model %q", cfg.ServeModel)
+	}
+	if cfg.DecisionModel != "LiquidAI/d1-omni-600M" {
+		t.Fatalf("decision model %q, want the preset's model name", cfg.DecisionModel)
+	}
+}

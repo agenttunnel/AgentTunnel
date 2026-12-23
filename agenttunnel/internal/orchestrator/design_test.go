@@ -165,3 +165,24 @@ func TestDesignerRunsUnderTheGitGuard(t *testing.T) {
 		}
 	}
 }
+
+// The designer writes a full design document, not a bare diagram set: the
+// prompt must keep asking for the sections a reader needs to judge it, and for
+// the web research that grounds the choice against existing solutions.
+func TestDesignPromptAsksForAFullDesignDocument(t *testing.T) {
+	prompt := buildDesignPrompt(designInput{Request: "add a cache"})
+	for _, want := range []string{
+		"complete design document",
+		"Search the web for existing solutions",
+		"**Existing solutions**",
+		"**Alternatives considered**",
+		"**Trade-offs and risks**",
+		"**Evidence**",
+		"Name each design pattern",
+		"diagrams support the text and never replace it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("design prompt is missing %q", want)
+		}
+	}
+}

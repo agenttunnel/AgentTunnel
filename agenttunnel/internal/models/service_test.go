@@ -2,6 +2,8 @@ package models
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -93,6 +95,42 @@ func TestServicePreservesProviderPrefixedSlugs(t *testing.T) {
 	list := svc.Refresh(context.Background(), contracts.HarnessOpenCode)
 	if !has(list, "opencode-go/deepseek-v4-flash") {
 		t.Fatalf("expected a prefixed slug in %v", list)
+	}
+}
+
+// A harness with no listing command (claude, codex) gets its list from the
+// catalog, after discovery and custom models. A harness with discovery
+// (opencode) gets nothing from the catalog, so its picker stays exactly
+// what its CLI reported.
+func TestServiceCatalogFillsHarnessesWithoutDiscovery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{
+		  "anthropic": {"models": {"claude-sonnet-5": {"id": "claude-sonnet-5", "cost": {"input": 2, "output": 10}}}},
+		  "openai": {"models": {"gpt-5.6-sol": {"id": "gpt-5.6-sol", "cost": {"input": 2, "output": 10}}}}
+		}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	catalog := providers.NewModelCatalogProviderForTest(srv.URL)
+	svc := NewService(providers.NewRegistry(), settings.New("")).WithCatalog(catalog)
+	ctx := context.Background()
+
+	svc.Add(contracts.HarnessCodex, "my-custom-model")
+	codex := svc.Refresh(ctx, contracts.HarnessCodex)
+	if !has(codex, "openai/gpt-5.6-sol") || !has(codex, "my-custom-model") {
+		t.Fatalf("codex list = %v, want the catalog slug after custom models", codex)
+	}
+	if len(codex) != 2 || codex[0] != "my-custom-model" {
+		t.Fatalf("codex list order = %v, want custom first, catalog second", codex)
+	}
+
+	claude := svc.Refresh(ctx, contracts.HarnessClaude)
+	if !has(claude, "anthropic/claude-sonnet-5") {
+		t.Fatalf("claude list = %v, want the anthropic catalog slug", claude)
+	}
+
+	if got := svc.Refresh(ctx, contracts.HarnessOpenCode); len(got) != 0 {
+		t.Fatalf("opencode list = %v, want empty: discovery owns it", got)
 	}
 }
 

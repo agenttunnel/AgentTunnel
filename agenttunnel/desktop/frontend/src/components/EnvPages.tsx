@@ -66,6 +66,18 @@ export const ENV_PAGES: { page: HomePage; label: string; title: string; icon: Re
     ),
   },
   {
+    page: "clusters",
+    label: "Clusters",
+    title: "Kubernetes clusters via Teleport, with AI threads to investigate them",
+    icon: (
+      <>
+        <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z" />
+        <path d="M12 12 4 7.5M12 12l8-4.5M12 12v9" />
+        <circle cx="12" cy="12" r="1.2" />
+      </>
+    ),
+  },
+  {
     page: "pulls",
     label: "Pull requests",
     title: "Every project's pull and merge requests",

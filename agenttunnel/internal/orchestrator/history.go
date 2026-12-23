@@ -59,8 +59,12 @@ func conversation(messages []domain.Message) []domain.Message {
 
 // soloSession is the session a solo turn continues: the agent's own while it
 // holds everything said so far on this harness, else the thread written out as
-// a new one.
+// a new one. A turn Autopilot compacted gets neither — nil means the
+// conversation enters the turn as prompt text, within the digest's budget.
 func (r *Runner) soloSession(ctx context.Context, state *domain.ThreadState, agent contracts.AgentID, rt contracts.LeadRuntime, current string) *contracts.AgentSession {
+	if r.compacted(state.ID) {
+		return nil
+	}
 	prior := conversation(priorMessages(state, current))
 	if len(prior) == 0 {
 		return nil
@@ -72,20 +76,38 @@ func (r *Runner) soloSession(ctx context.Context, state *domain.ThreadState, age
 }
 
 // seedLeadSession gives a lead that moved to another harness or model the
-// thread's turns as a session of its own, which its pass then resumes.
+// thread's turns as a session of its own, which its pass then resumes. A turn
+// Autopilot compacted seeds nothing: the lead reads the digest instead.
 func (r *Runner) seedLeadSession(ctx context.Context, state *domain.ThreadState, agent contracts.AgentID, harness contracts.Harness, model, current string) {
+	if r.compacted(state.ID) {
+		return
+	}
 	if own := r.priorSession(ctx, state.ID, agent); own != nil && own.Harness == harness && own.Model == model {
 		return
 	}
-	if s := r.convertSession(ctx, state, harness, model, priorMessages(state, current)); s != nil {
+	prior := conversation(priorMessages(state, current))
+	if s := r.convertSession(ctx, state, harness, model, prior); s != nil {
+		s.Covers = leadCovers + prior[len(prior)-1].ID
 		r.observeSession(ctx, state.ID, agent, *s)
 	}
 }
 
+// leadCovers marks, in a session's Covers, one a team lead ran. It was told it
+// leads a team, so a solo turn does not continue it.
+const leadCovers = "lead:"
+
+// leadHoldsHistory reports whether the session a lead would resume already
+// holds the conversation in prior, its own or one a solo turn left.
+func leadHoldsHistory(a contracts.Agent, prior []domain.Message) bool {
+	prior = conversation(prior)
+	return len(prior) > 0 && a.HarnessSession != "" && strings.TrimPrefix(a.SessionCovers, leadCovers) == prior[len(prior)-1].ID
+}
+
 // coverSession records that the agent's session holds the thread up to its last
-// message, so the next turn can resume it. A message from anyone else during
-// the turn never reached the session, which is then left to be rewritten.
-func (r *Runner) coverSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID) {
+// message, so the next turn can resume it. author is the name the agent's own
+// messages carry. A message from anyone else during the turn never reached the
+// session, which is then left to be rewritten.
+func (r *Runner) coverSession(ctx context.Context, threadID contracts.ThreadID, agent contracts.AgentID, author string) {
 	ctx = context.WithoutCancel(ctx)
 	state, err := r.engine.State(ctx, threadID)
 	if err != nil {
@@ -97,11 +119,14 @@ func (r *Runner) coverSession(ctx context.Context, threadID contracts.ThreadID, 
 		return
 	}
 	for _, m := range messages {
-		if m.Turn == state.Turn && agentAuthor(m.Author) && m.Author != soloName && m.Author != string(state.ControlledBy) {
+		if m.Turn == state.Turn && agentAuthor(m.Author) && m.Author != author && m.Author != string(state.ControlledBy) {
 			return
 		}
 	}
 	own.Covers = messages[len(messages)-1].ID
+	if author != soloName {
+		own.Covers = leadCovers + own.Covers
+	}
 	r.observeSession(ctx, threadID, agent, *own)
 }
 

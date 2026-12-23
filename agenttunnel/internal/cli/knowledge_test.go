@@ -187,6 +187,56 @@ func TestTUIDeliverables(t *testing.T) {
 	run.term.waitNextDraw(t, containsLine("notes.md"))
 }
 
+// o opens the thread that wrote a deliverable, from its list row and from
+// the reader, and the hints say so.
+func TestTUIDeliverableOpensItsThread(t *testing.T) {
+	view, ok := tuiViewByID(tuiViewDeliverables)
+	if !ok {
+		t.Fatal("the deliverables view is not registered")
+	}
+	tuiTestRegistry(t, view)
+	hinted := false
+	for _, h := range view.Hints {
+		hinted = hinted || (h.key == "o" && h.label == "open thread")
+	}
+	if !hinted {
+		t.Fatalf("the hints do not name o: %+v", view.Hints)
+	}
+	m := tuiViewModel()
+	c := &tuiFakeCaller{replies: map[string]string{
+		"deliverable.list": mustJSONString(t, map[string]any{"deliverables": deliverablesScript()}),
+		"markdown.read":    mustJSONString(t, map[string]any{"path": "report.md", "text": "# Report"}),
+	}}
+	m.view = tuiViewDeliverables
+	view.Load(context.Background(), c, m)
+	tuiDrainJobs(t, m, c)
+	st := tuiDeliverablesOf(m)
+
+	// On a heading, o does nothing.
+	st.key(m, tuiKey{Kind: keyRune, Rune: 'o'})
+	if m.openID != "" {
+		t.Fatalf("o on a heading opened %q", m.openID)
+	}
+	// On the report row, o opens its thread.
+	st.key(m, tuiKey{Kind: keyRune, Rune: 'j'})
+	st.key(m, tuiKey{Kind: keyRune, Rune: 'o'})
+	if m.openID != "th_111111111" {
+		t.Fatalf("o on a row opened %q, want th_111111111", m.openID)
+	}
+	m.openID = ""
+
+	// In the reader, o opens the document's thread.
+	st.key(m, tuiKey{Kind: keyEnter})
+	tuiDrainJobs(t, m, c)
+	if st.reading != "report.md" {
+		t.Fatalf("reading = %q, want report.md", st.reading)
+	}
+	st.key(m, tuiKey{Kind: keyRune, Rune: 'o'})
+	if m.openID != "th_111111111" {
+		t.Fatalf("o in the reader opened %q, want th_111111111", m.openID)
+	}
+}
+
 // n starts a notes thread: the title is prompted, the minutes typed in
 // $EDITOR, and the thread it opens lands on screen.
 func TestTUINotes(t *testing.T) {

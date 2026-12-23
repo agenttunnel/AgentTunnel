@@ -76,6 +76,8 @@ func TestPromptSplitLeadDynamicFollowsStatic(t *testing.T) {
 
 // The subagent's static half is byte-identical across tasks, notebooks, steers
 // and teammate messages; the task, request and volatile context follow it.
+// The mid-run inbox read is not in the static half: it ships only in the
+// babysitter appendices, so ordinary mailbox agents keep the smaller prompt.
 func TestPromptSplitSubagentStaticIsStableAcrossRuns(t *testing.T) {
 	role := contracts.Role{SystemPrompt: "subagent role"}
 	first := SplitSubagentPrompt(role, "TASK-ONE", "REQUEST-ONE", "INHERITED-ONE", "NOTEBOOK-ONE", "REVIEW-ONE", true,
@@ -84,6 +86,9 @@ func TestPromptSplitSubagentStaticIsStableAcrossRuns(t *testing.T) {
 		[]contracts.MailboxPosted{{From: "b", Body: "TEAMMATE-TWO"}}, nil)
 	if first.Static != later.Static {
 		t.Fatalf("subagent static halves differ:\n--- first\n%s\n--- later\n%s", first.Static, later.Static)
+	}
+	if strings.Contains(first.Static, "tool inbox") {
+		t.Fatalf("subagent static half documents the paired-only inbox read:\n%s", first.Static)
 	}
 	for _, volatile := range []string{"TASK-", "REQUEST-", "NOTEBOOK", "REVIEW", "TEAMMATE", "STEER", "INHERITED"} {
 		if strings.Contains(first.Static, volatile) {
@@ -102,6 +107,51 @@ func TestPromptSplitSubagentStaticIsStableAcrossRuns(t *testing.T) {
 		"## User request",
 		"REQUEST-ONE",
 	})
+}
+
+// The babysitter paragraph in the lead's static half does not depend on
+// the thread's peer mailbox: toggling the mailbox adds the message tool's
+// own block but leaves the babysitter text byte-identical, and what is
+// conditional about the mailbox lives in the dynamic half.
+func TestPromptSplitLeadStaticStableAcrossPeerMailbox(t *testing.T) {
+	withMailbox := fullLeadPrompt("NOTEBOOK-ONE", "ROSTER-ONE", 0, nil, "")
+	withMailbox.BabysitterRoleUsable = true
+	withoutMailbox := withMailbox
+	withoutMailbox.PeerMailbox = false
+
+	first := SplitOrchestratorPrompt(withMailbox)
+	later := SplitOrchestratorPrompt(withoutMailbox)
+	babysitterText := func(static string) string {
+		at := strings.Index(static, "Babysitter mode pairs")
+		if at < 0 {
+			return ""
+		}
+		return static[at:]
+	}
+	if babysitterText(first.Static) == "" {
+		t.Fatalf("static half lacks the babysitter paragraph:\n%s", first.Static)
+	}
+	if babysitterText(first.Static) != babysitterText(later.Static) {
+		t.Fatalf("babysitter paragraph differs across the mailbox toggle:\n--- on\n%s\n--- off\n%s", babysitterText(first.Static), babysitterText(later.Static))
+	}
+	if !strings.Contains(first.Dynamic, "Peer messaging is on for this thread") {
+		t.Fatalf("dynamic half lacks the mailbox sentence:\n%s", first.Dynamic)
+	}
+	if strings.Contains(later.Dynamic, "Peer messaging is on for this thread") {
+		t.Fatalf("dynamic half carries the mailbox sentence with the mailbox off:\n%s", later.Dynamic)
+	}
+}
+
+// With the babysitter role disabled, the lead's static half offers no
+// babysitter paragraph at all.
+func TestPromptSplitLeadOmitsBabysitterWhenRoleDisabled(t *testing.T) {
+	disabled := SplitOrchestratorPrompt(fullLeadPrompt("NOTEBOOK-ONE", "ROSTER-ONE", 0, nil, ""))
+	if strings.Contains(disabled.Static, "Babysitter mode pairs") {
+		t.Fatalf("static half offers a disabled babysitter role:\n%s", disabled.Static)
+	}
+	if strings.Contains(disabled.Dynamic, "babysitter pairs talk") {
+		t.Fatalf("dynamic half mentions babysitter pairs with the role disabled:\n%s", disabled.Dynamic)
+	}
 }
 
 // The joined builders are the split halves concatenated, so existing callers

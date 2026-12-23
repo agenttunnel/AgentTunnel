@@ -54,20 +54,28 @@ func safeName(name string) string {
 // lead's dispatch or spawn becomes a task, and a subagent's proposal pends
 // until the lead decides it.
 //
-// `minted` lists dispatches already built for this pass (protocol dispatches;
-// tasks carried in from the pre-pass drain) that join the returned set and act
-// as resolution candidates a peer message can name; `claimed` adds further
-// names the surrounding batch has already taken. Wave bookkeeping — status,
-// results, dependency resolution — is name-keyed, so names stay unique across
-// the whole pass batch.
+// `minted` lists dispatches already built for this pass (protocol dispatches)
+// that join the returned set and act as resolution candidates a peer message
+// can name; `claimed` adds further names the surrounding batch has already
+// taken. Wave bookkeeping — status, results, dependency resolution — is
+// name-keyed, so names stay unique across the whole pass batch.
 func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadID, orchID contracts.AgentID, minted []contracts.DispatchTask, claimed map[string]bool) []contracts.DispatchTask {
 	tasks := append([]contracts.DispatchTask(nil), minted...)
 	names := map[string]bool{}
 	for name := range claimed {
 		names[name] = true
 	}
+	// Agent ids of babysitter dispatches whose pairing resolves after the loop,
+	// once every batch name is final: the protocol dispatches minted above plus
+	// every dispatch this drain adds. Validation is keyed by id rather than
+	// slice position, so a task appended later in the drain cannot shift which
+	// task is checked.
+	var babysitters []contracts.AgentID
 	for _, t := range minted {
 		names[t.Name] = true
+		if t.Role == contracts.RoleBabysitter {
+			babysitters = append(babysitters, t.AgentID)
+		}
 	}
 	used := o.threadNameSet(ctx, threadID)
 	taken := func(name string) bool { return used[name] || names[name] }
@@ -85,6 +93,15 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 		owner := orchID
 		if isLeadID(call.AgentID) {
 			owner = call.AgentID
+		}
+		// A babysitter dispatch's pairing is resolved only once the whole
+		// drain has minted its names, so it is validated and canonicalized
+		// after the loop (resolveBabysitPairings); until then the task
+		// carries the ref as dispatched.
+		deferBabysit := func(task contracts.DispatchTask) {
+			if task.Role == contracts.RoleBabysitter {
+				babysitters = append(babysitters, task.AgentID)
+			}
 		}
 		// An empty agent id arrives from printed lines only after the lead's
 		// id was stamped on, and from curls outside an agent session, which
@@ -153,6 +170,7 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 				}
 				if task, ok := o.dispatchTask(owner, call, taken, func(n string) bool { return names[n] }); ok {
 					names[task.Name] = true
+					deferBabysit(task)
 					tasks = append(tasks, task)
 				}
 				continue
@@ -183,6 +201,16 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 				tasks = append(tasks, task)
 			}
 
+		case toolbox.KindInbox:
+			// A printed inbox line cannot read mid-run: only the executed
+			// tool answers at once, and a printed line is never executed.
+			// Say so in the caller's log, like the message and revive
+			// refusals, or the agent waits forever for an answer it
+			// believes it already read.
+			line := "tool inbox refused: printed 'tool inbox' lines are ignored; run \"$AT_TOOL\" tool inbox from your shell — a printed line cannot read mid-run"
+			_ = o.runner.logs.Append(threadID, contracts.LogEntry{AgentID: call.AgentID, Kind: contracts.LogError, Text: line, At: o.runner.clock()})
+			o.runner.publishOutput(threadID, call.AgentID, contracts.LogError, line)
+
 		case KindThreadRelaunch:
 			// A refused relaunch reaches the caller as tool error text, like a
 			// rejected peer message: the turn survives, the model learns why.
@@ -203,7 +231,100 @@ func (o *Orchestrator) toolTasks(ctx context.Context, threadID contracts.ThreadI
 			o.runner.publishOutput(threadID, call.AgentID, kind, label)
 		}
 	}
+	tasks = o.resolveBabysitPairings(ctx, threadID, orchID, tasks, babysitters)
 	return tasks
+}
+
+// resolveBabysitPairings canonicalizes each babysitter dispatch in the batch
+// to the final roster name of its paired executor and drops the ones that
+// cannot pair. The batch is the protocol dispatches minted for this pass plus
+// every task the drain built; a ref resolves against it by name or agent id
+// first, then against the thread roster, so a babysitter may watch an executor
+// dispatched in an earlier pass. The canonical name is what DispatchTask.Babysit
+// records, and the name every downstream consumer (projector, prompt pairing)
+// resolves against. A babysitter with an empty ref, or one whose ref names
+// nobody, is refused in the lead's log and mints no task: it must not run
+// silently unpaired, and must not enable the mailbox on its behalf. Executor
+// tasks are unaffected either way.
+//
+// Protocol dispatches are seeded by agent id like every dispatch the drain
+// builds, so a protocol babysitter gets the same validation; nothing assumes
+// its minted name makes it a no-op. Tasks carried in from the pre-pass drain
+// are not re-resolved here — the drain that minted them already did.
+func (o *Orchestrator) resolveBabysitPairings(ctx context.Context, threadID contracts.ThreadID, orchID contracts.AgentID, tasks []contracts.DispatchTask, babysitters []contracts.AgentID) []contracts.DispatchTask {
+	if len(babysitters) == 0 {
+		return tasks
+	}
+	byName := make(map[string]int, len(tasks))
+	byID := make(map[contracts.AgentID]int, len(tasks))
+	for i, t := range tasks {
+		byName[t.Name] = i
+		byID[t.AgentID] = i
+	}
+	st, _ := o.runner.engine.State(ctx, threadID)
+	refuse := map[int]bool{}
+	// claimed records the canonical ref each accepted babysitter pairs with:
+	// one executor, one babysitter. A second claim on the same executor is
+	// refused visibly rather than silently colliding on the prompt roster.
+	claimed := map[string]bool{}
+	for _, id := range babysitters {
+		idx, ok := byID[id]
+		if !ok {
+			continue
+		}
+		t := tasks[idx]
+		ref := strings.TrimSpace(t.Babysit)
+		if ref == "" {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: role \"babysitter\" (%s) needs --babysit <executor-name>: a babysitter without a pair watches nothing", t.Name))
+			refuse[idx] = true
+			continue
+		}
+		canonical := ""
+		if j, ok := byName[ref]; ok && j != idx {
+			canonical = tasks[j].Name
+		} else if j, ok := byID[contracts.AgentID(ref)]; ok && j != idx {
+			canonical = tasks[j].Name
+		} else if st != nil {
+			if a, ok := st.Agents[contracts.AgentID(ref)]; ok && a.ID != t.AgentID {
+				canonical = a.Name
+				if canonical == "" {
+					canonical = string(a.ID)
+				}
+			} else {
+				for _, sid := range st.AgentOrder {
+					if sid == t.AgentID {
+						continue
+					}
+					if a, ok := st.Agents[sid]; ok && a.Name != "" && a.Name == ref {
+						canonical = a.Name
+						break
+					}
+				}
+			}
+		}
+		if canonical == "" {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s pairs with %q, but no agent with that name or id is in this batch or on this thread; name the executor first (dispatch it with --name)", t.Name, ref))
+			refuse[idx] = true
+			continue
+		}
+		tasks[idx].Babysit = canonical
+		if claimed[canonical] {
+			o.refuseDispatch(threadID, orchID, fmt.Sprintf("dispatch refused: babysitter %s also pairs with %s, which already has a babysitter; one executor, one babysitter", t.Name, canonical))
+			refuse[idx] = true
+			continue
+		}
+		claimed[canonical] = true
+	}
+	if len(refuse) == 0 {
+		return tasks
+	}
+	kept := tasks[:0]
+	for i, t := range tasks {
+		if !refuse[i] {
+			kept = append(kept, t)
+		}
+	}
+	return kept
 }
 
 // refuseDispatch tells the lead, in its own log, why a dispatch did not run, so
@@ -217,7 +338,9 @@ func (o *Orchestrator) refuseDispatch(threadID contracts.ThreadID, agentID contr
 // empty ones. An unnamed dispatch gets a docker-style name that `taken` reports
 // as unused; a named one keeps the lead's name, which dependencies refer to. A
 // name the batch already holds gets a numeric suffix: wave bookkeeping is
-// keyed by name, so two tasks under one name would read as one.
+// keyed by name, so two tasks under one name would read as one. Babysit is
+// carried verbatim here: its ref is canonicalized to the final executor name
+// by resolveBabysitPairings once the whole drain has minted its names.
 func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Call, taken, inBatch func(string) bool) (contracts.DispatchTask, bool) {
 	if strings.TrimSpace(call.Task) == "" {
 		return contracts.DispatchTask{}, false
@@ -251,6 +374,7 @@ func (o *Orchestrator) dispatchTask(parentID contracts.AgentID, call toolbox.Cal
 		Model:         call.Model,
 		Pipeline:      contracts.PipelineID(call.Lane),
 		DependsOn:     call.DependsOn,
+		Babysit:       call.Babysit,
 	}
 	return task, true
 }
@@ -284,6 +408,9 @@ func (o *Orchestrator) recordSpawnRequest(threadID contracts.ThreadID, call tool
 		return
 	case role == contracts.RoleWildcard:
 		refuse("only the team lead may define wildcard agents")
+		return
+	case role == contracts.RoleBabysitter:
+		refuse("only the team lead may dispatch a babysitter: pairing is lead-dispatch only")
 		return
 	}
 	if _, known := o.runner.roles.Get(role); !known {
@@ -371,15 +498,17 @@ func (o *Orchestrator) decideSpawnRequest(threadID contracts.ThreadID, call tool
 	})
 }
 
-// toolCallKey identifies a call for deduplication within one pass. Agent id is
-// intentionally excluded: a printed echo and the real call may carry different
-// attribution but represent the same work. The target thread counts, so two
+// toolCallKey identifies a call for deduplication within one pass. The caller
+// counts, so two agents issuing the same command in one pass are never each
+// other's echo — an echo and the real call from the same harness session
+// carry the same caller. Babysit counts, so two dispatches that differ only
+// in their pairing are distinct work. The target thread counts, so two
 // relaunches of different threads with the same prompt are not each other's
 // echo.
 func toolCallKey(call toolbox.Call) string {
 	return strings.Join([]string{
-		string(call.Kind), call.Name, call.Task, call.Brief, call.Text, call.Harness,
-		call.Model, call.Lane, call.To, call.Thread, strings.Join(call.DependsOn, ","),
+		string(call.Kind), string(call.AgentID), call.Name, call.Task, call.Brief, call.Text, call.Harness,
+		call.Model, call.Lane, call.To, call.Thread, call.Babysit, strings.Join(call.DependsOn, ","),
 	}, "\x00")
 }
 
@@ -447,6 +576,9 @@ func (o *Orchestrator) drainPeerMessages(state *domain.ThreadState, lead contrac
 	return b.String()
 }
 
+// leadAuthor is the author of a team's report in the transcript.
+const leadAuthor = "orchestrator"
+
 // turn is one user turn as its lead team sees it.
 type turn struct {
 	threadID contracts.ThreadID
@@ -461,6 +593,9 @@ type turn struct {
 	// final marks the closing round: leads read the finished work and report,
 	// and nothing they print is dispatched.
 	final bool
+	// projectArtifacts is the project-artifacts section of the thread's first
+	// prompt; empty on later turns or when the project has none.
+	projectArtifacts string
 	// failed names the tasks the previous round's wave left failed, so the
 	// leads retry or route around them instead of reporting them.
 	failed []string
@@ -478,6 +613,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// An auto context-manager run started by this turn must finish before the
 	// turn reports done, so none of its events land after the turn.
 	defer o.runner.curator.wait(threadID)
+	turnStart := time.Now()
 
 	role, ok := o.runner.roles.Get(contracts.RoleOrchestrator)
 	if !ok {
@@ -490,18 +626,26 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// Autopilot, when on, picks this turn's flow and model by setting the
 	// thread's runtimes, so the turn shapes below need not know about it.
-	o.runner.routeTurn(ctx, threadID, userMessage)
-	defer o.runner.forgetMoves(threadID)
-	if err := ctx.Err(); err != nil {
+	// A saved workflow it hands the request to runs on its own threads.
+	handedOff := o.runner.routeTurn(ctx, threadID, userMessage, len(images) > 0)
+	defer o.runner.forgetTurn(threadID)
+	if err := ctx.Err(); err != nil || handedOff {
 		return err
 	}
 	if state, err = o.runner.engine.State(ctx, threadID); err != nil {
 		return err
 	}
 
+	// Autopilot also decides, before the turn runs, whether it resumes the
+	// session holding the whole conversation or runs from the digest instead.
+	o.runner.compactTurn(ctx, threadID, state, userMessage)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// A design thread draws a design and changes nothing; see runDesignTurn.
 	if state.Designing() {
-		return o.runDesignTurn(ctx, threadID, userMessage, images, *state.DesignRuntime)
+		return o.runDesignTurn(ctx, threadID, userMessage, images, *state.DesignRuntime, state.DesignerCount())
 	}
 
 	// A plan thread drafts a plan and changes nothing; see runPlanTurn.
@@ -520,7 +664,8 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// Every turn then reviews the title, waiting for that naming first.
 	retitle := o.startTitle(threadID, state.Title, userMessage)
 
-	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{}}
+	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{},
+		projectArtifacts: o.runner.projectArtifactsContext(state)}
 	seed := make([]contracts.DispatchTask, 0, len(t.leads))
 	for i := range t.leads {
 		t.leads[i] = leadAgentID(i)
@@ -535,30 +680,11 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			Harness: harness,
 		})
 	}
-	if err := o.runner.Dispatch(ctx, threadID, seed); err != nil {
+	if err := o.seedAnchors(ctx, threadID, seed); err != nil {
 		return err
 	}
-	for _, id := range t.leads {
-		o.runner.setStatus(ctx, threadID, id, contracts.AgentRunning, "")
-	}
-
-	// Whatever goes wrong mid-turn — failure, engine errors, or a stop landing
-	// between passes — every lead owes the thread a terminal status.
-	// setStatus detaches from the turn context so a cancelled turn can still
-	// record it.
-	defer func() {
-		if err == nil {
-			return
-		}
-		finishCtx := context.WithoutCancel(ctx)
-		for _, id := range t.leads {
-			if ctx.Err() != nil {
-				o.runner.setStatus(finishCtx, threadID, id, contracts.AgentCancelled, "turn stopped")
-			} else {
-				o.runner.setStatus(finishCtx, threadID, id, contracts.AgentFailed, err.Error())
-			}
-		}
-	}()
+	// Whatever goes wrong mid-turn, every lead owes the thread a terminal status.
+	defer func() { o.failAnchors(ctx, threadID, err, t.leads...) }()
 
 	// Pending spawn requests never outlive their turn, whatever the exit path.
 	defer o.runner.spawns.clear(threadID)
@@ -568,6 +694,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	// Subagents judge their slice against this turn's request, not whatever
 	// message the user sent last.
 	o.runner.setTurnRequest(threadID, userMessage)
+	o.runner.addTurnImages(threadID, images)
 	defer o.runner.clearTurnRequest(threadID)
 
 	// Each lead keeps the last non-empty thing it said, so a later quiet pass
@@ -589,41 +716,12 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 			recovered = true
 		}
 		// Steering is drained once per round so every lead weighs it, not just
-		// the first one to speak. Draining is the moment the pass takes it:
-		// record that in the transcript so the client can retire its pending
-		// style. Images steering carries join the turn's on the pass that
-		// weighs them.
-		entries := o.runner.DrainSteering(threadID)
-		steering := make([]string, len(entries))
-		consumed := make([]string, 0, len(entries))
-		var steerImages []providers.ImageInput
-		for i, entry := range entries {
-			steering[i] = entry.Text
-			steerImages = append(steerImages, entry.Images...)
-			if entry.MessageID != "" {
-				consumed = append(consumed, entry.MessageID)
-			}
+		// the first one to speak.
+		steering, steerImages, err := o.drainSteering(ctx, threadID)
+		if err != nil {
+			return err
 		}
-		if len(steering) > 0 {
-			if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-				ID:       o.runner.nextID(),
-				Type:     contracts.CmdSteeringInjected,
-				ThreadID: threadID,
-				Injected: &contracts.SteeringInjected{Count: len(steering)},
-			}); err != nil {
-				return err
-			}
-		}
-		if len(consumed) > 0 {
-			if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-				ID:              o.runner.nextID(),
-				Type:            contracts.CmdSteeringConsume,
-				ThreadID:        threadID,
-				SteeringConsume: &contracts.SteeringConsumed{MessageIDs: consumed},
-			}); err != nil {
-				return err
-			}
-		}
+		o.runner.addTurnImages(threadID, steerImages)
 		passes, err := o.runLeadRound(ctx, t, pass, steering, steerImages)
 		if err != nil {
 			return err
@@ -732,21 +830,16 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	if o.runner.fluidUI() && strings.TrimSpace(finalText) != "" && !hasFluidBlock(finalText) {
 		finalText = o.addFluidBlock(ctx, t, finalText)
 	}
-	if strings.TrimSpace(finalText) != "" {
-		if err := o.runner.engine.Dispatch(ctx, contracts.Command{
-			ID:       o.runner.nextID(),
-			Type:     contracts.CmdMessageAppend,
-			ThreadID: threadID,
-			Message:  &contracts.MessageSent{MessageID: o.runner.nextID(), Author: "orchestrator", Text: finalText},
-		}); err != nil {
-			return err
-		}
+	if err := o.finishTurn(ctx, threadID, leadAuthor, userMessage, finalText, turnStart); err != nil {
+		return err
+	}
+	// A council's report joins every lead's, so no one lead's session holds it.
+	if len(t.leads) == 1 {
+		o.runner.coverSession(ctx, threadID, t.leads[0], leadAuthor)
 	}
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	}
-	o.runner.fileTurnCard(ctx, threadID, userMessage, finalText)
-
 	// Every turn reviews the title from the prompt plus what the team did.
 	retitle(finalText)
 	return nil
@@ -755,9 +848,15 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 // addFluidBlock asks the first lead for the ```fluid block a report owes when
 // fluid UI is on and the report has none, and appends its reply. A failed ask
 // keeps the report and says so, rather than failing a turn whose work is done.
+// The ask runs in a session of its own; the lead's stays the one to resume.
 func (o *Orchestrator) addFluidBlock(ctx context.Context, t turn, report string) string {
 	harness, model, variant := o.runner.leadRuntime(ctx, t.threadID, 0, t.role)
 	rt := contracts.LeadRuntime{Harness: harness, Model: model, Variant: variant}
+	if state, err := o.runner.engine.State(ctx, t.threadID); err == nil {
+		if own := sessionOf(state.Agents[t.leads[0]]); own != nil {
+			defer o.runner.observeSession(context.WithoutCancel(ctx), t.threadID, t.leads[0], *own)
+		}
+	}
 	text, err := o.runner.runSession(ctx, t.threadID, t.leads[0], contracts.RoleOrchestrator, "orchestrator", rt, fluidFixPrompt(report), nil, 0, new(sessionRun))
 	if err == nil && hasFluidBlock(text) {
 		return report + "\n\n" + strings.TrimSpace(text)
@@ -969,36 +1068,51 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	harness, model, _ := o.runner.leadRuntime(ctx, t.threadID, i, t.role)
 	if i == 0 && pass == 0 {
 		o.runner.seedLeadSession(ctx, state, orchID, harness, model, t.message)
+		if state, err = o.runner.engine.State(ctx, t.threadID); err != nil {
+			return "", nil, err
+		}
 	}
-	prompt := SplitOrchestratorPrompt(OrchestratorPrompt{
-		RoleChoices:       roleChoices,
-		DisabledRoles:     disabledRoles,
-		Wildcard:          o.runner.experimentalRoles(),
-		FluidUI:           o.runner.fluidUI(),
-		Role:              t.role,
-		UserMessage:       t.message,
-		History:           renderHistory(priorMessages(state, t.message)),
-		Inherited:         inherited,
-		Shared:            o.runner.notebookFor(t.threadID).Render(),
-		Roster:            o.runner.Roster(state),
-		Final:             t.final,
-		Tasks:             renderTasks(state),
-		PendingSpawns:     pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
-		PeerMessages:      peerMessages,
-		PeerMailbox:       peerMailbox,
-		Subthreads:        subthreadsOffered(state),
-		PRBase:            stackedBase(state),
-		Projects:          o.runner.projectChoices(),
-		Team:              teamBrief(t.leads, i, peerMailbox),
-		Pass:              pass,
-		Failed:            t.failed,
-		Steering:          steering,
-		Steer:             hasSubagents(state),
-		AgentLogs:         hasSubagents(state),
-		Revive:            hasSubagents(state),
-		RuntimeChoices:    runtimeChoices,
-		DependencyThreads: o.runner.RenderDependencyThreads(ctx, state),
-	})
+	prior := priorMessages(state, t.message)
+	offerSubthreads, split := o.runner.subthreadChoice(t.threadID, state)
+	in := OrchestratorPrompt{
+		RoleChoices:          roleChoices,
+		DisabledRoles:        disabledRoles,
+		Wildcard:             o.runner.experimentalRoles(),
+		FluidUI:              o.runner.fluidUI(),
+		Role:                 t.role,
+		UserMessage:          t.message,
+		History:              renderHistory(prior),
+		Inherited:            inherited,
+		Shared:               o.runner.sharedFor(t.threadID, nil),
+		ProjectArtifacts:     t.projectArtifacts,
+		Roster:               o.runner.Roster(state),
+		Final:                t.final,
+		Tasks:                renderTasks(state),
+		PendingSpawns:        pendingForPass(t, state, o.runner.spawns.list(t.threadID)),
+		PeerMessages:         peerMessages,
+		PeerMailbox:          peerMailbox,
+		BabysitterRoleUsable: o.runner.roleUsable(contracts.RoleBabysitter),
+		Subthreads:           offerSubthreads,
+		SplitDecided:         split,
+		PRBase:               stackedBase(state),
+		Projects:             o.runner.projectChoices(),
+		Team:                 teamBrief(t.leads, i, peerMailbox),
+		Pass:                 pass,
+		Failed:               t.failed,
+		Steering:             steering,
+		Steer:                hasSubagents(state),
+		AgentLogs:            hasSubagents(state),
+		Revive:               hasSubagents(state),
+		RuntimeChoices:       runtimeChoices,
+		DependencyThreads:    o.runner.RenderDependencyThreads(ctx, state),
+	}
+	prompt := SplitOrchestratorPrompt(in)
+	// A later pass resumes the session an earlier one was given the
+	// conversation in; a first pass may resume one that already holds it.
+	if in.History != "" && (pass > 0 || leadHoldsHistory(state.Agents[orchID], prior)) {
+		in.History = ""
+		prompt.Resumed = orchestratorDynamic(in)
+	}
 
 	// The turn's attachments, plus any steering images, reach the lead every
 	// pass: each pass is a fresh one-shot process. A harness that cannot take
@@ -1006,7 +1120,7 @@ func (o *Orchestrator) runLeadPass(ctx context.Context, t turn, i, pass int, ste
 	// what to do — it may still be able to read the file.
 	images := append(append([]providers.ImageInput(nil), t.images...), steeringImages...)
 	if o.runner.registry != nil && o.runner.registry.ImageSupport(harness) != providers.ImagesSupported {
-		prompt.Dynamic += imagesNote(images)
+		prompt.add(imagesNote(images))
 	}
 
 	text, calls, err := o.runner.runOrchestratorPass(ctx, t.threadID, i, orchID, t.role, prompt, pass, images)

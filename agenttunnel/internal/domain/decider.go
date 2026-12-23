@@ -306,6 +306,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		// the workflow runner's to know, since it is the only caller.
 		return []contracts.EventPayload{contracts.WorkflowRunSet{RunID: cmd.WorkflowRun}}, nil
 
+	case contracts.CmdArtifactHeadSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.ArtifactHead == nil || strings.TrimSpace(cmd.ArtifactHead.Head) == "" {
+			return nil, fmt.Errorf("%w: artifact head is required", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.ArtifactHeadSet{Head: cmd.ArtifactHead.Head}}, nil
+
 	case contracts.CmdModelSet:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -397,6 +406,33 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 		}
 		return []contracts.EventPayload{contracts.AutoApprovedModelsSet{Models: models}}, nil
 
+	case contracts.CmdAutopilotModelsSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.AutopilotModels == nil {
+			return nil, fmt.Errorf("%w: autopilot models are required", ErrInvalidCommand)
+		}
+		// Like Settings.SetAutopilot: entries without a known harness are
+		// dropped, the rest trimmed and de-deduped. A disabled entry stays, so
+		// switching a model off keeps its note. An empty list clears the
+		// override, so the thread inherits Settings' models again.
+		var models []contracts.AutopilotModel
+		seen := make(map[string]bool)
+		for _, m := range *cmd.AutopilotModels {
+			m.Model, m.Note = strings.TrimSpace(m.Model), strings.TrimSpace(m.Note)
+			if !m.Harness.Valid() {
+				continue
+			}
+			key := string(m.Harness) + "/" + m.Model
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			models = append(models, m)
+		}
+		return []contracts.EventPayload{contracts.AutopilotModelsSet{Models: models}}, nil
+
 	case contracts.CmdPRTrack:
 		if !s.Exists {
 			return nil, ErrThreadNotFound
@@ -422,6 +458,15 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: status period must be between 0 and %d seconds", ErrInvalidCommand, contracts.MaxStatusPeriodSeconds)
 		}
 		return []contracts.EventPayload{contracts.StatusPeriodSet{PeriodSeconds: period}}, nil
+
+	case contracts.CmdAutopilotSet:
+		if !s.Exists {
+			return nil, ErrThreadNotFound
+		}
+		if cmd.Autopilot == nil {
+			return nil, fmt.Errorf("%w: autopilot value is required", ErrInvalidCommand)
+		}
+		return []contracts.EventPayload{contracts.AutopilotSet{Enabled: *cmd.Autopilot}}, nil
 
 	case contracts.CmdPeerMailboxSet:
 		if !s.Exists {
@@ -519,6 +564,9 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			return nil, fmt.Errorf("%w: design runtime is required", ErrInvalidCommand)
 		}
 		set := *cmd.DesignRuntime
+		if set.Designers < 0 || set.Designers > contracts.MaxDesigners {
+			return nil, fmt.Errorf("%w: a design thread has at most %d designers", ErrInvalidCommand, contracts.MaxDesigners)
+		}
 		events := []contracts.EventPayload{}
 		if set.Runtime.Harness != "" {
 			if !set.Runtime.Harness.Valid() {
@@ -739,6 +787,7 @@ func Decide(cmd contracts.Command, s *ThreadState) ([]contracts.EventPayload, er
 			Model:         d.Model,
 			PipelineID:    d.Pipeline,
 			DependsOn:     d.DependsOn,
+			Babysit:       d.Babysit,
 		}}, nil
 
 	case contracts.CmdAgentStatusSet:

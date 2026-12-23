@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/deps"
@@ -18,12 +19,15 @@ const tuiViewSettings = "settings"
 
 // tuiSettingsWire mirrors transport.SettingsView, the fields this view shows.
 type tuiSettingsWire struct {
-	Workdir           string        `json:"workdir"`
-	AutoMode          bool          `json:"autoMode"`
-	Roles             []tuiRoleWire `json:"roles"`
-	Lead              tuiLeadWire   `json:"lead"`
-	StaleAfterMinutes int           `json:"staleAfterMinutes"`
-	ExperimentalRoles bool          `json:"experimentalRoles"`
+	Workdir           string            `json:"workdir"`
+	AutoMode          bool              `json:"autoMode"`
+	Roles             []tuiRoleWire     `json:"roles"`
+	Lead              tuiLeadWire       `json:"lead"`
+	StaleAfterMinutes int               `json:"staleAfterMinutes"`
+	ExperimentalRoles bool              `json:"experimentalRoles"`
+	Workflows         bool              `json:"workflows"`
+	Autopilot         tuiAutopilotWire  `json:"autopilot"`
+	AutopilotServe    tuiAutopilotServe `json:"autopilotServe"`
 }
 
 // tuiRoleWire mirrors transport.RoleConfigView.
@@ -45,9 +49,41 @@ type tuiLeadWire struct {
 	Variant string `json:"variant"`
 }
 
+// tuiAutopilotWire mirrors contracts.AutopilotConfig, the fields the settings
+// view shows and patches. The daemon replaces the whole config on
+// settings.set, so every patch starts from the fetched one — which is why
+// every field must survive this round-trip, not just the ones the TUI draws.
+type tuiAutopilotWire struct {
+	Mode          string             `json:"mode"`
+	Serve         bool               `json:"serve"`
+	Runtime       string             `json:"runtime,omitempty"`
+	ServeModel    string             `json:"serveModel,omitempty"`
+	Endpoint      string             `json:"endpoint"`
+	DecisionModel string             `json:"decisionModel"`
+	Rules         string             `json:"rules"`
+	Models        []tuiAutopilotPick `json:"models"`
+}
+
+// tuiAutopilotPick mirrors contracts.AutopilotModel. Disabled keeps a model
+// in the list with its note while switched off.
+type tuiAutopilotPick struct {
+	Harness  string `json:"harness"`
+	Model    string `json:"model,omitempty"`
+	Note     string `json:"note,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
+// tuiAutopilotServe mirrors autopilot.Status, what the daemon reports about
+// the decision model it serves itself.
+type tuiAutopilotServe struct {
+	State   string `json:"state"`
+	Runtime string `json:"runtime,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 // tuiSettingItem is one selectable row: a toggle, or a harness.
 type tuiSettingItem struct {
-	kind string // auto | experimental | role | harness
+	kind string // auto | experimental | workflows | role | harness | autopilot-pick
 	id   string
 	on   bool
 }
@@ -123,18 +159,22 @@ func (st *tuiSettingsState) harnesses() []string {
 	return out
 }
 
-// items is the selectable rows in display order: the two switches, the roles,
-// then the harnesses.
+// items is the selectable rows in display order: the switches, the roles,
+// the harnesses, then Autopilot's model picks.
 func (st *tuiSettingsState) items() []tuiSettingItem {
 	items := []tuiSettingItem{
 		{kind: "auto", on: st.cfg.AutoMode},
 		{kind: "experimental", on: st.cfg.ExperimentalRoles},
+		{kind: "workflows", on: st.cfg.Workflows},
 	}
 	for _, r := range st.cfg.Roles {
 		items = append(items, tuiSettingItem{kind: "role", id: r.ID, on: r.Enabled})
 	}
 	for _, h := range st.harnesses() {
 		items = append(items, tuiSettingItem{kind: "harness", id: h, on: slices.Contains(st.harn.Enabled, h)})
+	}
+	for _, p := range st.cfg.Autopilot.Models {
+		items = append(items, tuiSettingItem{kind: "autopilot-pick", id: p.Harness, on: true})
 	}
 	return items
 }
@@ -147,6 +187,8 @@ func (it tuiSettingItem) togglePatch() map[string]any {
 		return map[string]any{"autoMode": !it.on}
 	case "experimental":
 		return map[string]any{"experimentalRoles": !it.on}
+	case "workflows":
+		return map[string]any{"workflows": !it.on}
 	case "role":
 		return map[string]any{"roleEnabled": map[string]any{"id": it.id, "enabled": !it.on}}
 	case "harness":
@@ -165,6 +207,31 @@ func (st *tuiSettingsState) toggle(it tuiSettingItem, notice string) {
 	st.run("saving", func(ctx context.Context, c cliCaller) (string, error) {
 		return notice, c.Call(ctx, "settings.set", patch, nil)
 	})
+}
+
+// setAutopilot saves the whole Autopilot config (the daemon replaces it
+// wholesale), starting from the fetched one with apply on top.
+func (st *tuiSettingsState) setAutopilot(notice string, apply func(*tuiAutopilotWire)) {
+	cfg := st.cfg.Autopilot
+	apply(&cfg)
+	if cfg.Models == nil {
+		cfg.Models = []tuiAutopilotPick{}
+	}
+	st.run("saving autopilot", func(ctx context.Context, c cliCaller) (string, error) {
+		return notice, c.Call(ctx, "settings.set", map[string]any{"autopilot": cfg}, nil)
+	})
+}
+
+// autopilotModeNext cycles off → shadow → on → off.
+func autopilotModeNext(mode string) string {
+	switch mode {
+	case "off":
+		return "shadow"
+	case "shadow":
+		return "on"
+	default:
+		return "off"
+	}
 }
 
 func (st *tuiSettingsState) selected() (tuiSettingItem, bool) {
@@ -200,6 +267,10 @@ func (st *tuiSettingsState) key(m *tuiModel, k tuiKey) bool {
 	switch {
 	case k.Kind == keyEnter || (k.Kind == keyRune && k.Rune == ' '):
 		if it, ok := st.selected(); ok {
+			if it.kind == "autopilot-pick" {
+				st.editPickNote(m)
+				break
+			}
 			notice := fmt.Sprintf("%s %s", it.kind, map[bool]string{true: "off", false: "on"}[it.on])
 			st.toggle(it, notice)
 		}
@@ -236,12 +307,101 @@ func (st *tuiSettingsState) key(m *tuiModel, k tuiKey) bool {
 			err := c.Call(ctx, "harness.update", map[string][]string{"harnesses": {}}, nil)
 			return "harness updates applied", err
 		})
+	case k.Kind == keyRune && k.Rune == 'A':
+		next := autopilotModeNext(st.cfg.Autopilot.Mode)
+		st.setAutopilot("autopilot mode "+next, func(cfg *tuiAutopilotWire) { cfg.Mode = next })
+	case k.Kind == keyRune && k.Rune == 'S':
+		serve := !st.cfg.Autopilot.Serve
+		notice := "autopilot serve off"
+		if serve {
+			notice = "autopilot serve on (downloads the model on first start)"
+		}
+		st.setAutopilot(notice, func(cfg *tuiAutopilotWire) { cfg.Serve = serve })
+	case k.Kind == keyRune && k.Rune == 'g':
+		m.openEditor("the autopilot rules (one per line)", st.cfg.Autopilot.Rules, func(m *tuiModel, saved string) {
+			st.setAutopilot("autopilot rules saved", func(cfg *tuiAutopilotWire) { cfg.Rules = saved })
+		})
+	case k.Kind == keyRune && k.Rune == '+':
+		st.addPick(m)
+	case k.Kind == keyRune && k.Rune == 'e':
+		if it, ok := st.selected(); ok && it.kind == "autopilot-pick" {
+			st.editPickNote(m)
+		}
+	case k.Kind == keyRune && k.Rune == 'x':
+		if it, ok := st.selected(); ok && it.kind == "autopilot-pick" {
+			if !st.confirm("remove-pick", "press x again to remove the "+it.id+" pick", k) {
+				break
+			}
+			idx := st.pickIndex()
+			if idx < 0 {
+				break
+			}
+			st.setAutopilot("pick removed", func(cfg *tuiAutopilotWire) {
+				cfg.Models = append(cfg.Models[:idx:idx], cfg.Models[idx+1:]...)
+			})
+		}
 	case k.Kind == keyRune && k.Rune == 'r':
 		tuiReloadJob(m, &st.tuiBase, st.fetchJob())
 	default:
 		return false
 	}
 	return true
+}
+
+// pickIndex is the index into Autopilot.Models of the pick under the cursor,
+// or -1 when the cursor is not on a pick. Items and models are built in the
+// same order, so it is the number of picks before the cursor row.
+func (st *tuiSettingsState) pickIndex() int {
+	items := st.items()
+	if st.cursor < 0 || st.cursor >= len(items) || items[st.cursor].kind != "autopilot-pick" {
+		return -1
+	}
+	n := 0
+	for i := 0; i < st.cursor; i++ {
+		if items[i].kind == "autopilot-pick" {
+			n++
+		}
+	}
+	return n
+}
+
+// editPickNote opens the note of the pick under the cursor in $EDITOR.
+func (st *tuiSettingsState) editPickNote(m *tuiModel) {
+	it, ok := st.selected()
+	if !ok || it.kind != "autopilot-pick" {
+		return
+	}
+	idx := st.pickIndex()
+	if idx < 0 || idx >= len(st.cfg.Autopilot.Models) {
+		return
+	}
+	pick := st.cfg.Autopilot.Models[idx]
+	m.openEditor("what "+pick.Harness+" "+usageDash(pick.Model)+" is good for", pick.Note, func(m *tuiModel, saved string) {
+		st.setAutopilot("autopilot pick saved", func(cfg *tuiAutopilotWire) {
+			cfg.Models[idx].Note = saved
+		})
+	})
+}
+
+// addPick prompts for a harness and a model, then appends the pick.
+func (st *tuiSettingsState) addPick(m *tuiModel) {
+	harnesses := st.harnesses()
+	if len(harnesses) == 0 {
+		st.say("no harnesses to pick from")
+		return
+	}
+	items := make([]tuiPickItem, 0, len(harnesses))
+	for _, h := range harnesses {
+		items = append(items, tuiPickItem{label: h, value: h})
+	}
+	m.openPicker("add an autopilot pick: harness", items, func(m *tuiModel, harness string) {
+		m.openPrompt("model for "+harness+" (blank for its default)", "", func(m *tuiModel, model string) {
+			model = strings.TrimSpace(model)
+			st.setAutopilot("autopilot pick added", func(cfg *tuiAutopilotWire) {
+				cfg.Models = append(cfg.Models, tuiAutopilotPick{Harness: harness, Model: model})
+			})
+		})
+	})
 }
 
 // render lays out the sections; the cursor's row is highlighted.
@@ -259,7 +419,7 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 	add(tuiKV("  stale after ", fmt.Sprintf("%d min", st.cfg.StaleAfterMinutes)))
 	blank()
 	add(tuiHeading("Modes"))
-	for range 2 {
+	for range 3 {
 		if idx == st.cursor {
 			sel = len(lines)
 		}
@@ -296,6 +456,47 @@ func (st *tuiSettingsState) render(cols, rows int) []tuiRow {
 	add(tuiHeading("Dependencies"))
 	for _, tool := range st.deps {
 		add(tuiDepRow(tool))
+	}
+	blank()
+	add(tuiHeading("Autopilot"))
+	ap := st.cfg.Autopilot
+	add(tuiKV("  mode        ", usageDash(ap.Mode)+"  (A cycles off/shadow/on)"))
+	serve := "off"
+	if ap.Serve {
+		serve = "on"
+	}
+	serveRow := tuiText("  serve       ", tuiInk{fg: tuiColDim}).
+		join(tuiText(serve, tuiInk{fg: tuiColText}), tuiText("  (S toggles)", tuiInk{fg: tuiColFaint}))
+	if ap.Serve {
+		state := usageDash(st.cfg.AutopilotServe.State)
+		serveRow = serveRow.join(tuiText("  daemon: "+state, tuiInk{fg: tuiColDim}))
+		runtime := st.cfg.AutopilotServe.Runtime
+		if runtime == "" {
+			runtime = ap.Runtime
+		}
+		if runtime != "" {
+			serveRow = serveRow.join(tuiText("  "+runtime, tuiInk{fg: tuiColDim}))
+		}
+		if st.cfg.AutopilotServe.Error != "" {
+			serveRow = serveRow.join(tuiText("  — "+st.cfg.AutopilotServe.Error, tuiInk{fg: tuiColErr}))
+		}
+	}
+	add(serveRow)
+	add(tuiKV("  server      ", usageDash(ap.Endpoint)))
+	add(tuiKV("  serve model ", usageDash(ap.ServeModel)))
+	add(tuiKV("  model       ", usageDash(ap.DecisionModel)))
+	rules := len(strings.Split(strings.TrimSpace(ap.Rules), "\n"))
+	if strings.TrimSpace(ap.Rules) == "" {
+		rules = 0
+	}
+	add(tuiKV("  rules       ", fmt.Sprintf("%d lines (g edits)", rules)))
+	add(tuiFaint("  models it may pick (+ adds, e edits the note, x removes):"))
+	for _, p := range ap.Models {
+		if idx == st.cursor {
+			sel = len(lines)
+		}
+		add(tuiAutopilotPickRow(p))
+		idx++
 	}
 	status := st.status()
 	if st.ed.on {
@@ -345,8 +546,11 @@ func tuiLeadLabel(l tuiLeadWire) string {
 
 func tuiSwitchRow(it tuiSettingItem) tuiRow {
 	label := "Auto mode"
-	if it.kind == "experimental" {
+	switch it.kind {
+	case "experimental":
 		label = "Experimental roles"
+	case "workflows":
+		label = "Workflows"
 	}
 	return tuiText("  "+label, tuiInk{fg: tuiColText}).join(tuiText("  ", tuiInk{}), settingOnOff(it.on))
 }
@@ -377,6 +581,23 @@ func (st *tuiSettingsState) harnessRow(h string, on bool) tuiRow {
 		tuiText("  "+models, tuiInk{fg: tuiColDim}), tuiText("  ", tuiInk{}), settingOnOff(on))
 }
 
+// tuiAutopilotPickRow is one model Autopilot may pick, with the user's note
+// on what it is good for, and an off marker when it is switched off.
+func tuiAutopilotPickRow(p tuiAutopilotPick) tuiRow {
+	runtime := p.Harness
+	if p.Model != "" {
+		runtime += "/" + p.Model
+	}
+	row := tuiText("    "+runtime, tuiHarnessInk(p.Harness))
+	if p.Disabled {
+		row = row.join(tuiText("  off", tuiInk{fg: tuiColFaint}))
+	}
+	if strings.TrimSpace(p.Note) != "" {
+		row = row.join(tuiText("  "+firstLine(p.Note), tuiInk{fg: tuiColFaint}))
+	}
+	return row
+}
+
 func settingOnOff(on bool) tuiRow {
 	if on {
 		return tuiText("on", tuiInk{fg: tuiColOK, bold: true})
@@ -402,7 +623,9 @@ func init() {
 		},
 		Hints: []tuiHint{
 			{"ctrl+t", "go to"}, {"enter", "toggle"}, {"m", "add model"}, {"R", "refresh models"},
-			{"u", "update harness"}, {"U", "update all"}, {"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
+			{"u", "update harness"}, {"U", "update all"}, {"A", "autopilot mode"}, {"S", "autopilot serve"},
+			{"g", "autopilot rules"}, {"+", "add pick"}, {"e", "edit pick note"}, {"x", "remove pick"},
+			{"r", "reload"}, {"←/→", "tabs"}, {"esc", "threads"},
 		},
 		Actions: []tuiAction{
 			{Title: "Settings: toggle auto mode", Run: func(m *tuiModel) {

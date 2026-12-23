@@ -124,7 +124,7 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 
 	// A short terminal pairs the rows in two columns, and as the rows run out
 	// it narrows into more — the hint's line given to a destination first,
-	// since the footer carries those keys while the box is open. Sixteen tabs
+	// since the footer carries those keys while the box is open. Eighteen tabs
 	// need three columns of six rows at 80 columns (four do not fit the width),
 	// so a 10-row terminal is the shortest that names every destination; below
 	// it the box clips, as its doc comment says.
@@ -140,12 +140,12 @@ func TestTUIChooserRendersEveryDestination(t *testing.T) {
 		}
 	}
 
-	// The hint stays while it fits — 13 rows hold two columns and the hint —
-	// and at 10 rows it is the line that goes instead of a destination: the
-	// keys it names are already in the footer under the box, which spells the
-	// same keys as "esc close".
-	if thirteen := tuiPlain(render(m, 80, 13)); !strings.Contains(thirteen, "esc closes") {
-		t.Errorf("the 80x13 chooser lost its hint:\n%s", thirteen)
+	// The hint stays while it fits — at 12 rows a three-column layout holds
+	// every destination and the hint — and at 10 rows it is the line that
+	// goes instead of a destination: the keys it names are already in the
+	// footer under the box, which spells the same keys as "esc close".
+	if twelve := tuiPlain(render(m, 80, 12)); !strings.Contains(twelve, "esc closes") {
+		t.Errorf("the 80x12 chooser lost its hint:\n%s", twelve)
 	}
 	if ten := tuiPlain(render(m, 80, 10)); strings.Contains(ten, "esc closes") {
 		t.Errorf("the 80x10 chooser kept its hint:\n%s", ten)

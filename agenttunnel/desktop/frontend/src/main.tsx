@@ -8,10 +8,12 @@ import "./styles/layout.css";
 import "./styles/review.css";
 import "./styles/pipeline.css";
 import "./styles/workflows.css";
+import "./styles/artifacts.css";
 import "./styles/overlay.css";
 import "./styles/home-art.css";
 import "./styles/island.css";
 import "./styles/pullrequests.css";
+import "./styles/clusters.css";
 import { inDesktopShell, installExternalLinks } from "./lib/rpc";
 
 installExternalLinks();

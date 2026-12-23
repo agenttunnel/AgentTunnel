@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, type KeyboardEvent } from "react";
-import { agentName, agentTree, PHASE_LABEL, type TreeAgent, type TreeRow } from "../lib/agentTree";
+import { agentByRef, agentName, agentTree, pairLabel, PHASE_LABEL, type TreeAgent, type TreeRow } from "../lib/agentTree";
 import { setAgentFocus, useFocusedAgent, useLastAction } from "../lib/agentLive";
 import type { AgentQuestion } from "../lib/questions";
 import { fmtCost, fmtTokens, totalTokens, type TokenUsage } from "../lib/usage";
@@ -9,12 +9,14 @@ import { PathText } from "./PathText";
 export type TreeAgentFull = TreeAgent & { task: string; harness: string; model: string; pipelineId?: string };
 
 /** Which detail tab an open request lands on. */
-export type DetailTab = "output" | "tasks" | "usage";
+export type DetailTab = "output" | "tasks" | "usage" | "artifacts";
 
 type RowProps = {
   row: TreeRow<TreeAgentFull>;
   name: string;
   roleName: string;
+  /** Babysitter-pair label ("watching X" / "babysat by X"); shown only when the agent has a pairing. */
+  pair?: string;
   usage?: TokenUsage;
   selected: boolean;
   /** The row the keyboard rests on (Tab lands here). */
@@ -56,6 +58,7 @@ const AgentRow = memo(function AgentRow({
   row,
   name,
   roleName,
+  pair,
   usage,
   selected,
   cursor,
@@ -96,6 +99,11 @@ const AgentRow = memo(function AgentRow({
             {a.harness}
             {a.model ? ` · ${a.model}` : ""}
           </span>
+          {pair && (
+            <span className="ag-pair" title={pair}>
+              {pair}
+            </span>
+          )}
           {usage && (
             <span className="ag-usage">
               {fmtTokens(totalTokens(usage))} tok
@@ -149,6 +157,11 @@ export function AgentTree({
   onStop: (id: string) => void;
 }) {
   const rows = useMemo(() => agentTree(agents, questions), [agents, questions]);
+  const byRef = useMemo(() => agentByRef(agents), [agents]);
+  const pairOf = useCallback(
+    (a: TreeAgentFull): string => pairLabel(a, byRef, roleNames),
+    [byRef, roleNames],
+  );
   const focused = useFocusedAgent(threadId);
   const selected = focused && rows.some((r) => r.agent.id === focused) ? focused : null;
   // Without a selection the keyboard cursor (the row Tab lands on) is the first row.
@@ -219,6 +232,7 @@ export function AgentTree({
           row={r}
           name={agentName(r.agent, roleNames)}
           roleName={roleNames[r.agent.role] || r.agent.role}
+          pair={pairOf(r.agent)}
           usage={usage?.[r.agent.id]?.usage}
           selected={r.agent.id === selected}
           cursor={r.agent.id === current}

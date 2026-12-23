@@ -15,14 +15,19 @@ export type Conn = {
   host?: string;
   /** True when the window attached to a daemon it did not start. */
   attached?: boolean;
+  /** True when that daemon is on another machine: its paths are not this one's. */
+  remote?: boolean;
   /** The shell's saved keep-running preference. */
   keepRunning?: boolean;
+  /** The shell's saved status island (notch) flag; absent or null where the
+   * platform has no island. */
+  island?: boolean | null;
 };
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 type ThreadEventHandler = (event: unknown) => void;
-type AppOpenHandler = (params: { threadId?: string; projectId?: string; general?: boolean; command?: string }) => void;
-type NotificationHandler = (notification: { method: string; params: unknown }) => void;
+export type AppOpenHandler = (params: { threadId?: string; projectId?: string; general?: boolean; command?: string }) => void;
+export type NotificationHandler = (notification: { method: string; params: unknown }) => void;
 
 /** online: the socket is open. reconnecting: it dropped and a retry is pending
  * or running. closed: close() was called; nothing reconnects. */
@@ -222,7 +227,8 @@ export class Rpc {
   }
 
   /** onReconnect fires after a dropped socket is back and its subscriptions
-   * are replayed. Frames sent while it was down are lost: resync here. */
+   * are replayed, and when a remote daemon reports dropped pushes. Frames sent
+   * in between are lost: resync here. */
   onReconnect(handler: () => void): () => void {
     this.reconnectHandlers.add(handler);
     return () => {
@@ -245,6 +251,12 @@ export class Rpc {
     }
     if (msg.method === "thread.event") {
       this.handlers.forEach((h) => h(msg.params));
+      return;
+    }
+    if (msg.method === "client.resync") {
+      // Pushes were dropped on the way from a remote daemon. The socket and its
+      // subscriptions are intact, but what is on screen must be read again.
+      this.reconnectHandlers.forEach((h) => h());
       return;
     }
     if (msg.method === "app.open") {
@@ -394,7 +406,9 @@ export async function uploadImage(
     {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
-      body: blob,
+      // Bytes, not the Blob: the desktop window's webview hands its asset
+      // handler an empty body for a Blob or File.
+      body: await blob.arrayBuffer(),
     },
   );
   if (!res.ok) throw await attachmentsError(res);
@@ -535,6 +549,20 @@ export function setKeepRunning(enabled: boolean): void {
   if (!inDesktopShell()) return;
   try {
     Events.Emit("at:keep-running", { enabled });
+  } catch {
+    /* not running under the desktop shell */
+  }
+}
+
+/**
+ * setIslandEnabled asks the desktop shell to persist whether the status island
+ * (the notch pill) is shown. The shell builds the island at launch, so the
+ * change applies on the next start. A no-op outside the shell.
+ */
+export function setIslandEnabled(enabled: boolean): void {
+  if (!inDesktopShell()) return;
+  try {
+    Events.Emit("at:island-enabled", { enabled });
   } catch {
     /* not running under the desktop shell */
   }

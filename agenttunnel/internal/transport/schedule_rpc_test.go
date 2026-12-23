@@ -191,6 +191,58 @@ func TestScheduleRPCRefusesUnknownTargetAndDependencies(t *testing.T) {
 	}
 }
 
+// TestScheduleRPCScopesDependenciesToTheThreadsProject pins the project rule:
+// a dependency in another project is refused (its results would hand work in
+// a different checkout to the thread's lead), while a same-project dependency
+// — subthreads included, and projectless beside projectless — arms as before.
+func TestScheduleRPCScopesDependenciesToTheThreadsProject(t *testing.T) {
+	eng, disp := newScheduleFixture(t)
+	ctx := context.Background()
+	for _, c := range []struct{ id, project string }{
+		{"t-alpha", "prj-one"},
+		{"t-beta", "prj-one"},
+		{"t-elsewhere", "prj-two"},
+	} {
+		if err := eng.Dispatch(ctx, contracts.Command{
+			ID: "c-" + c.id, Type: contracts.CmdThreadCreate, ThreadID: contracts.ThreadID(c.id),
+			Title: c.id, ProjectID: c.project,
+		}); err != nil {
+			t.Fatalf("create %s: %v", c.id, err)
+		}
+	}
+	if err := eng.Dispatch(ctx, contracts.Command{
+		ID: "c-sub", Type: contracts.CmdThreadCreate, ThreadID: "t-sub", Title: "sub",
+		ProjectID: "prj-one", ParentThreadID: "t-beta",
+	}); err != nil {
+		t.Fatalf("create subthread: %v", err)
+	}
+
+	// The armed thread and the fixture's projectless threads also exist, so
+	// the refusal must come from the project mismatch, not a missing thread.
+	for _, deps := range [][]string{{"t-elsewhere"}, {"t-b"}} {
+		if _, err := scheduleRPC(t, disp, "t-alpha", deps, "go"); err == nil || !strings.Contains(err.Error(), "another project") {
+			t.Fatalf("cross-project deps %v err = %v, want another project", deps, err)
+		}
+	}
+	// A project thread never waits on a projectless (General) one either.
+	if _, err := scheduleRPC(t, disp, "t-elsewhere", []string{"t-a"}, "go"); err == nil || !strings.Contains(err.Error(), "another project") {
+		t.Fatalf("project thread on projectless dep err = %v, want another project", err)
+	}
+	if st := threadState(t, disp, "t-alpha"); st.Waiting != nil {
+		t.Fatalf("refused schedule armed the thread: %+v", st.Waiting)
+	}
+
+	// Same project, subthread included, still arms: the results it compiles
+	// point at work in the thread's own checkout.
+	if _, err := scheduleRPC(t, disp, "t-alpha", []string{"t-beta", "t-sub"}, "go"); err != nil {
+		t.Fatalf("same-project schedule: %v", err)
+	}
+	// Projectless beside projectless: the fixture's threads pair.
+	if _, err := scheduleRPC(t, disp, "t-a", []string{"t-b"}, "go"); err != nil {
+		t.Fatalf("projectless schedule: %v", err)
+	}
+}
+
 func threadState(t *testing.T, disp *Dispatcher, id contracts.ThreadID) *domain.ThreadState {
 	t.Helper()
 	st, err := disp.engine.State(context.Background(), id)

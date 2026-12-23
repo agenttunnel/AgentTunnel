@@ -27,10 +27,10 @@ import (
 // workflow runner has no approval plumbing yet, so they are always on here.)
 func BuiltinDrivers() []Driver {
 	return []Driver{
-		NewGenericDriver(contracts.HarnessOpenCode, "opencode", openCodeInvocation, JSONLineTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writeOpenCodeSession),
-		NewGenericDriver(contracts.HarnessClaude, "claude", claudeInvocation, JSONLineTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writeClaudeSession),
+		NewGenericDriver(contracts.HarnessOpenCode, "opencode", openCodeInvocation, OpenCodeTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writeOpenCodeSession),
+		NewGenericDriver(contracts.HarnessClaude, "claude", claudeInvocation, ClaudeTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writeClaudeSession),
 		NewGenericDriver(contracts.HarnessCodex, "codex", codexInvocation, CodexTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writeCodexSession),
-		NewGenericDriver(contracts.HarnessPi, "pi", piInvocation, JSONLineTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writePiSession),
+		NewGenericDriver(contracts.HarnessPi, "pi", piInvocation, PiTranslator{}).WithImageSupport(ImagesSupported).WithSessions(writePiSession),
 		NewGenericDriver(contracts.HarnessCommandCode, "commandcode", commandCodeInvocation, CommandCodeTranslator{}).WithImageSupport(ImagesUnsupported).WithSessions(writeCommandCodeSession),
 	}
 }

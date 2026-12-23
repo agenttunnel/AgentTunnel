@@ -7,10 +7,12 @@ import { agentStopped, foldToolLines } from "../lib/toolCalls";
 import { groupToolSteps } from "../lib/toolSteps";
 import { agentLogStore } from "../lib/liveLog";
 import { actionText } from "../lib/agentLive";
-import { agentName, agentPhase, askingAgents, blockers, resolveDeps, workStart, type TreeAgent } from "../lib/agentTree";
+import { agentByRef, agentName, agentPhase, askingAgents, blockers, pairLabel, resolveDeps, workStart, type TreeAgent } from "../lib/agentTree";
 import type { AgentQuestion } from "../lib/questions";
 import { useStoreField } from "../lib/store";
 import { copyText } from "../lib/clipboard";
+import type { Rpc } from "../lib/rpc";
+import { ArtifactList } from "./ArtifactList";
 
 type Usage = {
   inputTokens: number;
@@ -75,6 +77,7 @@ const TABS: { id: DetailTab; label: string }[] = [
   { id: "output", label: "Output" },
   { id: "tasks", label: "Tasks" },
   { id: "usage", label: "Usage" },
+  { id: "artifacts", label: "Artifacts" },
 ];
 
 /**
@@ -95,6 +98,8 @@ export function AgentDetail({
   onOpenAgent,
   onResume,
   onClose,
+  rpc,
+  threadId,
 }: {
   agent: AgentLike;
   steps: Step[];
@@ -108,6 +113,9 @@ export function AgentDetail({
   /** Returns the shell line that resumes this agent's latest run in its harness. */
   onResume?: (agentId: string) => Promise<string>;
   onClose: () => void;
+  /** Reads this agent's artifacts; the Artifacts tab is the only place they load. */
+  rpc: Rpc | null;
+  threadId: string;
 }) {
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   useEffect(() => setResumeNote(null), [agent.id]);
@@ -138,7 +146,9 @@ export function AgentDetail({
   const deps = useMemo(() => resolveDeps(agent, agents), [agent, agents]);
   const blocking = useMemo(() => new Set(blockers(agent, agents).map((a) => a.id)), [agent, agents]);
   const children = useMemo(() => agents.filter((a) => a.parentAgentId === agent.id), [agent.id, agents]);
-  const parent = agent.parentAgentId ? agents.find((a) => a.id === agent.parentAgentId) : undefined;
+  const byRef = useMemo(() => agentByRef(agents), [agents]);
+  const parent = agent.parentAgentId ? byRef.get(agent.parentAgentId) : undefined;
+  const pair = pairLabel(agent, byRef, roleNames);
   const lastLine = lines.length > 0 ? lines[lines.length - 1] : null;
   const now = lastLine ? actionText(lastLine) : "";
   const stopped = agentStopped(agent.status);
@@ -214,6 +224,7 @@ export function AgentDetail({
               {roleName} · {agent.harness}
               {agent.model ? ` · ${agent.model}` : ""}
               {parent ? ` · from ${agentName(parent, roleNames)}` : ""}
+              {pair ? ` · ${pair}` : ""}
             </span>
             {agent.harnessSession && onResume && (
               <span className="ad-resume">
@@ -416,6 +427,12 @@ export function AgentDetail({
                 </p>
               </section>
             </>
+          )}
+          {/* Mounted only while this tab is open: the list fetches on mount. */}
+          {tab === "artifacts" && (
+            <section className="set-section">
+              <ArtifactList rpc={rpc} scope={{ threadId, agentId: agent.id }} onOpenAgent={onOpenAgent} />
+            </section>
           )}
         </div>
         {tab === "output" && !following && (

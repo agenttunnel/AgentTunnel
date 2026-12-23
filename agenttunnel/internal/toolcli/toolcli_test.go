@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contextstore"
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
@@ -93,6 +94,46 @@ func TestToolRequiresThreadID(t *testing.T) {
 	t.Setenv("AT_THREAD_ID", "")
 	if code := Run([]string{"note", "--text", "hi"}); code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
+	}
+}
+
+// agent-logs prints the target's status and the resume offset on stdout,
+// with the log: a harness that captures only stdout still sees whether the
+// target is terminal and where its next poll resumes.
+func TestToolAgentLogsPrintsStatusOnStdout(t *testing.T) {
+	eng, runner := newCLIServer(t)
+	ctx := context.Background()
+	if err := eng.Dispatch(ctx, contracts.Command{ID: "c", Type: contracts.CmdThreadCreate, ThreadID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Dispatch(ctx, "t1", []contracts.DispatchTask{
+		{AgentID: "agent-hub", Name: "hub", Role: contracts.RoleExecutor, Task: "hub work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Logs().Append("t1", contracts.LogEntry{AgentID: "agent-hub", Kind: contracts.LogText, Text: "hub line", At: time.Unix(0, 0).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AT_AGENT_ID", "agent-orchestrator")
+
+	var code int
+	out := captureStdout(t, func() {
+		code = Run([]string{"agent-logs", "--to", "hub"})
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	for _, want := range []string{"hub line", "hub status:", "next --since 1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stdout lacks %q:\n%s", want, out)
+		}
+	}
+	// A poll resumed at the offset returns only newer lines, still on stdout.
+	out = captureStdout(t, func() {
+		code = Run([]string{"agent-logs", "--to", "hub", "--since", "1"})
+	})
+	if code != 0 || strings.Contains(out, "hub line") || !strings.Contains(out, "next --since 1") {
+		t.Fatalf("incremental poll = %d:\n%s", code, out)
 	}
 }
 

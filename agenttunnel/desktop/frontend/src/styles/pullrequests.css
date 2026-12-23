@@ -1,10 +1,11 @@
 /* The Pull requests page: the list on the left, the chosen request beside it.
-   Each column scrolls on its own. */
+   Each column scrolls on its own. Controls are the shared button and input
+   family; the rules here only set layout and the few state colours. */
 .screen-body.prs-screen {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding-bottom: 16px;
+  padding-bottom: var(--sp-4);
 }
 .prs {
   flex: 1;
@@ -26,8 +27,19 @@
 .prs-drafts {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   color: var(--dim);
+}
+.prs-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.prs-selection p {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .prs-split {
   flex: 1;
@@ -59,20 +71,28 @@
   /* Rows off screen are not laid out or painted: a few projects make hundreds. */
   content-visibility: auto;
   contain-intrinsic-size: auto 52px;
+  display: flex;
+  align-items: stretch;
+}
+.prs-pick {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-1) 0 var(--sp-2);
+  cursor: pointer;
 }
 .prs-group {
   display: flex;
-  gap: 8px;
-  padding: 10px 10px 4px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-1);
   color: var(--faint);
   font-size: var(--fs-mono-sm);
 }
 .prs-none {
-  padding: 12px;
+  padding: var(--sp-3);
 }
 .prs-problem {
   margin: 0 0 var(--sp-2);
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--warn-line);
   border-radius: 8px;
   background: var(--warn-soft);
@@ -80,11 +100,12 @@
 .prs-list button.prs-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
-  column-gap: 8px;
-  row-gap: 2px;
+  column-gap: var(--sp-2);
+  row-gap: var(--sp-0);
   align-items: center;
-  width: 100%;
-  padding: 7px 10px;
+  flex: 1;
+  min-width: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-1);
   border-color: transparent;
   background: transparent;
   text-align: left;
@@ -100,6 +121,7 @@
 .prs-row-meta,
 .prs-who,
 .prs-where,
+.prs-assignees,
 .prs-files button > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -107,7 +129,6 @@
 }
 .prs-num,
 .prs-row-time,
-.prs-row-meta,
 .prs-byline,
 .prs-branches {
   color: var(--faint);
@@ -117,7 +138,7 @@
 }
 .prs-row-facts {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-1);
   justify-content: flex-end;
   font-size: var(--fs-mono-sm);
   font-family: var(--mono);
@@ -125,7 +146,8 @@
 .prs-row-meta {
   grid-column: 2;
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
+  color: var(--faint);
   font-size: var(--fs-mono-sm);
 }
 .prs-row-time {
@@ -134,8 +156,8 @@
 }
 .prs-label {
   display: inline-block;
-  padding: 0 6px;
-  margin-right: 4px;
+  padding: 0 var(--sp-1);
+  margin-right: var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   white-space: nowrap;
@@ -167,8 +189,9 @@
   flex: none;
 }
 
+/* The request beside the list: a header bar, the title, then the tabs. */
 .prs-pr {
-  padding: 14px 20px 32px;
+  padding: var(--sp-4) var(--sp-5) var(--sp-8);
 }
 .prs-head,
 .prs-byline,
@@ -188,19 +211,19 @@
 }
 .prs-size {
   display: inline-flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .prs-back {
   display: none;
 }
 .prs-title {
-  margin: 10px 0 6px;
-  font-size: var(--fs-xl, 18px);
+  margin: var(--sp-3) 0 var(--sp-2);
+  font-size: var(--fs-xl);
   overflow-wrap: anywhere;
 }
 .prs-byline,
 .prs-branches {
-  margin: 0 0 8px;
+  margin: 0 0 var(--sp-2);
 }
 .prs-branches code {
   overflow-wrap: anywhere;
@@ -214,13 +237,13 @@
   font-size: var(--fs-mono-sm);
 }
 .prs-tabs {
-  padding: 10px 0;
+  padding: var(--sp-3) 0;
   border-top: 1px solid var(--border-soft);
 }
 .prs-facts {
   display: grid;
-  gap: 8px;
-  margin: 4px 0 16px;
+  gap: var(--sp-2);
+  margin: var(--sp-1) 0 var(--sp-4);
 }
 .prs-facts > div {
   display: grid;
@@ -233,27 +256,27 @@
   margin: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: var(--sp-1) var(--sp-3);
 }
 .prs-reviewer small {
   color: var(--faint);
 }
 .prs-section {
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-4);
 }
 .prs-section > summary {
   cursor: pointer;
   color: var(--dim);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .prs-check-list li {
   display: flex;
-  gap: 8px;
-  padding: 2px 0;
+  gap: var(--sp-2);
+  padding: var(--sp-0) 0;
 }
 .prs-comment {
-  margin-top: 8px;
-  padding: 8px 12px;
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   overflow-wrap: anywhere;
@@ -262,20 +285,51 @@
 }
 .prs-comment > header {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   color: var(--faint);
 }
 .prs-comment > header strong {
   color: var(--text);
 }
+.prs-comment-count {
+  margin-right: var(--sp-3);
+  color: var(--faint);
+}
+.prs-file-threads h4 {
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
+  overflow-wrap: anywhere;
+}
+.prs-thread {
+  margin-bottom: var(--sp-2);
+}
+.prs-thread > summary {
+  cursor: pointer;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.prs-thread > summary > * {
+  margin-right: var(--sp-2);
+}
+.prs-tag {
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--faint);
+  font-size: var(--fs-mono-sm);
+}
+.prs-tag.resolved {
+  color: var(--ok);
+}
 .prs-timeline {
   list-style: none;
   margin: 0;
-  padding: 0 0 0 14px;
+  padding: 0 0 0 var(--sp-3);
   border-left: 1px solid var(--border);
 }
 .prs-timeline > li {
-  padding: 6px 0;
+  padding: var(--sp-2) 0;
   overflow-wrap: anywhere;
 }
 .prs-timeline time {
@@ -286,12 +340,12 @@
   overflow: auto;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .prs-files button {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
   border: 0;
   border-radius: 0;
@@ -310,7 +364,20 @@
   overflow: auto;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
-  container: none;
+}
+
+/* The same page inside a sheet, opened from a new review's setup. */
+.sheet.prs-sheet {
+  width: min(1200px, 96vw);
+  height: 88vh;
+  max-height: 88vh;
+}
+.prs-sheet-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 
 /* A narrow page shows the list or the request, not both. */

@@ -20,9 +20,10 @@ const AuthorScheduler = "scheduler"
 // The thread scheduler is the runtime half of thread scheduling. The decider
 // sees one thread at a time, so everything that spans threads lives here:
 //
-//   - arming a schedule checks that every dependency exists and that no
-//     dependency waits (directly or through a chain) on the thread being
-//     armed, which would deadlock the schedule;
+//   - arming a schedule checks that every dependency exists, sits in the armed
+//     thread's own project (a General thread pairs with the projectless), and
+//     does not wait (directly or through a chain) on the thread being armed,
+//     which would deadlock the schedule;
 //   - once every dependency of an armed thread has finished, the schedule
 //     fires: the thread's turn starts through the normal turn path, carrying
 //     the scheduled prompt plus a compiled RESULTS section from its
@@ -132,12 +133,9 @@ func (d *Dispatcher) onScheduleEvent(ctx context.Context, ev contracts.Event) {
 // look at the newly waiting thread — a schedule on dependencies that are all
 // finished fires right away.
 func (d *Dispatcher) armSchedule(ctx context.Context, threadID contracts.ThreadID, deps []contracts.ThreadID, prompt string) error {
-	st, err := d.engine.State(ctx, threadID)
+	st, err := d.requireThread(ctx, threadID)
 	if err != nil {
 		return err
-	}
-	if !st.Exists {
-		return fmt.Errorf("thread %q does not exist", threadID)
 	}
 	for _, dep := range deps {
 		depSt, err := d.engine.State(ctx, dep)
@@ -146,6 +144,13 @@ func (d *Dispatcher) armSchedule(ctx context.Context, threadID contracts.ThreadI
 		}
 		if !depSt.Exists {
 			return fmt.Errorf("unknown dependency thread %q", dep)
+		}
+		// A schedule hands its results to work in the same place, so a
+		// dependency belongs to the armed thread's project — a General thread
+		// pairs with the other projectless ones. Subthreads are covered: they
+		// carry their parent's project.
+		if depSt.ProjectID != st.ProjectID {
+			return fmt.Errorf("dependency thread %q is in another project; a schedule only waits on threads in its own project", dep)
 		}
 	}
 	if err := d.checkScheduleAcyclic(ctx, threadID, deps); err != nil {

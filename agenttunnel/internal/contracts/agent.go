@@ -47,14 +47,19 @@ type Agent struct {
 	// HarnessSession belongs to. A later run resumes the session only on the same
 	// harness and model, and only when its static prompt text still matches.
 	// They stay off the wire; replay rebuilds them from agent.session-observed.
-	SessionHarness    Harness     `json:"-"`
-	SessionModel      string      `json:"-"`
-	SessionStaticHash string      `json:"-"`
-	SessionCovers     string      `json:"-"`
-	PipelineID        PipelineID  `json:"pipelineId,omitempty"`
-	Task              string      `json:"task"`
-	DependsOn         []string    `json:"dependsOn,omitempty"`
-	Status            AgentStatus `json:"status"`
+	SessionHarness    Harness    `json:"-"`
+	SessionModel      string     `json:"-"`
+	SessionStaticHash string     `json:"-"`
+	SessionCovers     string     `json:"-"`
+	PipelineID        PipelineID `json:"pipelineId,omitempty"`
+	Task              string     `json:"task"`
+	DependsOn         []string   `json:"dependsOn,omitempty"`
+	// Babysit pairs agents in babysitter mode: on a babysitter, the paired
+	// executor's roster name; on that executor, its babysitter; empty when
+	// unpaired. Pairing is lifetime-scoped: the projector carries it across
+	// re-dispatch, so an empty value on a later dispatch never clears it.
+	Babysit string      `json:"babysit,omitempty"`
+	Status  AgentStatus `json:"status"`
 	// Reason says why the latest status change happened, e.g. why it failed.
 	Reason    string     `json:"reason,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`

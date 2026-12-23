@@ -11,13 +11,14 @@ const replaced = new Map<string, PropertyDescriptor | undefined>();
 
 beforeAll(() => {
   const win = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" }).window as any;
+  replaced.set("window", Object.getOwnPropertyDescriptor(target, "window"));
+  replaced.set("document", Object.getOwnPropertyDescriptor(target, "document"));
   for (const key of Object.getOwnPropertyNames(win)) {
+    if (key === "window" || key === "document") continue;
     if (key in target) continue;
     replaced.set(key, undefined);
     Object.defineProperty(target, key, { configurable: true, writable: true, value: win[key] });
   }
-  replaced.set("window", Object.getOwnPropertyDescriptor(target, "window"));
-  replaced.set("document", Object.getOwnPropertyDescriptor(target, "document"));
   target.window = win;
   target.document = win.document;
 });
