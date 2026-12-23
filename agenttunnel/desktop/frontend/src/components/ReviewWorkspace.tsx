@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReviewFindingRef, ReviewFixKind, ReviewFixLink, ThreadState, ThreadSummary } from "../lib/appTypes";
 import { useEscapeClose } from "../lib/escape";
+import { copyText } from "../lib/clipboard";
 import { getPref, setPref } from "../lib/prefs";
-import { useStreamingLine, type ReplySource } from "../lib/liveLog";
 import { openExternal, type Rpc } from "../lib/rpc";
 import { requestLabel, requestNumber } from "../lib/reviewBatch";
 import {
+  findingsClipboardText,
   fixTask,
   fixTitle,
   parseFindings,
   requestIndexOf,
   reviewSubject,
-  stripFindings,
   type Finding,
   type ReviewOf,
   type ReviewRequest,
 } from "../lib/reviewFindings";
 import { fileStatus, type DiffFileLike, type DiffLike } from "./DiffView";
-import { Markdown } from "./Markdown";
 import { ReviewDiff } from "./ReviewDiff";
+import { useCopyState } from "./Transcript";
 
 /** The daemon refuses a fifth subthread; the button says so before it comes to that. */
 const MAX_SUBTHREADS = 4;
@@ -34,14 +34,20 @@ type FixLink = { threadId: string; kind: ReviewFixKind };
 /** Findings set aside on this device. Older builds also kept fix links here,
  * before the daemon recorded them; those are still read. */
 type Fixes = Record<string, FixLink | "dismissed">;
-type Rail = "findings" | "fixes" | "files";
-type Pane = "rail" | "diff" | "chat";
+type Rail = "findings" | "fixes" | "files" | "autopilot";
+type Pane = "rail" | "diff";
 const FIX_LABEL: Record<ReviewFixKind, string> = {
   build: "Fix in build",
   subthread: "Fix in subthread",
   thread: "Fix in new thread",
 };
-const PANE_LABEL: Record<Pane, string> = { rail: "index", diff: "diff", chat: "reviewer" };
+const PANE_LABEL: Record<Pane, string> = { rail: "index", diff: "diff" };
+/** Quick questions for the review chat. */
+export const REVIEW_ASKS = [
+  "What is the riskiest part of this change?",
+  "Look again for missing tests.",
+  "Which of these findings would you block the merge on?",
+];
 
 const fixesKey = (threadId: string) => `at.reviewFixes.${threadId}`;
 
@@ -62,25 +68,19 @@ export type ReviewWorkspaceProps = {
   threads: ThreadSummary[];
   /** An agent is working: the review pass or a fix it was asked to make. */
   working: boolean;
-  reply: ReplySource | null;
-  /** Sends a message to the reviewer, or steers its pass in flight. */
+  /** Sends a message to the reviewer, such as a re-check request. */
   onSend: (text: string) => void;
-  onStop: () => void;
   onOpenThread: (id: string) => void;
   onThreadsChanged: () => void;
   onError: (message: string) => void;
-  /** The app's drawer toggle, shown on narrow windows. */
-  lead?: ReactNode;
-  /** The plan → build → review strip, when this review is a pipeline stage. */
-  pipeline?: ReactNode;
 };
 
 /**
- * Review mode's own screen. Nothing here is the chat thread: the pull request
- * is the subject, so the diff is the centre, the reviewer's findings are an
- * index to it, and the conversation is a margin beside it. A finding can be
- * handed to a subthread (works in this review's checkout) or to a new thread
- * (its own worktree, cut from the reviewed branch).
+ * The review view: the pull request is the subject, so the diff is the centre
+ * and the reviewer's findings are an index to it. The conversation lives in the
+ * thread's Chat tab; a finding can be handed to a subthread (works in this
+ * review's checkout) or to a new thread (its own worktree, cut from the
+ * reviewed branch).
  */
 export function ReviewWorkspace({
   rpc,
@@ -88,14 +88,10 @@ export function ReviewWorkspace({
   summary,
   threads,
   working,
-  reply,
   onSend,
-  onStop,
   onOpenThread,
   onThreadsChanged,
   onError,
-  lead,
-  pipeline,
 }: ReviewWorkspaceProps) {
   // The PR on screen, as an index into the review's requests (0 is the first PR).
   const [shownAt, setShown] = useState(0);
@@ -108,17 +104,27 @@ export function ReviewWorkspace({
   const [picked, setPicked] = useState("");
   const [focus, setFocus] = useState<{ line: number; nonce: number } | null>(null);
   const [local, setLocal] = useState<Fixes>(() => loadFixes(thread.id));
-  // Findings picked to be fixed together, by key.
+  // Findings picked to fix or publish together, by key.
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [spawning, setSpawning] = useState("");
   // Publishes made from here, by finding key: "" while in flight, then the
   // comment's URL, which covers the gap until the daemon's event lands.
   const [sent, setSent] = useState<Record<string, string>>({});
+  const [publishingBatch, setPublishingBatch] = useState(false);
+  // Why a finding's publish failed, shown on the finding; and the last action
+  // error, shown above the rail so a failure never hides in the Chat tab.
+  const [publishErrors, setPublishErrors] = useState<Record<string, string>>({});
+  const [reviewError, setReviewError] = useState("");
+  const fail = (message: string) => {
+    setReviewError(message);
+    onError(message);
+  };
   const [custom, setCustom] = useState("");
   // Bumps whenever the desk should read the checkout again: the daemon saw it
   // move, the socket came back, or the desk was just opened.
   const [tick, setTick] = useState(0);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const [copyState, copy] = useCopyState(copyText);
   useEscapeClose(() => setExpanded(null), expanded !== null);
 
   // The review's requests, the first PR first. Checkouts beside it come from the
@@ -255,7 +261,7 @@ export function ReviewWorkspace({
       onThreadsChanged();
       return true;
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
+      fail(e instanceof Error ? e.message : String(e));
       return false;
     } finally {
       setSpawning("");
@@ -263,17 +269,90 @@ export function ReviewWorkspace({
   };
 
   const publish = async (finding: Finding) => {
+    setReviewError("");
+    setPublishErrors(({ [finding.key]: _, ...rest }) => rest);
     setSent((s) => ({ ...s, [finding.key]: "" }));
     try {
       const { url } = await rpc.call<{ url: string }>("review.publish", { threadId: thread.id, finding });
       setSent((s) => ({ ...s, [finding.key]: url }));
     } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
       setSent(({ [finding.key]: _, ...rest }) => rest);
-      onError(e instanceof Error ? e.message : String(e));
+      setPublishErrors((errs) => ({ ...errs, [finding.key]: message }));
+      fail(message);
     }
   };
   /** The word each finding's publish button names its own request by. */
   const forgeOf = (f: Finding) => (requestLabel(requests[prIndexOf(f)].url).startsWith("MR") ? "MR" : "PR");
+  /** A finding's comment URL: set once published or posted from here, "" while
+   * a publish is in flight, or undefined when it has never been published. */
+  const commentOf = (f: Finding): string | undefined =>
+    thread.reviewPublished?.find((x) => x.key === f.key)?.url ?? sent[f.key];
+  /** One finding's payload for either publish RPC. */
+  const publishRef = (f: Finding) => ({
+    key: f.key,
+    pr: requestNumber(requests[prIndexOf(f)].url),
+    severity: f.severity,
+    file: f.file,
+    line: f.line,
+    title: f.title,
+    detail: f.detail,
+  });
+  /** Publishes several findings as comments in one call. The daemon claims the
+   * whole batch first, then reports each finding's link or why it failed. */
+  const publishMany = async (group: Finding[]) => {
+    const targets = group.filter((f) => commentOf(f) === undefined && !!requests[prIndexOf(f)].url);
+    if (!targets.length) return;
+    const keys = targets.map((f) => f.key);
+    setReviewError("");
+    setPublishingBatch(true);
+    setPublishErrors((errs) => {
+      const next = { ...errs };
+      for (const k of keys) delete next[k];
+      return next;
+    });
+    setSent((s) => {
+      const next = { ...s };
+      for (const k of keys) next[k] = "";
+      return next;
+    });
+    try {
+      const { results = [] } = await rpc.call<{
+        results: { key: string; url?: string; error?: string }[];
+      }>("review.publishMany", { threadId: thread.id, findings: targets.map(publishRef) });
+      const failed = results.filter((r) => r.error);
+      const done = new Set(results.filter((r) => !r.error && r.url).map((r) => r.key));
+      setSent((s) => {
+        const next = { ...s };
+        for (const k of keys) delete next[k];
+        for (const r of results) if (!r.error && r.url) next[r.key] = r.url;
+        return next;
+      });
+      if (done.size > 0) setSelected((prev) => new Set([...prev].filter((k) => !done.has(k))));
+      if (failed.length) {
+        setPublishErrors((errs) => {
+          const next = { ...errs };
+          for (const r of failed) next[r.key] = r.error || "Publish failed";
+          return next;
+        });
+        fail(
+          `Published ${results.length - failed.length} of ${results.length} findings: ${failed
+            .map((r) => r.error)
+            .join("; ")}`,
+        );
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setSent((s) => {
+        const next = { ...s };
+        for (const k of keys) delete next[k];
+        return next;
+      });
+      fail(message);
+    } finally {
+      setPublishingBatch(false);
+    }
+  };
 
   const review: ReviewOf = { requests, title: thread.title };
   /** A finding's ref names the PR it is about, so the daemon can tell same-titled findings apart. */
@@ -311,8 +390,16 @@ export function ReviewWorkspace({
   const linkedIds = new Set(fixList.map((l) => l.threadId));
   const strays = subthreads.filter((t) => !linkedIds.has(t.id));
   const openList = findings.filter(isOpen);
+  const autopilotNotes = useMemo(
+    () => messages.filter((m) => m.author === "autopilot"),
+    [thread.messages],
+  );
   const openPerPr = requests.map((_, i) => openList.filter((f) => prIndexOf(f) === i).length);
   const picks = openList.filter((f) => selected.has(f.key));
+  // Only findings on a request and not yet published can join a publish batch.
+  const publishablePicks = picks.filter(
+    (f) => commentOf(f) === undefined && !!requests[prIndexOf(f)].url,
+  );
   const toggle = (key: string) => {
     const next = new Set(selected);
     if (next.has(key)) next.delete(key);
@@ -346,7 +433,6 @@ export function ReviewWorkspace({
   return (
     <div className="rv" data-pane={pane} data-expanded={expanded ?? undefined}>
       <header className="rv-head">
-        {lead}
         <span className="rv-kind">{requestLabel(current.url)}</span>
         <div className="rv-title">
           <h1>{thread.title}</h1>
@@ -366,6 +452,14 @@ export function ReviewWorkspace({
           </p>
         </div>
         <div className="rv-actions">
+          <button
+            type="button"
+            disabled={findings.length === 0}
+            title={findings.length === 0 ? "No findings to copy" : "Copy the findings to the clipboard"}
+            onClick={() => void copy(findingsClipboardText(findings, review))}
+          >
+            {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy findings"}
+          </button>
           {current.url && (
             <button type="button" onClick={() => openExternal(current.url)} title={current.url}>
               Open on the forge ↗
@@ -376,8 +470,6 @@ export function ReviewWorkspace({
           </button>
         </div>
       </header>
-
-      {pipeline}
 
       {multi && (
         <nav className="rv-prs" aria-label="Pull requests in this review">
@@ -403,9 +495,9 @@ export function ReviewWorkspace({
       )}
 
       <nav className="rv-switch" aria-label="Review panes">
-        {(["rail", "diff", "chat"] as const).map((p) => (
+        {(["rail", "diff"] as const).map((p) => (
           <button key={p} type="button" className={pane === p ? "on" : ""} onClick={() => setPane(p)}>
-            {p === "rail" ? `Findings ${openList.length || ""}` : p === "diff" ? "Diff" : "Reviewer"}
+            {p === "rail" ? `Findings ${openList.length || ""}` : "Diff"}
           </button>
         ))}
       </nav>
@@ -418,6 +510,7 @@ export function ReviewWorkspace({
                 ["findings", "Findings", openList.length],
                 ["fixes", "Fixes", fixList.length + strays.length],
                 ["files", "Files", files.length],
+                ["autopilot", "AutoPilot", autopilotNotes.length],
               ] as const
             ).map(([id, label, n]) => (
               <button key={id} type="button" role="tab" aria-selected={rail === id} className={rail === id ? "on" : ""} onClick={() => setRail(id)}>
@@ -432,7 +525,7 @@ export function ReviewWorkspace({
             <div className={`rv-group${picks.length > 0 ? " on" : ""}`}>
               {picks.length === 0 ? (
                 <>
-                  <span>Tick findings to fix them together in one thread.</span>
+                  <span>Tick findings to fix or publish together.</span>
                   <button type="button" className="ghost sm" onClick={() => setSelected(new Set(openList.map((f) => f.key)))}>
                     Select all
                   </button>
@@ -452,6 +545,17 @@ export function ReviewWorkspace({
                       {spawning === `group:${kind}` ? "Starting…" : FIX_LABEL[kind]}
                     </button>
                   ))}
+                  {publishablePicks.length > 0 && (
+                    <button
+                      type="button"
+                      className="sm"
+                      disabled={publishingBatch || !!spawning}
+                      title="Publish the selected findings as comments on their pull requests"
+                      onClick={() => void publishMany(publishablePicks)}
+                    >
+                      {publishingBatch ? "Publishing…" : `Publish ${publishablePicks.length}`}
+                    </button>
+                  )}
                   <button type="button" className="ghost sm" onClick={() => setSelected(new Set())}>
                     Clear
                   </button>
@@ -461,6 +565,11 @@ export function ReviewWorkspace({
           )}
 
           <div className="rv-rail-body">
+            {reviewError && (
+              <p className="rv-publish-error" role="alert">
+                {reviewError}
+              </p>
+            )}
             {rail === "findings" &&
               (findings.length === 0 ? (
                 <p className="rv-hint">
@@ -477,7 +586,7 @@ export function ReviewWorkspace({
                   const child = link ? childOf(link) : undefined;
                   const busy = (child?.runningAgents ?? 0) > 0;
                   const others = link ? link.findings.length - 1 : 0;
-                  const comment = thread.reviewPublished?.find((x) => x.key === f.key)?.url || sent[f.key];
+                  const comment = commentOf(f);
                   return (
                     <article key={f.key} className={`rv-finding sev-${f.severity}${dismissed ? " set-aside" : ""}${selected.has(f.key) && !link && !dismissed ? " picked" : ""}`}>
                       <div className="rv-finding-top">
@@ -568,6 +677,11 @@ export function ReviewWorkspace({
                             </button>
                           ))}
                       </div>
+                      {publishErrors[f.key] && (
+                        <p className="rv-publish-error" role="alert">
+                          {publishErrors[f.key]}
+                        </p>
+                      )}
                     </article>
                   );
                 })
@@ -625,6 +739,26 @@ export function ReviewWorkspace({
                 ))}
               </>
             )}
+
+            {rail === "autopilot" &&
+              (autopilotNotes.length === 0 ? (
+                <p className="rv-hint">
+                  AutoPilot's decisions appear here: the reviewer model it picks, any recovery switch, and whether it is
+                  in shadow mode.
+                </p>
+              ) : (
+                <ol className="rv-autopilot-log" aria-label="AutoPilot log">
+                  {autopilotNotes.map((m) => (
+                    <li key={m.id} className="rv-autopilot-log-row">
+                      <div className="rv-autopilot-log-head">
+                        <span className="rv-kind">AutoPilot</span>
+                        <time dateTime={m.at}>{noteTime(m.at)}</time>
+                      </div>
+                      <p>{m.text}</p>
+                    </li>
+                  ))}
+                </ol>
+              ))}
 
             {rail === "files" &&
               (files.length === 0 ? (
@@ -698,16 +832,6 @@ export function ReviewWorkspace({
             </>
           )}
         </main>
-
-        <Margin
-          thread={thread}
-          findingCount={findings.length}
-          working={working}
-          reply={reply}
-          onSend={onSend}
-          onStop={onStop}
-          expand={expandButton("chat")}
-        />
       </div>
     </div>
   );
@@ -716,6 +840,12 @@ export function ReviewWorkspace({
 /** The titles a fix covers, read from the findings when they are still listed. */
 function titlesOf(link: ReviewFixLink, findings: Finding[]): string[] {
   return link.findings.map((ref) => ref.title || findings.find((f) => f.key === ref.key)?.title || "a finding");
+}
+
+/** The clock label on an AutoPilot log note, empty when the time is unreadable. */
+function noteTime(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function FixRow({
@@ -773,124 +903,5 @@ function FixRow({
         </ul>
       )}
     </div>
-  );
-}
-
-/** What the reviewer is writing right now, minus the findings it files as cards. */
-function LivePreview({ reply }: { reply: ReplySource }) {
-  const line = useStreamingLine(reply);
-  const text = line ? stripFindings(line.text) : "";
-  return text ? (
-    <div className="rv-live">
-      <Markdown text={text} />
-    </div>
-  ) : null;
-}
-
-const ASKS = ["What is the riskiest part of this change?", "Look again for missing tests.", "Which of these findings would you block the merge on?"];
-
-/** The conversation with the reviewer, set beside the diff. */
-function Margin({
-  thread,
-  findingCount,
-  working,
-  reply,
-  onSend,
-  onStop,
-  expand,
-}: {
-  thread: ThreadState;
-  findingCount: number;
-  working: boolean;
-  reply: ReplySource | null;
-  onSend: (text: string) => void;
-  onStop: () => void;
-  /** The control that widens this column to the whole desk. */
-  expand: ReactNode;
-}) {
-  const [draft, setDraft] = useState("");
-  const scroll = useRef<HTMLDivElement>(null);
-  const messages = (thread.messages ?? []).filter((m) => m.author === "user" || m.author === "solo" || m.author === "subthread");
-
-  useEffect(() => {
-    const el = scroll.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, working]);
-
-  const send = () => {
-    const text = draft.trim();
-    if (!text) return;
-    setDraft("");
-    onSend(text);
-  };
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      send();
-    }
-  };
-
-  return (
-    <section className="rv-margin" aria-label="Conversation with the reviewer">
-      <div className="rv-margin-head rv-bar">
-        <h2>Reviewer</h2>
-        {expand}
-      </div>
-      <div className="rv-notes" ref={scroll}>
-        {messages.length === 0 && !working && <p className="rv-hint">Ask about the change once the first read is done.</p>}
-        {messages.map((m) => {
-          if (m.author === "user") {
-            return (
-              <p key={m.id} className="rv-you">
-                {m.text}
-              </p>
-            );
-          }
-          const body = m.author === "solo" ? stripFindings(m.text) : m.text;
-          const filed = m.author === "solo" ? parseFindings([m.text]).length : 0;
-          return (
-            <article key={m.id} className={`rv-reply${m.author === "subthread" ? " report" : ""}`}>
-              {m.author === "subthread" && <h3>A fix thread reported back</h3>}
-              {body && <Markdown text={body} />}
-              {filed > 0 && (
-                <p className="rv-filed">
-                  Filed {filed} {filed === 1 ? "finding" : "findings"} in the margin ({findingCount} in all).
-                </p>
-              )}
-            </article>
-          );
-        })}
-        {working && (
-          <div className="rv-working">
-            <span>Working…</span>
-            <button type="button" onClick={onStop}>
-              Stop
-            </button>
-          </div>
-        )}
-        {working && reply && <LivePreview reply={reply} />}
-      </div>
-      {messages.length > 0 && !working && (
-        <div className="rv-asks">
-          {ASKS.map((a) => (
-            <button key={a} type="button" onClick={() => onSend(a)}>
-              {a}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="rv-ask">
-        <textarea
-          value={draft}
-          rows={2}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKey}
-          placeholder={working ? "Steer the reviewer…" : "Ask the reviewer, or request another pass…"}
-        />
-        <button type="button" className="primary" disabled={!draft.trim()} onClick={send}>
-          Send
-        </button>
-      </div>
-    </section>
   );
 }

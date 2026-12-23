@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  attentionWorkloadCount,
+  attentionWorkloads,
   clusterHealth,
   clusterMatchesQuery,
   fleetSummary,
@@ -13,6 +15,7 @@ import {
   type ClusterInfo,
   type ClusterOverview,
   type ResourceRow,
+  type WorkloadSummary,
 } from "../src/lib/clusters";
 
 const cluster = (over: Partial<ClusterInfo> = {}): ClusterInfo => ({
@@ -159,6 +162,42 @@ describe("fleet summary", () => {
       warnings: 1,
       degradedWorkloads: 1,
     });
+  });
+});
+
+describe("workload attention", () => {
+  const workload = (name: string, status: string): WorkloadSummary => ({
+    kind: "Deployment",
+    namespace: "prod",
+    name,
+    ready: 0,
+    desired: 1,
+    status,
+  });
+
+  test("sorts failed and degraded ahead of progressing and paused, keeping order within a status", () => {
+    const list = [
+      workload("progress-a", "progressing"),
+      workload("healthy-a", "healthy"),
+      workload("paused-a", "paused"),
+      workload("degraded-a", "degraded"),
+      workload("progress-b", "progressing"),
+      workload("failed-a", "failed"),
+      workload("degraded-b", "degraded"),
+    ];
+    expect(attentionWorkloads(list).map((w) => `${w.name}:${w.status}`)).toEqual([
+      "failed-a:failed",
+      "degraded-a:degraded",
+      "degraded-b:degraded",
+      "progress-a:progressing",
+      "progress-b:progressing",
+      "paused-a:paused",
+    ]);
+  });
+
+  test("counts attention workloads from pre-truncation status counts", () => {
+    expect(attentionWorkloadCount({ failed: 1, degraded: 2, progressing: 3, paused: 4, healthy: 50 })).toBe(10);
+    expect(attentionWorkloadCount({ healthy: 5 })).toBe(0);
   });
 });
 

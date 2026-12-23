@@ -2531,6 +2531,13 @@ func (d *Dispatcher) handle(ctx context.Context, req Request) (any, error) {
 		}
 		return d.reviewPublish(ctx, p)
 
+	case "review.publishMany":
+		var p reviewPublishManyParams
+		if err := decode(req.Params, &p); err != nil {
+			return nil, err
+		}
+		return d.reviewPublishMany(ctx, p)
+
 	case "artifact.list", "artifact.get", "artifact.export":
 		return d.artifactRPC(ctx, req.Method, req.Params)
 

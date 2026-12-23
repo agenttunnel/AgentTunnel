@@ -164,7 +164,8 @@ func sure(confidence float64) string {
 // When that runtime fails, recovery (recoverRun) switches it and writes the
 // switch into the thread's runtime, so the next turn starts on the new model.
 // Shadow mode still records what it would pick on every turn. Threads in a
-// mode picked for a purpose (plan, design, review, a council) are left alone.
+// mode picked for a purpose (plan, design, a council) are left alone; a review
+// thread is always a solo interview, so only its reviewer's runtime is picked.
 // It reports whether a workflow took the request, which ends the turn.
 func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, message string, images bool) bool {
 	cfg, ok := r.autopilotConfig(ctx, threadID)
@@ -172,9 +173,10 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 		return false
 	}
 	st, err := r.engine.State(ctx, threadID)
-	if err != nil || st.Designing() || st.Planning() || st.Interview || st.ReviewURL != "" || st.LeadCount() > 1 {
+	if err != nil || st.Designing() || st.Planning() || st.LeadCount() > 1 {
 		return false
 	}
+	review := st.Interview || st.ReviewURL != ""
 	if len(st.AutopilotModels) > 0 {
 		cfg.Models = st.AutopilotModels
 	}
@@ -186,9 +188,9 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 		return false
 	}
 	// A subthread, pipeline stage or workflow stage already has the shape its
-	// creator chose.
+	// creator chose. A review is solo by construction, so only its model is asked.
 	var extra autopilot.Extra
-	extra.Flow = first && st.ParentThreadID == "" && st.PipelineFrom == "" && st.WorkflowFrom == ""
+	extra.Flow = !review && first && st.ParentThreadID == "" && st.PipelineFrom == "" && st.WorkflowFrom == ""
 	if extra.Flow {
 		extra.Subthreads = st.PeerMailbox && len(st.Subthreads) < contracts.MaxSubthreads
 		// A workflow takes the request as text and runs it once.
@@ -229,45 +231,56 @@ func (r *Runner) routeTurn(ctx context.Context, threadID contracts.ThreadID, mes
 	}
 
 	rt := contracts.LeadRuntime{Harness: route.Model.Harness, Model: route.Model.Model}
-	decision.Flow, decision.Harness, decision.Model, decision.Confidence = route.Flow, rt.Harness, rt.Model, route.Confidence
+	decision.Harness, decision.Model, decision.Confidence = rt.Harness, rt.Model, route.Confidence
 
-	pick := fmt.Sprintf("%s (%s)", autopilot.Label(rt.Harness, rt.Model), sure(route.Confidence))
-	if route.Flow != "" {
-		how := map[string]string{contracts.FlowSolo: "solo", contracts.FlowTeam: "a team", contracts.FlowPlan: "plan first"}[route.Flow]
-		pick = fmt.Sprintf("%s (%s) on %s", how, sure(route.FlowConfidence), pick)
-	}
-	// A plan changes nothing, so there is nothing to split yet.
-	if route.Split != nil && route.Flow != contracts.FlowPlan {
-		decision.Subthreads = route.Split
-		how := "without subthreads"
-		if *route.Split {
-			how = "split into subthreads"
+	var pick string
+	if review {
+		decision.Flow = contracts.FlowSolo
+		pick = fmt.Sprintf("%s (%s) for this review", autopilot.Label(rt.Harness, rt.Model), sure(route.Confidence))
+	} else {
+		decision.Flow = route.Flow
+		pick = fmt.Sprintf("%s (%s)", autopilot.Label(rt.Harness, rt.Model), sure(route.Confidence))
+		if route.Flow != "" {
+			how := map[string]string{contracts.FlowSolo: "solo", contracts.FlowTeam: "a team", contracts.FlowPlan: "plan first"}[route.Flow]
+			pick = fmt.Sprintf("%s (%s) on %s", how, sure(route.FlowConfidence), pick)
 		}
-		pick += fmt.Sprintf(", %s (%s)", how, sure(route.SplitConfidence))
+		// A plan changes nothing, so there is nothing to split yet.
+		if route.Split != nil && route.Flow != contracts.FlowPlan {
+			decision.Subthreads = route.Split
+			how := "without subthreads"
+			if *route.Split {
+				how = "split into subthreads"
+			}
+			pick += fmt.Sprintf(", %s (%s)", how, sure(route.SplitConfidence))
+		}
 	}
 	if !apply {
 		r.autopilotNote(ctx, threadID, decision, "Autopilot (shadow) would pick "+pick+". Nothing changed.")
 		return false
 	}
 
-	flow := route.Flow
-	if flow == "" {
-		flow = contracts.FlowTeam
-		if st.Solo() {
-			flow = contracts.FlowSolo
-		}
-	}
 	var commands []contracts.Command
-	switch flow {
-	case contracts.FlowSolo:
+	if review {
 		commands = []contracts.Command{{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}}}
-	case contracts.FlowPlan:
-		commands = []contracts.Command{{Type: contracts.CmdPlanRuntimeSet, PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: []contracts.LeadRuntime{rt}}}}
-	default:
-		if st.Solo() {
-			commands = append(commands, contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{}})
+	} else {
+		flow := route.Flow
+		if flow == "" {
+			flow = contracts.FlowTeam
+			if st.Solo() {
+				flow = contracts.FlowSolo
+			}
 		}
-		commands = append(commands, contracts.Command{Type: contracts.CmdLeadRuntimeSet, LeadRuntime: &contracts.LeadRuntimeSet{Runtime: rt}})
+		switch flow {
+		case contracts.FlowSolo:
+			commands = []contracts.Command{{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{Runtime: rt}}}
+		case contracts.FlowPlan:
+			commands = []contracts.Command{{Type: contracts.CmdPlanRuntimeSet, PlanRuntime: &contracts.PlanRuntimeSet{Runtimes: []contracts.LeadRuntime{rt}}}}
+		default:
+			if st.Solo() {
+				commands = append(commands, contracts.Command{Type: contracts.CmdSoloRuntimeSet, SoloRuntime: &contracts.SoloRuntimeSet{}})
+			}
+			commands = append(commands, contracts.Command{Type: contracts.CmdLeadRuntimeSet, LeadRuntime: &contracts.LeadRuntimeSet{Runtime: rt}})
+		}
 	}
 	for _, cmd := range commands {
 		cmd.ID, cmd.ThreadID = r.nextID(), threadID

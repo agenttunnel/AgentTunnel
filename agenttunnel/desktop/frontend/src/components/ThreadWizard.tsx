@@ -391,7 +391,9 @@ export function ThreadWizard({ onStart, startLabel, setInterview, setAutopilot, 
                       ? "This thread runs on the runtime you pick, every turn."
                       : autopilotMode === "shadow"
                         ? "AutoPilot only notes what it would pick for this thread."
-                        : "AutoPilot picks the flow and model for this thread's turns."}
+                        : interviewOn
+                          ? "AutoPilot picks the reviewer's model for this review's first turn."
+                          : "AutoPilot picks the flow and model for this thread's turns."}
                   </p>
                 </>
               )}

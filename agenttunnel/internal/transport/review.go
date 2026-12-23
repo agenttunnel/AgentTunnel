@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/agenttunnel/agenttunnel-go/internal/contracts"
 	"github.com/agenttunnel/agenttunnel-go/internal/domain"
@@ -350,59 +351,186 @@ func (d *Dispatcher) reviewFix(ctx context.Context, p reviewFixParams) (any, err
 	return map[string]any{"threadId": child}, nil
 }
 
-// reviewPublishParams names one finding to post on the review's request. Key
-// is the review view's identity for it; PR is the request the finding is
-// about, so a review reading several requests comments on the right one.
+// reviewPublishFinding names one finding to post on its request: Key is the
+// review view's identity for it, and PR is the request it is about, so a review
+// reading several requests comments on the right one.
+type reviewPublishFinding struct {
+	Key string `json:"key"`
+	PR  int    `json:"pr"`
+	scm.ReviewFinding
+}
+
+// reviewPublishParams names one finding to post on the review's request.
 type reviewPublishParams struct {
-	ThreadID contracts.ThreadID `json:"threadId"`
-	Finding  struct {
-		Key string `json:"key"`
-		PR  int    `json:"pr"`
-		scm.ReviewFinding
-	} `json:"finding"`
+	ThreadID contracts.ThreadID   `json:"threadId"`
+	Finding  reviewPublishFinding `json:"finding"`
+}
+
+// reviewPublishManyParams names a batch of findings to post at once.
+type reviewPublishManyParams struct {
+	ThreadID contracts.ThreadID     `json:"threadId"`
+	Findings []reviewPublishFinding `json:"findings"`
+}
+
+// reviewPublishResult says how one finding of a batch ended: the comment's URL
+// when it was posted, or why it was not.
+type reviewPublishResult struct {
+	Key   string `json:"key"`
+	URL   string `json:"url,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// publishConcurrency bounds how many comments of one batch post in parallel:
+// each forge call starts a CLI process, and a burst should still be gentle.
+const publishConcurrency = 4
+
+func checkFinding(f reviewPublishFinding) error {
+	if strings.TrimSpace(f.Key) == "" || strings.TrimSpace(f.Title) == "" {
+		return fmt.Errorf("%w: a finding needs a key and a title", domain.ErrInvalidCommand)
+	}
+	return nil
 }
 
 // reviewPublish posts one finding as a comment on the request under review and
 // records it, so the same finding is never posted twice.
 func (d *Dispatcher) reviewPublish(ctx context.Context, p reviewPublishParams) (any, error) {
-	id, key := p.ThreadID, p.Finding.Key
-	st, err := d.reviewThread(ctx, id)
-	if err != nil {
+	id, finding := p.ThreadID, p.Finding
+	if err := checkFinding(finding); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(key) == "" || strings.TrimSpace(p.Finding.Title) == "" {
-		return nil, fmt.Errorf("%w: a finding needs a key and a title", domain.ErrInvalidCommand)
-	}
 
-	inFlight, release, err := d.claimPublish(id, key)
+	inFlight, release, err := d.claimPublishes(id, []string{finding.Key})
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	// Read again now the key is claimed: a publish that just finished has
 	// recorded it.
-	if st, err = d.reviewThread(ctx, id); err != nil {
+	st, err := d.reviewThread(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	if st.PublishedURL(key) != "" {
+	if st.PublishedURL(finding.Key) != "" {
 		return nil, fmt.Errorf("%w: this finding is already published", domain.ErrInvalidCommand)
 	}
 	// Checked before posting, so no comment goes out that cannot be recorded.
 	if len(st.ReviewPublished)+inFlight > contracts.MaxReviewPublished {
 		return nil, fmt.Errorf("%w: a review publishes at most %d findings", domain.ErrInvalidCommand, contracts.MaxReviewPublished)
 	}
+	url, dir, err := d.findingTarget(ctx, id, st, finding.PR)
+	if err != nil {
+		return nil, err
+	}
 
-	// The finding's own request receives the comment, and its checkout holds
-	// the files its line numbers mean. A finding that names no request, or one
-	// this review does not cover, comments on the first, as the review view
-	// shows it.
-	url, dir := st.ReviewURL, d.threadWorkdir(ctx, id)
-	if p.Finding.PR != 0 {
+	// A dropped socket must not stop a post halfway: the comment could reach
+	// the forge and never be recorded, and a retry would post it again.
+	bg := context.WithoutCancel(ctx)
+	link, err := d.forgeClient().PublishFinding(bg, dir, url, finding.ReviewFinding)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.recordPublish(bg, id, finding.Key, link); err != nil {
+		return nil, err
+	}
+	return map[string]any{"url": link}, nil
+}
+
+// reviewPublishMany posts several findings as comments on their requests in one
+// call. The whole batch is claimed and checked before anything posts, so a
+// duplicate or a batch that cannot fit the review's limit leaves nothing behind.
+// Once posts start, a failure is reported per finding so the others still land.
+func (d *Dispatcher) reviewPublishMany(ctx context.Context, p reviewPublishManyParams) (any, error) {
+	id := p.ThreadID
+	if len(p.Findings) == 0 {
+		return nil, fmt.Errorf("%w: at least one finding is required", domain.ErrInvalidCommand)
+	}
+	keys := make([]string, len(p.Findings))
+	seen := make(map[string]bool, len(p.Findings))
+	for i, f := range p.Findings {
+		if err := checkFinding(f); err != nil {
+			return nil, err
+		}
+		if seen[f.Key] {
+			return nil, fmt.Errorf("%w: finding %q is listed twice", domain.ErrInvalidCommand, f.Key)
+		}
+		seen[f.Key] = true
+		keys[i] = f.Key
+	}
+
+	inFlight, release, err := d.claimPublishes(id, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Read again now the keys are claimed: a publish that just finished has
+	// recorded its key.
+	st, err := d.reviewThread(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if st.PublishedURL(key) != "" {
+			return nil, fmt.Errorf("%w: finding %q is already published", domain.ErrInvalidCommand, key)
+		}
+	}
+	// Checked before posting anything, so a batch that cannot fit posts nothing.
+	if len(st.ReviewPublished)+inFlight > contracts.MaxReviewPublished {
+		return nil, fmt.Errorf("%w: a review publishes at most %d findings", domain.ErrInvalidCommand, contracts.MaxReviewPublished)
+	}
+	type target struct{ url, dir string }
+	targets := make([]target, len(p.Findings))
+	for i, f := range p.Findings {
+		url, dir, err := d.findingTarget(ctx, id, st, f.PR)
+		if err != nil {
+			return nil, err
+		}
+		targets[i] = target{url: url, dir: dir}
+	}
+
+	// A dropped socket must not stop posts halfway; the batch finishes and is
+	// recorded, and a retry will see the recorded keys.
+	bg := context.WithoutCancel(ctx)
+	links := make([]string, len(p.Findings))
+	postErrs := make([]error, len(p.Findings))
+	sem := make(chan struct{}, publishConcurrency)
+	var wg sync.WaitGroup
+	for i := range p.Findings {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			links[i], postErrs[i] = d.forgeClient().PublishFinding(bg, targets[i].dir, targets[i].url, p.Findings[i].ReviewFinding)
+		}(i)
+	}
+	wg.Wait()
+
+	results := make([]reviewPublishResult, len(p.Findings))
+	for i := range p.Findings {
+		if postErrs[i] != nil {
+			results[i] = reviewPublishResult{Key: keys[i], Error: postErrs[i].Error()}
+			continue
+		}
+		if err := d.recordPublish(bg, id, keys[i], links[i]); err != nil {
+			results[i] = reviewPublishResult{Key: keys[i], URL: links[i], Error: err.Error()}
+			continue
+		}
+		results[i] = reviewPublishResult{Key: keys[i], URL: links[i]}
+	}
+	return map[string]any{"results": results}, nil
+}
+
+// findingTarget resolves the request and checkout a finding comments on. A
+// finding that names no request, or one this review does not cover, comments
+// on the first, as the review view shows it.
+func (d *Dispatcher) findingTarget(ctx context.Context, id contracts.ThreadID, st *domain.ThreadState, pr int) (url, dir string, err error) {
+	url, dir = st.ReviewURL, d.threadWorkdir(ctx, id)
+	if pr != 0 {
 		for i := range st.Checkouts {
-			if c := &st.Checkouts[i]; scm.RequestNumber(c.URL) == p.Finding.PR {
+			if c := &st.Checkouts[i]; scm.RequestNumber(c.URL) == pr {
 				if !dirExists(c.Worktree.Path) {
 					if err := d.restoreCheckouts(ctx, st); err != nil {
-						return nil, err
+						return "", "", err
 					}
 				}
 				url, dir = c.URL, worktree.Resolve(&c.Worktree, "")
@@ -411,44 +539,48 @@ func (d *Dispatcher) reviewPublish(ctx context.Context, p reviewPublishParams) (
 		}
 	}
 	if url == "" {
-		return nil, fmt.Errorf("%w: this review was not opened on a pull or merge request", domain.ErrInvalidCommand)
+		return "", "", fmt.Errorf("%w: this review was not opened on a pull or merge request", domain.ErrInvalidCommand)
 	}
+	return url, dir, nil
+}
 
-	// A dropped socket must not stop a post halfway: the comment could reach
-	// the forge and never be recorded, and a retry would post it again.
-	bg := context.WithoutCancel(ctx)
-	link, err := d.forgeClient().PublishFinding(bg, dir, url, p.Finding.ReviewFinding)
-	if err != nil {
-		return nil, err
-	}
-	if err := d.engine.Dispatch(bg, contracts.Command{
+// recordPublish records a posted finding on the review thread, so it is never
+// posted again.
+func (d *Dispatcher) recordPublish(ctx context.Context, id contracts.ThreadID, key, link string) error {
+	if err := d.engine.Dispatch(ctx, contracts.Command{
 		ID: d.nextID(), Type: contracts.CmdReviewPublish, ThreadID: id,
 		ReviewPublished: &contracts.ReviewFindingPublished{Key: key, URL: link},
 	}); err != nil {
-		return nil, fmt.Errorf("the comment was posted at %s but could not be recorded: %w", link, err)
+		return fmt.Errorf("the comment was posted at %s but could not be recorded: %w", link, err)
 	}
-	return map[string]any{"url": link}, nil
+	return nil
 }
 
-// claimPublish marks a finding as being posted, or refuses when it already is.
+// claimPublishes marks keys as being posted, or refuses when one already is.
 // It reports how many of the thread's findings are now in flight.
-func (d *Dispatcher) claimPublish(id contracts.ThreadID, key string) (int, func(), error) {
+func (d *Dispatcher) claimPublishes(id contracts.ThreadID, keys []string) (int, func(), error) {
 	d.publishMu.Lock()
 	defer d.publishMu.Unlock()
-	if d.publishing[id][key] {
-		return 0, nil, fmt.Errorf("%w: this finding is already being published", domain.ErrInvalidCommand)
-	}
 	if d.publishing == nil {
 		d.publishing = map[contracts.ThreadID]map[string]bool{}
 	}
 	if d.publishing[id] == nil {
 		d.publishing[id] = map[string]bool{}
 	}
-	d.publishing[id][key] = true
+	for _, key := range keys {
+		if d.publishing[id][key] {
+			return 0, nil, fmt.Errorf("%w: this finding is already being published", domain.ErrInvalidCommand)
+		}
+	}
+	for _, key := range keys {
+		d.publishing[id][key] = true
+	}
 	return len(d.publishing[id]), func() {
 		d.publishMu.Lock()
 		defer d.publishMu.Unlock()
-		delete(d.publishing[id], key)
+		for _, key := range keys {
+			delete(d.publishing[id], key)
+		}
 		if len(d.publishing[id]) == 0 {
 			delete(d.publishing, id)
 		}
