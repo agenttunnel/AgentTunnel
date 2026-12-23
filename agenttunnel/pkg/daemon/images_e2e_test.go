@@ -42,7 +42,7 @@ func newImageDaemon(t *testing.T, captureFile string, supported bool) *Daemon {
 for arg in "$@"; do printf '%s\n' "$arg" >> '` + captureFile + `'; done
 printf '{"type":"text","text":"ok"}\n'`
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		args := []string{"-c", script, "sh", spec.Prompt}
+		args := []string{"-c", titleAwareScript(spec.Prompt, "Auto title", script), "sh", spec.Prompt}
 		if supported {
 			for _, img := range spec.Images {
 				args = append(args, "--file", img.Path)

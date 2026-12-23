@@ -43,9 +43,7 @@ esac`
 		t.Fatalf("build atd: %v\n%s", err, out)
 	}
 
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(script), providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(),
 		Token:    "secret",

@@ -171,8 +171,14 @@ type Runner struct {
 
 	// titleTails chains each thread's off-turn title reviews, so they run in
 	// turn order and an older turn's review cannot overwrite a newer title.
-	titleMu    sync.Mutex
-	titleTails map[contracts.ThreadID]chan struct{}
+	// titleCtx is cancelled and titleWG joined by Close so no title session
+	// outlives the runner.
+	titleMu     sync.Mutex
+	titleTails  map[contracts.ThreadID]chan struct{}
+	titleClosed bool
+	titleCtx    context.Context
+	titleCancel context.CancelFunc
+	titleWG     sync.WaitGroup
 
 	// launchTurn runs turns this Runner starts on other threads (see
 	// LaunchThreadTurnFunc); nil uses background below.
@@ -230,6 +236,7 @@ func NewRunner(d Deps) *Runner {
 		wfAskSessions: map[string][]btwExchange{},
 		launchTurn:    d.LaunchThreadTurn,
 	}
+	r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
 	r.background = New(r)
 	return r
 }
@@ -2254,20 +2261,51 @@ func (r *Runner) reviewTitle(ctx context.Context, threadID contracts.ThreadID, r
 	r.generateTitle(ctx, threadID, role, current, userMessage, summary)
 }
 
+// startTitleTask runs one background title session, tracked so Close can
+// cancel and join it. It reports false once the runner is closing.
+func (r *Runner) startTitleTask(fn func(context.Context)) bool {
+	r.titleMu.Lock()
+	if r.titleClosed {
+		r.titleMu.Unlock()
+		return false
+	}
+	if r.titleCtx == nil {
+		r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
+	}
+	ctx := r.titleCtx
+	r.titleWG.Add(1)
+	r.titleMu.Unlock()
+	go func() {
+		defer r.titleWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
 // queueTitleReview runs a title review in the background. wait, when set, is
 // the provisional start-of-turn naming; reviews for the same thread also wait
 // for the previous review, so they apply in turn order.
-func (r *Runner) queueTitleReview(threadID contracts.ThreadID, wait <-chan struct{}, run func()) {
+func (r *Runner) queueTitleReview(threadID contracts.ThreadID, wait <-chan struct{}, run func(context.Context)) {
 	r.titleMu.Lock()
+	if r.titleClosed {
+		r.titleMu.Unlock()
+		return
+	}
+	if r.titleCtx == nil {
+		r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
+	}
 	if r.titleTails == nil {
 		r.titleTails = map[contracts.ThreadID]chan struct{}{}
 	}
 	prev := r.titleTails[threadID]
 	done := make(chan struct{})
 	r.titleTails[threadID] = done
+	ctx := r.titleCtx
+	r.titleWG.Add(1)
 	r.titleMu.Unlock()
 
 	go func() {
+		defer r.titleWG.Done()
 		defer func() {
 			close(done)
 			r.titleMu.Lock()
@@ -2277,13 +2315,36 @@ func (r *Runner) queueTitleReview(threadID contracts.ThreadID, wait <-chan struc
 			r.titleMu.Unlock()
 		}()
 		if wait != nil {
-			<-wait
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return
+			}
 		}
 		if prev != nil {
-			<-prev
+			select {
+			case <-prev:
+			case <-ctx.Done():
+				return
+			}
 		}
-		run()
+		if ctx.Err() != nil {
+			return
+		}
+		run(ctx)
 	}()
+}
+
+// Close cancels and joins pending title sessions so none outlives the runner.
+func (r *Runner) Close() {
+	r.titleMu.Lock()
+	r.titleClosed = true
+	cancel := r.titleCancel
+	r.titleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	r.titleWG.Wait()
 }
 
 // cleanTitle reduces a model reply to a single short title.

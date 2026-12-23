@@ -70,7 +70,7 @@ esac`
 func newFlowDaemon(t *testing.T) *Daemon {
 	t.Helper()
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", flowScript, "sh", spec.Prompt}, PromptVia: "arg"}, nil
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareScript(spec.Prompt, "Auto title", flowScript), "sh", spec.Prompt}, PromptVia: "arg"}, nil
 	}, providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(),

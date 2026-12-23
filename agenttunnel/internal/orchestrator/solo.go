@@ -252,14 +252,16 @@ func (o *Orchestrator) startTitle(threadID contracts.ThreadID, title, userMessag
 	if isDefaultTitle(title) {
 		titleDone = make(chan struct{})
 		done := titleDone
-		go func() {
+		if !o.runner.startTitleTask(func(ctx context.Context) {
 			defer close(done)
-			o.runner.generateTitle(context.Background(), threadID, role, title, userMessage, "")
-		}()
+			o.runner.generateTitle(ctx, threadID, role, title, userMessage, "")
+		}) {
+			close(done)
+		}
 	}
 	return func(summary string) {
-		o.runner.queueTitleReview(threadID, titleDone, func() {
-			o.runner.reviewTitle(context.Background(), threadID, role, userMessage, summary)
+		o.runner.queueTitleReview(threadID, titleDone, func(ctx context.Context) {
+			o.runner.reviewTitle(ctx, threadID, role, userMessage, summary)
 		})
 	}
 }

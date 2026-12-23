@@ -37,9 +37,7 @@ func newWorktreeDaemon(t *testing.T) (*Daemon, *websocket.Conn, string) {
 
 func newWtDaemon(t *testing.T, stateDir string) *Daemon {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", wtScript}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(wtScript), providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: stateDir,
 		Token:    "secret",
