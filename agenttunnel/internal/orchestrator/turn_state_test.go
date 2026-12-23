@@ -17,7 +17,7 @@ func TestLastWaveSpawnRequestDoesNotOutliveTurn(t *testing.T) {
 	var mu sync.Mutex
 	var prompts []string
 	r, eng, ctx := newHarnessInvoking(t, func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		if spec.Role == contracts.RoleOrchestrator {
+		if spec.Role == contracts.RoleOrchestrator && !strings.Contains(spec.Prompt, "Name this coding session") {
 			mu.Lock()
 			prompts = append(prompts, spec.Prompt)
 			mu.Unlock()

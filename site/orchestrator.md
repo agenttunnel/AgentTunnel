@@ -154,7 +154,8 @@ synthesizes an outcome. Start one from the **Council** panel or with
 
 The turn ends with one final `orchestrator` message. With several leads, their
 reports are joined under each lead's name. Late peer messages and the failure
-note are appended. The daemon also retitles the thread from the summary.
+note are appended. After every turn the daemon reviews the thread's title from
+that turn's request and summary, keeping it when it still fits.
 
 While a turn runs, the daemon posts periodic status reports from the
 orchestrator (default every 60 seconds; configurable per thread in the **Models**

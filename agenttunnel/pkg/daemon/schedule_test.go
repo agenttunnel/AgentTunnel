@@ -92,15 +92,19 @@ func newScheduleDaemon(t *testing.T, stateDir string) *scheduleDaemonFixture {
 	parkScript := `while [ ! -e "$SCHED_RELEASE_DIR/release-$AT_THREAD_ID" ]; do sleep 0.05; done
 printf '{"type":"text","text":"report-%s"}\n' "$AT_THREAD_ID"`
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		f.promptsMu.Lock()
-		f.prompts[spec.ThreadID] = append(f.prompts[spec.ThreadID], harnessPrompt(spec))
-		f.promptsMu.Unlock()
 		script := runScript
-		f.parkMu.Lock()
-		if f.parked[spec.ThreadID] {
-			script = parkScript
+		if strings.Contains(spec.Prompt, "Name this coding session") {
+			script = titleAwareScript(spec.Prompt, "Auto title", runScript)
+		} else {
+			f.promptsMu.Lock()
+			f.prompts[spec.ThreadID] = append(f.prompts[spec.ThreadID], harnessPrompt(spec))
+			f.promptsMu.Unlock()
+			f.parkMu.Lock()
+			if f.parked[spec.ThreadID] {
+				script = parkScript
+			}
+			f.parkMu.Unlock()
 		}
-		f.parkMu.Unlock()
 		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script, "sh", spec.Prompt}, PromptVia: "arg"}, nil
 	}, providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{

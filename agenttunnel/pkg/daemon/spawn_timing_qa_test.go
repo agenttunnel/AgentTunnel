@@ -81,7 +81,7 @@ esac`
 
 	// The prompt rides as $1 so the lead script can log exactly what it saw.
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script, "sh", spec.Prompt}, PromptVia: "arg"}, nil
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareScript(spec.Prompt, "Auto title", script), "sh", spec.Prompt}, PromptVia: "arg"}, nil
 	}, providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(),

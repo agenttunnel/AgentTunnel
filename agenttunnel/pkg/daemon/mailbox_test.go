@@ -71,7 +71,7 @@ type mailboxThreadState struct {
 
 func TestPeerMailboxEndToEnd(t *testing.T) {
 	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", mailboxScript, "sh", spec.Prompt}, PromptVia: "arg"}, nil
+		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareScript(spec.Prompt, "Auto title", mailboxScript), "sh", spec.Prompt}, PromptVia: "arg"}, nil
 	}, providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(),

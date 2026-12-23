@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -24,13 +25,33 @@ import (
 	"github.com/agenttunnel/agenttunnel-go/internal/workflow"
 )
 
+// titleAwareWorkflowScript answers off-turn title sessions without running the
+// stage script, so stages with side effects only react to real turns.
+func titleAwareWorkflowScript(prompt, script string) string {
+	if !strings.Contains(prompt, "Name this coding session") {
+		return script
+	}
+	title := "Auto title"
+	for _, line := range strings.Split(prompt, "\n") {
+		if rest, ok := strings.CutPrefix(line, "Current title: "); ok {
+			title = strings.TrimSpace(rest)
+			break
+		}
+	}
+	frame, err := json.Marshal(map[string]string{"type": "text", "text": title})
+	if err != nil {
+		return script
+	}
+	return "printf '%s\\n' '" + strings.ReplaceAll(string(frame), "'", `'\''`) + "'"
+}
+
 // withWorkflowScript wires the opencode and codex harnesses to one shell
 // script, so a run can put its stages on different harnesses. The script
 // answers by the role marker in each stage's instructions.
 func (f *wtFixture) withWorkflowScript(script string) {
 	driverFor := func(h contracts.Harness) providers.Driver {
 		return providers.NewGenericDriver(h, "sh", func(spec providers.SessionSpec) (providers.CommandSpec, error) {
-			return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script, spec.Prompt}, PromptVia: "arg"}, nil
+			return providers.CommandSpec{Binary: "sh", Args: []string{"-c", titleAwareWorkflowScript(spec.Prompt, script), spec.Prompt}, PromptVia: "arg"}, nil
 		}, providers.JSONLineTranslator{})
 	}
 	runner := orchestrator.NewRunner(orchestrator.Deps{

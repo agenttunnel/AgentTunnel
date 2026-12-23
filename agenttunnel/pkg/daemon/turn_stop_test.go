@@ -29,9 +29,7 @@ func newSlowDaemon(t *testing.T) *Daemon {
 // newScriptedDaemon boots a daemon whose every agent runs script under sh.
 func newScriptedDaemon(t *testing.T, script string) *Daemon {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(script), providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(),
 		Token:    "secret",

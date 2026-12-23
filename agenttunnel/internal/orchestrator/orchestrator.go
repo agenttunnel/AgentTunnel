@@ -661,7 +661,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 
 	// A thread that still carries its placeholder name is titled right away,
 	// from the first prompt alone, off the turn so it cannot delay the reply.
-	// The cycle's summary refines it once the turn lands.
+	// Every turn then reviews the title, waiting for that naming first.
 	retitle := o.startTitle(threadID, state.Title, userMessage)
 
 	t := turn{threadID: threadID, role: role, message: userMessage, images: images, leads: make([]contracts.AgentID, state.LeadCount()), mu: &sync.Mutex{},
@@ -840,6 +840,7 @@ func (o *Orchestrator) RunTurn(ctx context.Context, threadID contracts.ThreadID,
 	for _, id := range t.leads {
 		o.runner.setStatus(ctx, threadID, id, contracts.AgentSucceeded, "")
 	}
+	// Every turn reviews the title from the prompt plus what the team did.
 	retitle(finalText)
 	return nil
 }

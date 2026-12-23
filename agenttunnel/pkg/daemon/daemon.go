@@ -429,6 +429,9 @@ func (d *Daemon) Close() {
 	if d.Relay != nil {
 		d.Relay.Close()
 	}
+	if d.Runner != nil {
+		d.Runner.Close()
+	}
 	if d.Actions != nil {
 		d.Actions.Log("daemon.stop", nil)
 		_ = d.Actions.Close()

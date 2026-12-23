@@ -169,6 +169,17 @@ type Runner struct {
 	// curator single-flights the auto context manager per thread.
 	curator contextCurator
 
+	// titleTails chains each thread's off-turn title reviews, so they run in
+	// turn order and an older turn's review cannot overwrite a newer title.
+	// titleCtx is cancelled and titleWG joined by Close so no title session
+	// outlives the runner.
+	titleMu     sync.Mutex
+	titleTails  map[contracts.ThreadID]chan struct{}
+	titleClosed bool
+	titleCtx    context.Context
+	titleCancel context.CancelFunc
+	titleWG     sync.WaitGroup
+
 	// launchTurn runs turns this Runner starts on other threads (see
 	// LaunchThreadTurnFunc); nil uses background below.
 	launchTurn LaunchThreadTurnFunc
@@ -225,6 +236,7 @@ func NewRunner(d Deps) *Runner {
 		wfAskSessions: map[string][]btwExchange{},
 		launchTurn:    d.LaunchThreadTurn,
 	}
+	r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
 	r.background = New(r)
 	return r
 }
@@ -2146,8 +2158,8 @@ func (r *Runner) HasSteering(threadID contracts.ThreadID) bool {
 
 // titleRuntimeFor is generateTitle's runtime resolution: the thread's solo
 // runtime when set — a solo thread names itself on its own harness instead of
-// quietly running the orchestrator role's — or its first planner's, falling
-// back to the role's.
+// quietly running the orchestrator role's — or its first planner's or its
+// designer's, falling back to the role's.
 func (r *Runner) titleRuntimeFor(ctx context.Context, threadID contracts.ThreadID, role contracts.Role) (contracts.Harness, string, string) {
 	if r.engine != nil {
 		if st, err := r.engine.State(ctx, threadID); err == nil && st != nil {
@@ -2160,21 +2172,29 @@ func (r *Runner) titleRuntimeFor(ctx context.Context, threadID contracts.ThreadI
 				rt := st.PlanRuntimes[0]
 				return rt.Harness, rt.Model, rt.Variant
 			}
+			// A design thread names itself on its designer's runtime.
+			if st.DesignRuntime != nil {
+				rt := *st.DesignRuntime
+				return rt.Harness, rt.Model, rt.Variant
+			}
 		}
 	}
 	return r.roleRuntimeFor(ctx, threadID, role)
 }
 
-// generateTitle asks the orchestrator's model to name the session. It is
-// invoked at the start of the first turn (prompt only) and again when that turn
-// completes (prompt plus the cycle's summary). It runs off the turn so it
-// cannot delay the reply.
-func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID, role contracts.Role, userMessage, summary string) {
+// generateTitle asks the orchestrator's model to name the session, or to
+// review its current title once it has one. It runs off the turn so it cannot
+// delay the reply. A review that keeps the current title dispatches no rename.
+func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID, role contracts.Role, currentTitle, userMessage, summary string) {
 	harness, model, variant := r.titleRuntimeFor(ctx, threadID, role)
 	if !r.harnessAllowed(harness) {
 		return
 	}
 
+	prompt := BuildTitlePrompt(userMessage, summary)
+	if !isDefaultTitle(currentTitle) {
+		prompt = BuildTitleReviewPrompt(currentTitle, userMessage, summary)
+	}
 	const orchAgent = contracts.AgentID("agent-orchestrator")
 	spec := providers.SessionSpec{
 		AgentID:  orchAgent,
@@ -2183,7 +2203,7 @@ func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID,
 		Harness:  harness,
 		Model:    model,
 		Variant:  variant,
-		Prompt:   BuildTitlePrompt(userMessage, summary),
+		Prompt:   prompt,
 		Workdir:  r.workdirFor(ctx, threadID),
 		Env:      r.toolEnv(threadID, orchAgent),
 	}
@@ -2215,12 +2235,116 @@ func (r *Runner) generateTitle(ctx context.Context, threadID contracts.ThreadID,
 	if title == "" || title == contracts.DefaultThreadTitle {
 		return
 	}
+	if title == strings.TrimSpace(currentTitle) {
+		return
+	}
+	// The user may have renamed the thread while the model was answering; the
+	// earlier title decision must not overwrite that rename.
+	if state, err := r.engine.State(ctx, threadID); err == nil && state != nil && state.Title != strings.TrimSpace(currentTitle) {
+		return
+	}
 	_ = r.engine.Dispatch(ctx, contracts.Command{
 		ID:       r.nextID(),
 		Type:     contracts.CmdThreadRename,
 		ThreadID: threadID,
 		Title:    title,
 	})
+}
+
+// reviewTitle reads the thread's latest title and asks the model to review it
+// against the completed turn.
+func (r *Runner) reviewTitle(ctx context.Context, threadID contracts.ThreadID, role contracts.Role, userMessage, summary string) {
+	current := ""
+	if state, err := r.engine.State(ctx, threadID); err == nil && state != nil {
+		current = state.Title
+	}
+	r.generateTitle(ctx, threadID, role, current, userMessage, summary)
+}
+
+// startTitleTask runs one background title session, tracked so Close can
+// cancel and join it. It reports false once the runner is closing.
+func (r *Runner) startTitleTask(fn func(context.Context)) bool {
+	r.titleMu.Lock()
+	if r.titleClosed {
+		r.titleMu.Unlock()
+		return false
+	}
+	if r.titleCtx == nil {
+		r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
+	}
+	ctx := r.titleCtx
+	r.titleWG.Add(1)
+	r.titleMu.Unlock()
+	go func() {
+		defer r.titleWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
+// queueTitleReview runs a title review in the background. wait, when set, is
+// the provisional start-of-turn naming; reviews for the same thread also wait
+// for the previous review, so they apply in turn order.
+func (r *Runner) queueTitleReview(threadID contracts.ThreadID, wait <-chan struct{}, run func(context.Context)) {
+	r.titleMu.Lock()
+	if r.titleClosed {
+		r.titleMu.Unlock()
+		return
+	}
+	if r.titleCtx == nil {
+		r.titleCtx, r.titleCancel = context.WithCancel(context.Background())
+	}
+	if r.titleTails == nil {
+		r.titleTails = map[contracts.ThreadID]chan struct{}{}
+	}
+	prev := r.titleTails[threadID]
+	done := make(chan struct{})
+	r.titleTails[threadID] = done
+	ctx := r.titleCtx
+	r.titleWG.Add(1)
+	r.titleMu.Unlock()
+
+	go func() {
+		defer r.titleWG.Done()
+		defer func() {
+			close(done)
+			r.titleMu.Lock()
+			if r.titleTails[threadID] == done {
+				delete(r.titleTails, threadID)
+			}
+			r.titleMu.Unlock()
+		}()
+		if wait != nil {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if prev != nil {
+			select {
+			case <-prev:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		run(ctx)
+	}()
+}
+
+// Close cancels and joins pending title sessions so none outlives the runner.
+func (r *Runner) Close() {
+	r.titleMu.Lock()
+	r.titleClosed = true
+	cancel := r.titleCancel
+	r.titleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	r.titleWG.Wait()
 }
 
 // cleanTitle reduces a model reply to a single short title.

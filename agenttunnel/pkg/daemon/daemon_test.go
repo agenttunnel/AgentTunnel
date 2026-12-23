@@ -22,6 +22,39 @@ fi
 printf '{"type":"text","text":"report-%s"}\n' "$AT_PASS"
 printf '{"usage":{"input_tokens":3,"output_tokens":2}}\n'`
 
+// titleAwareScript answers off-turn title sessions the way a sensible model
+// would — echoing the current title on a review, or naming a fresh thread —
+// and otherwise returns normal. Harnesses with side effects (writing files,
+// recording prompts) must not run on a title session.
+func titleAwareScript(prompt, fresh, normal string) string {
+	if !strings.Contains(prompt, "Name this coding session") {
+		return normal
+	}
+	title := fresh
+	for _, line := range strings.Split(prompt, "\n") {
+		if rest, ok := strings.CutPrefix(line, "Current title: "); ok {
+			title = strings.TrimSpace(rest)
+			break
+		}
+	}
+	frame, err := json.Marshal(map[string]string{"type": "text", "text": title})
+	if err != nil {
+		return normal
+	}
+	return "printf '%s\\n' '" + strings.ReplaceAll(string(frame), "'", `'\''`) + "'"
+}
+
+// titleAwareStdin wraps a stdin-delivered script with titleAwareScript.
+func titleAwareStdin(script string) providers.InvocationFunc {
+	return func(spec providers.SessionSpec) (providers.CommandSpec, error) {
+		return providers.CommandSpec{
+			Binary:    "sh",
+			Args:      []string{"-c", titleAwareScript(spec.Prompt, "Auto title", script)},
+			PromptVia: "stdin",
+		}, nil
+	}
+}
+
 func newTestDaemon(t *testing.T) *Daemon {
 	t.Helper()
 	return newTestDaemonWith(t, Options{})
@@ -31,9 +64,7 @@ func newTestDaemon(t *testing.T) *Daemon {
 // option (e.g. the WhatsApp adapter) while sharing the scripted harness.
 func newTestDaemonWith(t *testing.T, opts Options) *Daemon {
 	t.Helper()
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", e2eScript}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(e2eScript), providers.JSONLineTranslator{})
 	opts.StateDir = t.TempDir()
 	opts.Token = "secret"
 	opts.Registry = providers.NewRegistry(driver)

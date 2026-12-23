@@ -28,10 +28,7 @@ func TestAutopilotOverRPC(t *testing.T) {
 	}))
 	defer decisions.Close()
 
-	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", func(providers.SessionSpec) (providers.CommandSpec, error) {
-		script := `echo x > auth.go; printf '{"type":"text","text":"done"}\n'`
-		return providers.CommandSpec{Binary: "sh", Args: []string{"-c", script}, PromptVia: "stdin"}, nil
-	}, providers.JSONLineTranslator{})
+	driver := providers.NewGenericDriver(contracts.HarnessOpenCode, "sh", titleAwareStdin(`echo x > auth.go; printf '{"type":"text","text":"done"}\n'`), providers.JSONLineTranslator{})
 	d, err := New(context.Background(), Options{
 		StateDir: t.TempDir(), Token: "secret", Registry: providers.NewRegistry(driver),
 		Config: orchestrator.Config{MaxPasses: 1, MaxConcurrency: 2},
