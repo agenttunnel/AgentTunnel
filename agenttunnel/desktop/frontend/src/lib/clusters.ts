@@ -296,6 +296,25 @@ export function workloadStatusCounts(ov: ClusterOverview): Record<string, number
   return out;
 }
 
+const ATTENTION_WORKLOAD_RANK: Record<string, number> = {
+  failed: 0,
+  degraded: 1,
+  progressing: 2,
+  paused: 3,
+};
+
+/** Workloads needing attention, most severe first. Same-status order is kept. */
+export function attentionWorkloads(workloads: WorkloadSummary[]): WorkloadSummary[] {
+  return workloads
+    .filter((w) => w.status in ATTENTION_WORKLOAD_RANK)
+    .sort((a, b) => ATTENTION_WORKLOAD_RANK[a.status] - ATTENTION_WORKLOAD_RANK[b.status]);
+}
+
+/** Total workloads needing attention; counts cover the cluster before list truncation. */
+export function attentionWorkloadCount(counts: Record<string, number>): number {
+  return Object.keys(ATTENTION_WORKLOAD_RANK).reduce((sum, status) => sum + (counts[status] ?? 0), 0);
+}
+
 /** The one-line verdict a cluster card or detail header shows. */
 export function clusterHealth(ov: ClusterOverview | undefined, error?: string | null): ClusterHealth {
   const empty = { problems: 0, degraded: 0, advancing: 0, warnings: 0, partialErrors: 0 };

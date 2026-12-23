@@ -12,6 +12,8 @@ import type { Rpc } from "../lib/rpc";
 import { useEscapeClose } from "../lib/escape";
 import { tabProps } from "../lib/tabProps";
 import {
+  attentionWorkloadCount,
+  attentionWorkloads,
   clusterHealth,
   clusterLabelPairs,
   clusterMatchesQuery,
@@ -56,6 +58,7 @@ type ClustersPageProps = {
 
 const OVERVIEW_AT_ONCE = 3;
 const OVERVIEW_ROWS_CAP = 25;
+const OVERVIEW_ATTENTION_CAP = 8;
 const NAMESPACE_ROWS_CAP = 30;
 const PICKER_ROWS_CAP = 80;
 
@@ -436,7 +439,6 @@ type ClusterDetailProps = {
   syncing: boolean;
   onRefresh: () => void;
   onSync: () => void;
-  onBack: () => void;
   onAsk: (req: ContextRequest, question: string) => Promise<void>;
   onSendContext: (req: ContextRequest) => Promise<void>;
 };
@@ -450,7 +452,6 @@ function ClusterDetail({
   syncing,
   onRefresh,
   onSync,
-  onBack,
   onAsk,
   onSendContext,
 }: ClusterDetailProps) {
@@ -621,12 +622,10 @@ function ClusterDetail({
   const counts = overview ? workloadStatusCounts(overview) : undefined;
   const degradedWorkloads = counts ? (counts.degraded ?? 0) + (counts.failed ?? 0) : 0;
   const advancingWorkloads = counts ? (counts.progressing ?? 0) + (counts.paused ?? 0) : 0;
-  const attention: WorkloadSummary[] = [];
-  if (overview) {
-    for (const w of overview.workloads) {
-      if (["degraded", "progressing", "paused", "failed"].includes(w.status)) attention.push(w);
-    }
-  }
+  const attention = overview ? attentionWorkloads(overview.workloads) : [];
+  const attentionTotal = counts ? attentionWorkloadCount(counts) : attention.length;
+  const shownAttention = attention.slice(0, OVERVIEW_ATTENTION_CAP);
+  const shownProblems = overview ? overview.problems.slice(0, OVERVIEW_ATTENTION_CAP) : [];
 
   const unavailablePanel = (
     <div className="k8s-panel k8s-unavailable">
@@ -732,6 +731,97 @@ function ClusterDetail({
           onClick={() => openResource("services")}
         />
       </div>
+      {(attentionTotal > 0 || overview.problems.length > 0) && (
+        <div className="k8s-overview-grid">
+          {attentionTotal > 0 && (
+            <section className="k8s-section">
+              <div className="k8s-section-head">
+                <h4>Workloads needing attention</h4>
+                <button
+                  className="ghost sm"
+                  onClick={() => openResource("deployments")}
+                  title="Open Resources and pick a workload kind"
+                >
+                  Resources →
+                </button>
+              </div>
+              {shownAttention.length > 0 && (
+                <div className="k8s-table-wrap">
+                  <table className="k8s-table">
+                    <thead>
+                      <tr>
+                        <th>Kind</th>
+                        <th>Namespace</th>
+                        <th>Name</th>
+                        <th>Ready</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shownAttention.map((w) => (
+                        <tr
+                          key={`${w.kind}/${w.namespace}/${w.name}`}
+                          className="k8s-click-row"
+                          {...rowProps(() => inspectRow(workloadResource(w.kind), workloadRowOf(w)))}
+                        >
+                          <td>{w.kind}</td>
+                          <td className="k8s-mono">{w.namespace || "—"}</td>
+                          <td className="k8s-mono k8s-row-name">{w.name}</td>
+                          <td className="k8s-mono">
+                            {w.ready}/{w.desired}
+                          </td>
+                          <td>
+                            <span className={`k8s-pill ${workloadTone(w.status)}`}>{w.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {attentionTotal > shownAttention.length && (
+                <p className="hint k8s-more">
+                  {attentionTotal - shownAttention.length} more — open Resources and pick a workload kind to see them.
+                </p>
+              )}
+            </section>
+          )}
+          {overview.problems.length > 0 && (
+            <section className="k8s-section">
+              <div className="k8s-section-head">
+                <h4>
+                  Unhealthy pods{problemCount > overview.problems.length ? ` (${overview.problems.length} of ${problemCount})` : ` (${problemCount})`}
+                </h4>
+                <button className="ghost sm" onClick={() => openResource("pods")}>
+                  All pods →
+                </button>
+              </div>
+              <ul className="k8s-issues">
+                {shownProblems.map((p) => {
+                  const row = podIssueRowOf(p);
+                  return (
+                    <li key={`${p.namespace}/${p.name}`}>
+                      <button className="k8s-issue" onClick={() => inspectRow("pods", row)}>
+                        <ToneDot tone={issueTone(p.reason || p.phase)} />
+                        <span className="k8s-issue-name k8s-mono">
+                          {p.namespace}/{p.name}
+                        </span>
+                        <span className={`k8s-pill ${issueTone(p.reason || p.phase)}`}>{p.reason || p.phase}</span>
+                        <span className="k8s-issue-meta">
+                          {[p.restarts > 0 ? `${p.restarts} restarts` : "", p.node ? `node ${p.node}` : ""].filter(Boolean).join(" · ")}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {problemCount > shownProblems.length && (
+                <p className="hint k8s-more">… and {problemCount - shownProblems.length} more — open All pods to see them.</p>
+              )}
+            </section>
+          )}
+        </div>
+      )}
       {overview.nodeList.length > 0 && (
         <section className="k8s-section">
           <div className="k8s-section-head">
@@ -780,149 +870,83 @@ function ClusterDetail({
           )}
         </section>
       )}
-      {attention.length > 0 && (
-        <section className="k8s-section">
-          <div className="k8s-section-head">
-            <h4>Workloads needing attention</h4>
-            <button className="ghost sm" onClick={() => openResource("deployments")}>
-              All workloads →
-            </button>
-          </div>
-          <div className="k8s-table-wrap">
-            <table className="k8s-table">
-              <thead>
-                <tr>
-                  <th>Kind</th>
-                  <th>Namespace</th>
-                  <th>Name</th>
-                  <th>Ready</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {attention.slice(0, 20).map((w) => (
-                  <tr
-                    key={`${w.kind}/${w.namespace}/${w.name}`}
-                    className="k8s-click-row"
-                    {...rowProps(() => inspectRow(workloadResource(w.kind), workloadRowOf(w)))}
-                  >
-                    <td>{w.kind}</td>
-                    <td className="k8s-mono">{w.namespace || "—"}</td>
-                    <td className="k8s-mono">{w.name}</td>
-                    <td className="k8s-mono">
-                      {w.ready}/{w.desired}
-                    </td>
-                    <td>
-                      <span className={`k8s-pill ${workloadTone(w.status)}`}>{w.status}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {attention.length > 20 && <p className="hint k8s-more">{attention.length - 20} more — open Resources to see all.</p>}
-        </section>
-      )}
-      {overview.namespaces.length > 0 && (
-        <section className="k8s-section">
-          <div className="k8s-section-head">
-            <h4>Namespaces</h4>
-            <button className="ghost sm" onClick={() => openResource("namespaces")}>
-              All namespaces →
-            </button>
-          </div>
-          <div className="k8s-table-wrap">
-            <table className="k8s-table">
-              <thead>
-                <tr>
-                  <th>Namespace</th>
-                  <th>Status</th>
-                  <th>Pods</th>
-                  <th>Workloads</th>
-                  <th>Issues</th>
-                </tr>
-              </thead>
-              <tbody>
-                {overview.namespaces.slice(0, NAMESPACE_ROWS_CAP).map((ns) => (
-                  <tr key={ns.name} className="k8s-click-row" {...rowProps(() => openResource("pods", ns.name))}>
-                    <td className="k8s-mono">{ns.name}</td>
-                    <td>
-                      <span className="k8s-pill">{ns.status || "Active"}</span>
-                    </td>
-                    <td className="k8s-mono">{ns.pods}</td>
-                    <td className="k8s-mono">{ns.workloads}</td>
-                    <td className={`k8s-mono${ns.issues > 0 ? " k8s-err-text" : ""}`}>{ns.issues}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {overview.namespaces.length > NAMESPACE_ROWS_CAP && (
-            <p className="hint k8s-more">{overview.namespaces.length - NAMESPACE_ROWS_CAP} more namespaces…</p>
+      {(overview.namespaces.length > 0 || overview.warnings.length > 0) && (
+        <div className="k8s-overview-grid">
+          {overview.namespaces.length > 0 && (
+            <section className="k8s-section">
+              <div className="k8s-section-head">
+                <h4>Namespaces</h4>
+                <button className="ghost sm" onClick={() => openResource("namespaces")}>
+                  All namespaces →
+                </button>
+              </div>
+              <div className="k8s-table-wrap">
+                <table className="k8s-table">
+                  <thead>
+                    <tr>
+                      <th>Namespace</th>
+                      <th>Status</th>
+                      <th>Pods</th>
+                      <th>Workloads</th>
+                      <th>Issues</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overview.namespaces.slice(0, NAMESPACE_ROWS_CAP).map((ns) => (
+                      <tr key={ns.name} className="k8s-click-row" {...rowProps(() => openResource("pods", ns.name))}>
+                        <td className="k8s-mono">{ns.name}</td>
+                        <td>
+                          <span className="k8s-pill">{ns.status || "Active"}</span>
+                        </td>
+                        <td className="k8s-mono">{ns.pods}</td>
+                        <td className="k8s-mono">{ns.workloads}</td>
+                        <td className={`k8s-mono${ns.issues > 0 ? " k8s-err-text" : ""}`}>{ns.issues}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {overview.namespaces.length > NAMESPACE_ROWS_CAP && (
+                <p className="hint k8s-more">{overview.namespaces.length - NAMESPACE_ROWS_CAP} more namespaces…</p>
+              )}
+            </section>
           )}
-        </section>
-      )}
-      {overview.problems.length > 0 && (
-        <section className="k8s-section">
-          <div className="k8s-section-head">
-            <h4>
-              Unhealthy pods{problemCount > overview.problems.length ? ` (${overview.problems.length} of ${problemCount})` : ` (${problemCount})`}
-            </h4>
-            <button className="ghost sm" onClick={() => openResource("pods")}>
-              All pods →
-            </button>
-          </div>
-          <ul className="k8s-issues">
-            {overview.problems.slice(0, 15).map((p) => {
-              const row = podIssueRowOf(p);
-              return (
-                <li key={`${p.namespace}/${p.name}`}>
-                  <button className="k8s-issue" onClick={() => inspectRow("pods", row)}>
-                    <ToneDot tone={issueTone(p.reason || p.phase)} />
-                    <span className="k8s-issue-name k8s-mono">
-                      {p.namespace}/{p.name}
+          {overview.warnings.length > 0 && (
+            <section className="k8s-section">
+              <div className="k8s-section-head">
+                <h4>Recent warning events</h4>
+                <button className="ghost sm" onClick={() => openResource("events")}>
+                  All events →
+                </button>
+              </div>
+              <ul className="k8s-events">
+                {overview.warnings.slice(0, OVERVIEW_ATTENTION_CAP).map((e, i) => (
+                  <li key={`${e.reason}-${e.name ?? ""}-${i}`} className="k8s-event">
+                    <span className="k8s-pill warn">{e.reason}</span>
+                    <span className="k8s-event-body">
+                      <span className="k8s-event-msg">{e.message}</span>
+                      <span className="k8s-event-meta">
+                        {[
+                          e.namespace,
+                          [e.kind, e.name].filter(Boolean).join("/"),
+                          e.count && e.count > 1 ? `x${e.count}` : "",
+                          e.lastSeen ? formatAge(e.lastSeen) : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </span>
-                    <span className={`k8s-pill ${issueTone(p.reason || p.phase)}`}>{p.reason || p.phase}</span>
-                    <span className="k8s-issue-meta">
-                      {[p.restarts > 0 ? `${p.restarts} restarts` : "", p.node ? `node ${p.node}` : ""].filter(Boolean).join(" · ")}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {problemCount > 15 && <p className="hint k8s-more">… and {problemCount - 15} more.</p>}
-        </section>
-      )}
-      {overview.warnings.length > 0 && (
-        <section className="k8s-section">
-          <div className="k8s-section-head">
-            <h4>Recent warning events</h4>
-            <button className="ghost sm" onClick={() => openResource("events")}>
-              All events →
-            </button>
-          </div>
-          <ul className="k8s-events">
-            {overview.warnings.slice(0, 12).map((e, i) => (
-              <li key={`${e.reason}-${e.name ?? ""}-${i}`} className="k8s-event">
-                <span className="k8s-pill warn">{e.reason}</span>
-                <span className="k8s-event-body">
-                  <span className="k8s-event-msg">{e.message}</span>
-                  <span className="k8s-event-meta">
-                    {[
-                      e.namespace,
-                      [e.kind, e.name].filter(Boolean).join("/"),
-                      e.count && e.count > 1 ? `x${e.count}` : "",
-                      e.lastSeen ? formatAge(e.lastSeen) : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
+                  </li>
+                ))}
+              </ul>
+              {overview.warnings.length > OVERVIEW_ATTENTION_CAP && (
+                <p className="hint k8s-more">
+                  Showing the first {OVERVIEW_ATTENTION_CAP} — open All events to see more.
+                </p>
+              )}
+            </section>
+          )}
+        </div>
       )}
     </>
   );
@@ -941,81 +965,85 @@ function ClusterDetail({
   const resourcesPane = (
     <>
       <div className="k8s-explorer-toolbar">
-        <select
-          className="k8s-kind-select"
-          value={customOpen ? "__custom__" : resourceKind}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (value === "__custom__") {
-              setCustomOpen(true);
-              return;
+        <div className="k8s-explorer-filters">
+          <select
+            className="k8s-kind-select"
+            value={customOpen ? "__custom__" : resourceKind}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value === "__custom__") {
+                setCustomOpen(true);
+                return;
+              }
+              setCustomOpen(false);
+              setSelectedRow(null);
+              setResourceKind(value);
+              setResourceQuery("");
+            }}
+            aria-label="Resource kind"
+          >
+            {kindGroups.map(({ group, kinds }) => (
+              <optgroup key={group} label={group}>
+                {kinds.map((k) => (
+                  <option key={k.value} value={k.value}>
+                    {k.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            <option value="__custom__">Other resource…</option>
+          </select>
+          <select
+            className="k8s-ns-select"
+            value={namespaced ? namespace : ""}
+            onChange={(e) => {
+              setNamespace(e.target.value);
+              setSelectedRow(null);
+            }}
+            disabled={!namespaced}
+            title={namespaced ? "Filter by namespace" : "This resource is cluster-scoped"}
+            aria-label="Namespace"
+          >
+            <option value="">All namespaces</option>
+            {namespaceChoices.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <input
+            className="k8s-resource-search"
+            placeholder={`Filter ${kind.label.toLowerCase()}…`}
+            value={resourceQuery}
+            onChange={(e) => setResourceQuery(e.target.value)}
+            aria-label="Filter resources"
+          />
+        </div>
+        <div className="k8s-explorer-actions">
+          <button
+            className="ghost sm"
+            onClick={() => setResourcesReload((n) => n + 1)}
+            disabled={resourcesLoading}
+            title="Refresh this resource list"
+          >
+            {resourcesLoading && resources ? "Refreshing…" : "Refresh"}
+          </button>
+          <button
+            className="sm"
+            onClick={() =>
+              void runAction("send-list", () =>
+                onSendContext({
+                  cluster: cluster.name,
+                  resource: resourceKind,
+                  namespace: effectiveNamespace || undefined,
+                }),
+              )
             }
-            setCustomOpen(false);
-            setSelectedRow(null);
-            setResourceKind(value);
-            setResourceQuery("");
-          }}
-          aria-label="Resource kind"
-        >
-          {kindGroups.map(({ group, kinds }) => (
-            <optgroup key={group} label={group}>
-              {kinds.map((k) => (
-                <option key={k.value} value={k.value}>
-                  {k.label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-          <option value="__custom__">Other resource…</option>
-        </select>
-        <select
-          className="k8s-ns-select"
-          value={namespaced ? namespace : ""}
-          onChange={(e) => {
-            setNamespace(e.target.value);
-            setSelectedRow(null);
-          }}
-          disabled={!namespaced}
-          title={namespaced ? "Filter by namespace" : "This resource is cluster-scoped"}
-          aria-label="Namespace"
-        >
-          <option value="">All namespaces</option>
-          {namespaceChoices.map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-        <input
-          className="k8s-resource-search"
-          placeholder={`Filter ${kind.label.toLowerCase()}…`}
-          value={resourceQuery}
-          onChange={(e) => setResourceQuery(e.target.value)}
-          aria-label="Filter resources"
-        />
-        <button
-          className="ghost sm"
-          onClick={() => setResourcesReload((n) => n + 1)}
-          disabled={resourcesLoading}
-          title="Refresh this resource list"
-        >
-          {resourcesLoading && resources ? "Refreshing…" : "Refresh"}
-        </button>
-        <button
-          className="sm"
-          onClick={() =>
-            void runAction("send-list", () =>
-              onSendContext({
-                cluster: cluster.name,
-                resource: resourceKind,
-                namespace: effectiveNamespace || undefined,
-              }),
-            )
-          }
-          disabled={busy !== null}
-        >
-          {busy === "send-list" ? "Preparing…" : "Send list to thread"}
-        </button>
+            disabled={busy !== null}
+          >
+            {busy === "send-list" ? "Preparing…" : "Send list to thread"}
+          </button>
+        </div>
       </div>
       {customOpen && (
         <form
@@ -1205,55 +1233,44 @@ function ClusterDetail({
     </>
   );
 
+  const metaBits = [
+    cluster.teleportCluster ? `Teleport cluster ${cluster.teleportCluster}` : "",
+    cluster.proxy ? `via ${cluster.proxy}` : "",
+    cluster.context ? `context ${cluster.context}` : "",
+    cluster.server ? hostOf(cluster.server) : "",
+    overview?.version ? `Kubernetes ${overview.version}` : "",
+    overview?.fetchedAt ? `snapshot ${formatAge(overview.fetchedAt)}${loading ? " · refreshing…" : ""}` : "",
+    ...clusterLabelPairs(cluster.labels).map((b) => `${b.key}=${b.value}`),
+  ].filter(Boolean);
+
   return (
     <div className="k8s-detail">
-      <div className="k8s-detail-head">
-        <div className="k8s-detail-title">
-          <button className="ghost sm k8s-back" onClick={onBack}>
-            ← All clusters
-          </button>
+      <header className="k8s-detail-header">
+        <div className="k8s-detail-head">
           <div className="k8s-title-row">
             <ToneDot tone={health.tone} />
             <h3>{cluster.name}</h3>
+            {cluster.accessible && <span className={`k8s-tone ${health.tone}`}>{health.label}</span>}
             {cluster.source === "teleport" && <span className="k8s-chip accent">Teleport</span>}
             {cluster.current && <span className="k8s-chip">current context</span>}
             {cluster.selected && <span className="k8s-chip">tsh selected</span>}
-            {clusterLabelPairs(cluster.labels).map((b) => (
-              <span key={b.key} className="k8s-chip">
-                {b.key}={b.value}
-              </span>
-            ))}
           </div>
-          <p className="k8s-meta">
-            {[
-              cluster.teleportCluster ? `Teleport cluster ${cluster.teleportCluster}` : "",
-              cluster.proxy ? `via ${cluster.proxy}` : "",
-              cluster.context ? `context ${cluster.context}` : "",
-              cluster.server ? hostOf(cluster.server) : "",
-            ]
-              .filter(Boolean)
-              .join(" · ") || "kubeconfig cluster"}
-            {overview?.version && <> · Kubernetes {overview.version}</>}
-            {overview?.fetchedAt && (
-              <>
-                {" · "}snapshot {formatAge(overview.fetchedAt)}
-                {loading ? " · refreshing…" : ""}
-              </>
-            )}
-          </p>
-        </div>
-        {cluster.accessible && (
-          <div className="k8s-detail-actions">
-            <button className="ghost sm" onClick={onRefresh} disabled={loading}>
-              {loading ? "Refreshing…" : "Refresh health"}
-            </button>
-            <button
-              className="sm"
-              onClick={() => void runAction("send", () => onSendContext({ cluster: cluster.name }))}
-              disabled={busy !== null}
-            >
-              {busy === "send" ? "Preparing…" : "Send to thread"}
-            </button>
+          {cluster.accessible && (
+            <div className="k8s-detail-actions">
+              <button className="ghost sm" onClick={onRefresh} disabled={loading}>
+                {loading ? "Refreshing…" : "Refresh health"}
+              </button>
+              <button
+                className="sm"
+                onClick={() => void runAction("send", () => onSendContext({ cluster: cluster.name }))}
+                disabled={busy !== null}
+              >
+                {busy === "send" ? "Preparing…" : "Send to thread"}
+              </button>
+            </div>
+          )}
+          <p className="k8s-meta">{metaBits.join(" · ") || "kubeconfig cluster"}</p>
+          {cluster.accessible && (
             <form className="k8s-ask" onSubmit={submitAsk}>
               <input
                 value={ask}
@@ -1265,13 +1282,9 @@ function ClusterDetail({
                 {busy === "ask" ? "Starting…" : "Ask AI"}
               </button>
             </form>
-          </div>
-        )}
-      </div>
-      {!cluster.accessible ? (
-        unavailablePanel
-      ) : (
-        <>
+          )}
+        </div>
+        {cluster.accessible && (
           <div className="k8s-tabs" role="tablist" aria-label="Cluster views">
             <div className={`tab${tab === "overview" ? " on" : ""}`} {...tabProps(tab === "overview", () => setTab("overview"))}>
               Overview
@@ -1280,8 +1293,12 @@ function ClusterDetail({
               Resources
             </div>
           </div>
-          <div className="k8s-tab-body">{tab === "overview" ? overviewPane : resourcesPane}</div>
-        </>
+        )}
+      </header>
+      {!cluster.accessible ? (
+        unavailablePanel
+      ) : (
+        <div className="k8s-tab-body">{tab === "overview" ? overviewPane : resourcesPane}</div>
       )}
     </div>
   );
@@ -1604,22 +1621,24 @@ export const ClustersPage = memo(function ClustersPage({
           placeholder="Filter clusters…"
           aria-label="Filter clusters"
         />
-        <button
-          className="ghost sm"
-          onClick={() => void loadList(true)}
-          disabled={listLoading}
-          title="Refresh clusters and health"
-        >
-          {listLoading ? "Refreshing…" : "Refresh"}
-        </button>
-        <button
-          className="sm"
-          onClick={() => void syncTeleport()}
-          disabled={syncing || !teleport?.available || listLoading}
-          title="Run tsh kube login --all into AgentTunnel's own kubeconfig"
-        >
-          {syncing ? "Syncing Teleport…" : "Sync Teleport"}
-        </button>
+        <div className="k8s-toolbar-actions">
+          <button
+            className="ghost sm"
+            onClick={() => void loadList(true)}
+            disabled={listLoading}
+            title="Refresh clusters and health"
+          >
+            {listLoading ? "Refreshing…" : "Refresh"}
+          </button>
+          <button
+            className="sm"
+            onClick={() => void syncTeleport()}
+            disabled={syncing || !teleport?.available || listLoading}
+            title="Run tsh kube login --all into AgentTunnel's own kubeconfig"
+          >
+            {syncing ? "Syncing Teleport…" : "Sync Teleport"}
+          </button>
+        </div>
       </div>
       {banner}
       {listError && (
@@ -1728,7 +1747,6 @@ export const ClustersPage = memo(function ClustersPage({
                 syncing={syncing}
                 onRefresh={() => void refreshOne(selectedCluster.name)}
                 onSync={() => void syncTeleport()}
-                onBack={() => setSelected("all")}
                 onAsk={askWithContext}
                 onSendContext={sendContext}
               />
